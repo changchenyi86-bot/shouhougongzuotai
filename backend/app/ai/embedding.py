@@ -21,13 +21,21 @@ class EmbeddingError(Exception):
 
 class EmbeddingClient:
     def __init__(self, base_url: str, model: str, api_key: str = "", dim: int = 1024, timeout: float = 10,
-                 client: httpx.Client | None = None):
+                 client: httpx.Client | None = None, batch_size: int = 10):
         self.url = base_url.rstrip("/") + "/embeddings"
         self.model, self.api_key, self.dim = model, api_key, dim
+        # 公司模型网关的向量模型每次最多收 10 条（text-embedding-v4），多了分几次发
+        self.batch_size = max(1, batch_size)
         # 内网地址经本机隧道访问，不走系统代理
         self._client = client or httpx.Client(timeout=timeout, trust_env=False)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for i in range(0, len(texts), self.batch_size):
+            vectors.extend(self._embed_batch(texts[i:i + self.batch_size]))
+        return vectors
+
+    def _embed_batch(self, texts: list[str]) -> list[list[float]]:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         started = time.monotonic()
         try:
@@ -59,7 +67,8 @@ def get_client() -> EmbeddingClient | None:
     if not (settings.embedding_base_url and settings.embedding_model):
         return None
     _client = EmbeddingClient(settings.embedding_base_url, settings.embedding_model, settings.embedding_api_key,
-                              settings.embedding_dim, settings.embedding_timeout)
+                              settings.embedding_dim, settings.embedding_timeout,
+                              batch_size=settings.embedding_batch_size)
     return _client
 
 

@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     embedding_model: str = ""
     embedding_dim: int = 1024  # 向量维度，pgvector 列按这个长度建；换模型后维度变了要重建向量
     embedding_timeout: float = 10
+    embedding_batch_size: int = 10  # 一次请求最多几条，超过分批；公司网关 text-embedding-v4 上限 10
 
     # ---- 相似历史问答（工作台自己的向量检索：技术支持发出过的回复、审核通过的工作台知识） ----
     similar_qa_top: int = 3  # 两类各最多带几条给模型
