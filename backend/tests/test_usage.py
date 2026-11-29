@@ -78,6 +78,23 @@ def test_embedding_usage(client):
     assert (row.purpose, row.model, row.input_tokens, row.output_tokens) == ("embedding", "bge-m3", 7, 0)
 
 
+def test_embedding_splits_into_batches(client):
+    sizes = []
+
+    def handler(request):
+        texts = json.loads(request.content)["input"]
+        sizes.append(len(texts))
+        # 故意倒序返回，验证按 index 排回原顺序
+        data = [{"index": i, "embedding": [float(t)] * 4} for i, t in enumerate(texts)][::-1]
+        return httpx.Response(200, json={"data": data})
+
+    vectors = EmbeddingClient("http://emb.test/v1", "text-embedding-v4", dim=4, batch_size=10,
+                              client=httpx.Client(transport=httpx.MockTransport(handler))).embed(
+        [str(i) for i in range(23)])
+    assert sizes == [10, 10, 3]
+    assert [v[0] for v in vectors] == [float(i) for i in range(23)]
+
+
 def _add(**kw):
     with db.SessionLocal() as s:
         s.add(TokenUsage(**kw))
