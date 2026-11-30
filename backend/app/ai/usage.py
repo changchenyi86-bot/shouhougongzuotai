@@ -40,6 +40,7 @@ PURPOSE_BY_SCHEMA = {
     "Assessment": "auto_review",
     "Followup": "auto_review",
     "Correction": "auto_review",
+    "Duplicate": "auto_review",
     "Verdict": "eval_judge",
     "QuestionVerdict": "eval_question",
 }
