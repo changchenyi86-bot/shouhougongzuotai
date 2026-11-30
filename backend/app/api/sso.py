@@ -86,11 +86,20 @@ def _take_state(session: Session, state: str, cookie: str | None) -> SsoState:
 
 
 def _auto_match(session: Session, identity: sso.Identity) -> Staff | None:
-    """第一次用公司账号登录时，工作台账号和公司账号一样、姓名也和公司登记的一样，才自动认作同一个人。"""
-    if not identity.fullname:
-        return None
-    return session.scalar(_unbound_staff().where(func.lower(Staff.username) == identity.subject,
-                                                 Staff.name == identity.fullname))
+    """第一次用公司账号登录时，自动认出是哪位还没绑定的成员。
+
+    工作台登录账号和公司账号一样，或者姓名和公司登记的一样，都算对上；
+    两条指向不同的人（账号对上一个、姓名对上另一个）就不猜，留给管理员绑定。
+    """
+    found = {}
+    by_account = session.scalar(_unbound_staff().where(func.lower(Staff.username) == identity.subject))
+    if by_account is not None:
+        found[by_account.id] = by_account
+    if identity.fullname:
+        by_name = session.scalar(_unbound_staff().where(Staff.name == identity.fullname))
+        if by_name is not None:
+            found[by_name.id] = by_name
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 @router.get("/auth/sso/callback")
