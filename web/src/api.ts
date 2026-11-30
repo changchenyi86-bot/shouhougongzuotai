@@ -82,6 +82,18 @@ export type Adoption = "exact" | "minor" | "major" | "unused";
 export const ADOPTION_LABEL: Record<Adoption, string> = { exact: "原样采纳", minor: "小改", major: "大改", unused: "未用" };
 
 export type CandidateStatus = "proposed" | "pending" | "approved" | "rejected" | "retired" | "declined" | "not_general";
+/** 分级审核：unchecked 待检查 / observing 观察中 / auto 自动收录 / manual 转人工 / duplicate 和已有知识重复；空是早期版本的 */
+export type AutoState = "unchecked" | "observing" | "auto" | "manual" | "duplicate";
+export type AutoFlag = "customer_specific" | "sensitive" | "messy" | "unsure" | "conflict" | "still_asking";
+export const AUTO_FLAG_LABEL: Record<AutoFlag, string> = {
+  customer_specific: "可能只适用这个客户",
+  sensitive: "可能含敏感信息",
+  messy: "前面答错过或绕了几轮",
+  unsure: "AI 没把握",
+  conflict: "和已有知识不一致",
+  still_asking: "客户后续还在追问",
+};
+export const AUTO_REVIEWER = "AI 自动收录";
 
 export interface Suggestion {
   id: string;
@@ -123,7 +135,7 @@ export interface Suggestion {
   product_reason?: string | null;
   product_corrected_by?: string | null;
   /** 回复发出后 AI 判断要不要沉淀成知识 */
-  candidate?: { id: string; status: CandidateStatus; question: string } | null;
+  candidate?: { id: string; status: CandidateStatus; question: string; auto_state?: AutoState | null; auto_due_at?: string | null } | null;
   final_content: string | null;
   delivery: string | null;
   send_status: SendStatus | null;
@@ -526,6 +538,15 @@ export interface Candidate {
   synced_status: string | null;
   synced_at: string | null;
   created_at: string;
+  auto_state?: AutoState | null;
+  /** 转人工的原因 */
+  auto_flags?: AutoFlag[] | null;
+  /** 自动审核的依据：AI 的理由、客户后续反应、下架原因 */
+  auto_note?: string | null;
+  /** 冲突或重复的已有知识 */
+  auto_related?: { kind: string; id: string; title: string; answer: string; relation: string } | null;
+  /** 观察到什么时候，到时客户没再追问就自动收录 */
+  auto_due_at?: string | null;
   channel: Channel | null;
   group_id: string | null;
   message_id: string | null;
@@ -548,9 +569,11 @@ export function fetchCandidates(view: CandidateView, author?: string): Promise<C
   if (author) qs.set("author", author);
   return call(`/api/candidates?${qs}`);
 }
-/** 知识库角标：等我确认的、等我审核的 */
+/** 知识库角标：等我确认的（早期版本）、等我审核的；观察中、自动收录的条数 */
 export const fetchCandidateCounts = () =>
-  call<{ mine: number; pending: number; by_status: Record<string, number> }>("/api/candidates/counts");
+  call<{ mine: number; pending: number; by_status: Record<string, number>; observing?: number; auto?: number }>(
+    "/api/candidates/counts",
+  );
 export const candidateAction = (
   id: string,
   action: "confirm" | "decline" | "approve" | "reject" | "retire",

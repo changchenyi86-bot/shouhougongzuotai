@@ -160,6 +160,21 @@ def search(session: Session, question: str, exclude_messages: set[uuid.UUID] | N
     return items
 
 
+def related_knowledge(session: Session, question: str, exclude: uuid.UUID | None = None,
+                      k: int = 3) -> list[tuple[QaEntry, float]]:
+    """和这个问题相近的已收录工作台知识（自动审核查冲突、重复用），门槛比生成建议时略低。
+
+    没配置 embedding 时返回空，失败抛 EmbeddingError。"""
+    if not question.strip():
+        return []
+    vectors = _embed([question])
+    if vectors is None:
+        return []
+    floor = max(0.5, settings.similar_qa_min_score - 0.1)
+    found = _nearest(session, vectors[0], "knowledge", set(), k + 1, floor)
+    return [(e, x) for e, x in found if e.candidate_id != exclude][:k]
+
+
 def backfill(limit: int = 500) -> int:
     """补上还没存向量的回复和工作台知识（如接入 embedding 之前发出的、隧道断开期间发出的、换了模型的）。"""
     from app import db

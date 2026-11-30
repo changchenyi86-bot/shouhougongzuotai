@@ -209,12 +209,92 @@ function demoCandidate(r: Room, m: Message) {
     synced_status: null,
     synced_at: null,
     created_at: at(8, 41),
+    auto_state: "observing",
+    auto_flags: null,
+    auto_note: "续期做法是产品通用操作，不涉及这个客户的环境",
+    auto_related: null,
+    auto_due_at: at(10, 41),
     channel: r.group.channel,
     group_id: r.group.group_id,
     message_id: m.id,
   };
   candidates.push(c);
-  s.candidate = { id: c.id, status: c.status, question: c.question };
+  s.candidate = { id: c.id, status: c.status, question: c.question, auto_state: c.auto_state, auto_due_at: c.auto_due_at };
+  candidates.push(...otherCandidates(c));
+}
+
+/** 知识库里其他几种情况：转人工的、自动收录的、被纠正下架的、重复不收的 */
+function otherCandidates(base: Candidate): Candidate[] {
+  const day = (days: number, h: number, mi = 0) => {
+    const d = new Date();
+    d.setDate(d.getDate() - days);
+    d.setHours(h, mi, 0, 0);
+    return d.toISOString();
+  };
+  const mk = (id: string, extra: Partial<Candidate>): Candidate => ({
+    ...base, id, suggestion_id: `s-${id}`, channel: "wecom", group_id: "g-old", message_id: null,
+    auto_due_at: null, auto_note: null, auto_flags: null, auto_related: null, card_id: null, ...extra,
+  });
+  return [
+    mk("c-flag1", {
+      status: "pending", auto_state: "manual", auto_flags: ["customer_specific"],
+      auto_note: "答案里的办法是给这个客户临时打的补丁，标准版本里没有这个开关",
+      title: "数据集同步卡住怎么处理", question: "数据集同步一直卡在 99% 怎么办？",
+      answer: "在数据集设置里打开「跳过异常分区」，再重新同步一次即可。", branch: "有数", kind: "troubleshoot", module: "数据集",
+      reason: "同步卡住是常见问题", customer_question: "我们的数据集同步一直卡在 99%，昨天到现在都没好",
+      customer_reply: "我们给您环境打了个补丁，数据集设置里多了「跳过异常分区」，打开后重新同步就行。",
+      ai_suggestion: "您好，请提供一下数据集名称，我们查一下同步日志。", group_name: "能源客户-有数项目群", author: "姜瑜",
+      created_at: day(0, 9, 20),
+    }),
+    mk("c-flag2", {
+      status: "pending", auto_state: "manual", auto_flags: ["conflict"],
+      auto_note: "已有纠错卡说要在报表页导出，这次回复说要到任务中心导出，做法不一样，可能是新版本改了",
+      auto_related: { kind: "card", id: "bi-verified-1203", relation: "conflict", title: "报表导出 Excel 一直转圈",
+        answer: "大数据量导出请在报表页右上角选择「后台导出」，完成后在消息中心下载。" },
+      title: "大数据量报表怎么导出", question: "报表数据量很大，导出一直转圈怎么办？",
+      answer: "8.3 版本起大数据量导出统一放到「任务中心」：在报表页点导出后到任务中心查看进度并下载。", branch: "有数",
+      kind: "how_to", module: "报表导出", reason: "导出问题很多客户都会遇到",
+      customer_question: "导出报表一直转圈，十几万行", customer_reply: "8.3 之后大数据量导出都在任务中心了，您点完导出到任务中心下载就行。",
+      ai_suggestion: "您好，请在报表页右上角选择后台导出，完成后在消息中心下载。", group_name: "零售客户-有数项目群", author: "宋奔",
+      created_at: day(0, 8, 5),
+    }),
+    mk("c-auto1", {
+      status: "approved", auto_state: "auto", reviewer: "AI 自动收录", reviewed_at: day(0, 11, 2),
+      auto_note: "客户确认解决了，AI 自动收录（客户回复「好了，谢谢」）；看板公开分享是产品通用功能",
+      card_id: "bi-verified-wb-auto1", synced_status: "confirmed", synced_at: day(0, 18, 30),
+      title: "看板分享给外部人员怎么设置", question: "看板怎么分享给没有账号的外部人员看？",
+      answer: "在看板右上角「分享」里打开「公开链接」，可以设置访问密码和有效期，外部人员凭链接就能查看。", branch: "有数",
+      kind: "how_to", module: "看板分享", reason: "分享看板是通用操作",
+      customer_question: "看板能发给我们领导看吗，他没账号", customer_reply: "可以的，看板右上角分享里打开公开链接，可以加访问密码和有效期。",
+      ai_suggestion: "您好，需要先给领导开通账号才能查看。", group_name: "制造客户-有数项目群", author: "姜瑜",
+      created_at: day(1, 9, 2),
+    }),
+    mk("c-human1", {
+      status: "approved", auto_state: "manual", reviewer: "唐已杰", reviewed_at: day(2, 15, 40),
+      card_id: null, title: "智能问数按部门限制数据", question: "智能问数怎么按部门限制能查的数据？",
+      answer: "在数据集上配置行权限（按部门字段），智能问数查询时会自动带上当前用户的行权限。", branch: "知数", kind: "how_to",
+      module: "权限管理", reason: "权限配置是通用问题", customer_question: "智能问数能不能限制只查自己部门的数据？",
+      customer_reply: "可以的，在数据集上配置行权限（按部门字段），智能问数查询时会自动带上当前用户的行权限。",
+      ai_suggestion: "您好，智能问数目前不支持按部门限制。", group_name: "保险客户-知数交付群", author: "宋奔", created_at: day(2, 11, 12),
+    }),
+    mk("c-retired1", {
+      status: "retired", auto_state: "auto", reviewer: "AI 自动收录", reviewed_at: day(3, 10, 0), updated_by: "AI 自动下架",
+      review_note: "唐已杰 回复同类问题时和这条对不上，自动下架：新版本里离线任务重跑要在运维中心操作，不在任务详情页",
+      title: "离线任务怎么重跑", question: "离线任务失败了怎么重跑？", answer: "在任务详情页点「重跑」即可。",
+      branch: "数据中台", kind: "how_to", module: "离线开发", reason: "", customer_question: "任务失败了能重跑吗",
+      customer_reply: "任务详情页点重跑就行", ai_suggestion: null, group_name: "BD-证券客户-支持群", author: "陆宣任",
+      created_at: day(4, 14, 0),
+    }),
+    mk("c-dup1", {
+      status: "not_general", auto_state: "duplicate", auto_note: "和已收录的「看板怎么分享给没有账号的外部人员看？」重复，不再收录",
+      auto_related: { kind: "workbench", id: "c-auto1", relation: "same", title: "看板怎么分享给没有账号的外部人员看？",
+        answer: "在看板右上角「分享」里打开「公开链接」，可以设置访问密码和有效期，外部人员凭链接就能查看。" },
+      title: "看板公开分享", question: "看板能分享给外部的人吗？", answer: "看板右上角分享里打开公开链接即可。", branch: "有数",
+      kind: "how_to", module: "看板分享", reason: "分享看板是通用操作", customer_question: "看板能给外面的人看吗",
+      customer_reply: "分享里打开公开链接就可以", ai_suggestion: null, group_name: "物流客户-有数项目群", author: "姜瑜",
+      created_at: day(0, 7, 30),
+    }),
+  ];
 }
 
 /** 待补知识：演示群里 AI 没答上的，加上几条早些天的 */
@@ -730,15 +810,17 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "candidates/counts")
     return {
-      mine: candidates.filter((c) => c.status === "proposed" && c.author === ME.name).length,
+      mine: candidates.filter((c) => c.status === "proposed" && c.author === ME.name && !c.auto_state).length,
       pending: candidates.filter((c) => c.status === "pending" && c.author !== ME.name && c.confirmed_by !== ME.name).length,
-      by_status: {},
+      by_status: candidates.reduce<Record<string, number>>((o, c) => ({ ...o, [c.status]: (o[c.status] ?? 0) + 1 }), {}),
+      observing: candidates.filter((c) => c.status === "proposed").length,
+      auto: candidates.filter((c) => c.status === "approved" && c.auto_state === "auto").length,
     };
 
   if (path === "candidates") {
     const view = query.get("view") ?? "pending";
     const statuses: Record<string, string[]> = { proposed: ["proposed"], pending: ["pending"], approved: ["approved"], rejected: ["rejected", "retired"], skipped: ["not_general", "declined"] };
-    return candidates.filter((c) => statuses[view].includes(c.status) && (view !== "proposed" || c.author === query.get("author")));
+    return candidates.filter((c) => statuses[view].includes(c.status) && (view !== "proposed" || !query.get("author") || c.author === query.get("author")));
   }
 
   hit = path.match(/^candidates\/([^/]+)\/(confirm|decline|approve|reject|retire)$/);
@@ -747,14 +829,16 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     for (const k of ["title", "question", "answer", "branch", "kind", "module"] as const)
       if (typeof data[k] === "string") (c as unknown as Record<string, unknown>)[k] = data[k];
     const next = { confirm: "pending", decline: "declined", approve: "approved", reject: "rejected", retire: "retired" } as const;
-    c.status = next[hit[2] as keyof typeof next];
+    // 观察中的「保存修改」只改内容，照旧等自动收录
+    if (!(hit[2] === "confirm" && c.status === "proposed" && c.auto_state === "observing")) c.status = next[hit[2] as keyof typeof next];
     const now = new Date().toISOString();
     if (hit[2] === "confirm") Object.assign(c, { confirmed_by: ME.name, confirmed_at: now });
     if (hit[2] === "approve" || hit[2] === "reject")
       Object.assign(c, { reviewer: ME.name, reviewed_at: now, card_id: c.branch === "知数" ? null : `bi-verified-wb-${c.id}` });
     for (const r of rooms)
       for (const i of r.items)
-        if (i.suggestion?.candidate?.id === c.id) i.suggestion.candidate = { id: c.id, status: c.status, question: c.question };
+        if (i.suggestion?.candidate?.id === c.id)
+          i.suggestion.candidate = { id: c.id, status: c.status, question: c.question, auto_state: c.auto_state, auto_due_at: c.auto_due_at };
     return c;
   }
 

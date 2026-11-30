@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AUTO_FLAG_LABEL,
+  AUTO_REVIEWER,
   candidateAction,
   fetchCandidateCounts,
   fetchCandidates,
@@ -14,13 +16,15 @@ import Gaps from "./Gaps";
 
 type View = CandidateView | "gaps";
 const VIEWS: { key: View; label: string }[] = [
-  { key: "proposed", label: "待我确认" },
-  { key: "pending", label: "待审核" },
-  { key: "approved", label: "已通过" },
-  { key: "rejected", label: "未通过" },
+  { key: "pending", label: "待人工审核" },
+  { key: "proposed", label: "观察中" },
+  { key: "approved", label: "已收录" },
+  { key: "rejected", label: "未通过 / 下架" },
   { key: "skipped", label: "不收录" },
   { key: "gaps", label: "待补知识" },
 ];
+const KIND_NAME: Record<string, string> = { workbench: "工作台知识", card: "纠错卡", manual: "产品手册", faq: "FAQ", ticket: "历史工单" };
+const RETIRER = "AI 自动下架";
 const BRANCHES: Branch[] = ["有数", "知数", "数据中台", "通用"];
 
 function when(iso: string | null) {
@@ -43,8 +47,68 @@ function syncText(c: Candidate) {
   return "工作台已在用，等待写入售后数字人";
 }
 
+/** 自动审核的结果：为什么要人看、观察到什么时候、凭什么自动收录 */
+function AutoCheck({ c }: { c: Candidate }) {
+  const flags = c.auto_flags ?? [];
+  const rel = c.auto_related;
+  if (c.status === "pending" && c.auto_state === "manual" && (flags.length || c.auto_note))
+    return (
+      <div className="cand-check warn">
+        <div className="cand-check-head">
+          <b>请看一眼：</b>
+          {flags.map((f) => (
+            <span key={f} className="cand-flag">{AUTO_FLAG_LABEL[f] ?? f}</span>
+          ))}
+        </div>
+        {c.auto_note && <p>{c.auto_note}</p>}
+        {rel && rel.relation === "conflict" && (
+          <details className="cand-related" open>
+            <summary>已有的{KIND_NAME[rel.kind] ?? "知识"}：{rel.title}</summary>
+            <p>{rel.answer}</p>
+          </details>
+        )}
+      </div>
+    );
+  if (c.status === "proposed" && c.auto_state === "observing")
+    return (
+      <div className="cand-check">
+        <div className="cand-check-head">
+          <b>检查通过，观察中</b>
+          <span>{c.auto_due_at ? `${when(c.auto_due_at)} 前` : "回复后两小时内"}客户没再追问或确认解决了，就自动收录</span>
+        </div>
+        {c.auto_note && <p>AI 检查：{c.auto_note}</p>}
+      </div>
+    );
+  if (c.status === "proposed" && c.auto_state === "unchecked")
+    return (
+      <div className="cand-check">
+        <div className="cand-check-head"><b>AI 还在检查</b><span>稍后自动处理，不用管</span></div>
+      </div>
+    );
+  if (c.status === "approved" && c.auto_state === "auto" && c.auto_note)
+    return (
+      <div className="cand-check ok">
+        <div className="cand-check-head"><b>自动收录的依据</b></div>
+        <p>{c.auto_note}</p>
+      </div>
+    );
+  if (c.auto_state === "duplicate" && rel)
+    return (
+      <div className="cand-check">
+        <div className="cand-check-head"><b>和已收录的知识重复</b></div>
+        <details className="cand-related">
+          <summary>{rel.title}</summary>
+          <p>{rel.answer}</p>
+        </details>
+      </div>
+    );
+  return null;
+}
+
 function CandidateCard({ c, me, onChanged, notify }: CardProps) {
   const own = me === c.author || me === c.confirmed_by;
+  const observing = c.status === "proposed" && (c.auto_state === "observing" || c.auto_state === "unchecked");
+  const autoApproved = c.status === "approved" && c.reviewer === AUTO_REVIEWER;
   // 提交后由其他同事审核时改；自己提交的等审核时不能再改
   const editable = ["proposed", "not_general", "declined"].includes(c.status) || (c.status === "pending" && !own);
   const [draft, setDraft] = useState<Required<Omit<CandidateEdit, "note">>>({
@@ -74,6 +138,7 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
 
   const set = <K extends keyof typeof draft>(k: K, v: (typeof draft)[K]) => setDraft((d) => ({ ...d, [k]: v }));
   const filled = !!draft.question.trim() && !!draft.answer.trim();
+  const dirty = (Object.keys(draft) as (keyof typeof draft)[]).some((k) => draft[k] !== c[k]);
 
   return (
     <article className={`cand ${c.status}`}>
@@ -98,6 +163,7 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
           </>
         )}
         {c.module && <span className="cand-module">{c.module}</span>}
+        {autoApproved && <span className="cand-auto">自动收录</span>}
         <span className="cand-meta">
           {c.author ?? "技术支持"} 回复 · {c.group_name ?? "客户群"} · {when(c.created_at)}
         </span>
@@ -114,7 +180,7 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
             )}
           </label>
           <label>
-            <span>通用答案{c.status === "approved" ? "" : "（审核通过后写入）"}</span>
+            <span>通用答案{["approved", "retired", "rejected"].includes(c.status) ? "" : observing ? "（自动收录后写入）" : "（审核通过后写入）"}</span>
             {editable ? (
               <textarea
                 value={draft.answer}
@@ -145,16 +211,26 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
         </div>
       </div>
 
+      <AutoCheck c={c} />
       {c.reason && <p className="cand-reason">AI 的判断：{c.reason}</p>}
       {(c.status === "rejected" || c.status === "retired") && (
-        <p className="cand-reason">
-          {c.status === "retired" ? "已停用" : `${c.reviewer ?? ""} 审核未通过`}
-          {c.review_note ? `：${c.review_note}` : ""}
+        <p className={`cand-reason ${c.updated_by === RETIRER ? "retired-auto" : ""}`}>
+          {c.status === "retired" ? (c.updated_by === RETIRER ? "" : "已停用") : `${c.reviewer ?? ""} 审核未通过`}
+          {c.status === "retired" && c.updated_by === RETIRER ? c.review_note : c.review_note ? `：${c.review_note}` : ""}
         </p>
       )}
 
       <footer className="cand-foot">
-        {c.status === "proposed" && (
+        {observing && (
+          <>
+            <button className="primary" disabled={busy || !filled || !dirty} onClick={() => act("confirm", "已保存，客户没再追问就自动收录")}>
+              保存修改
+            </button>
+            <button disabled={busy} onClick={() => act("decline", "好的，这条不收录")}>不收录</button>
+            <span className="cand-by">不用确认，到时自动收录{c.confirmed_by ? ` · ${c.confirmed_by} 改过` : ""}</span>
+          </>
+        )}
+        {c.status === "proposed" && !observing && (
           <>
             <button className="primary" disabled={busy || !filled} onClick={() => act("confirm", "已加入候选知识，等其他同事审核")}>
               加入候选知识
@@ -183,13 +259,16 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
               审核通过
             </button>
             <button disabled={busy || own} onClick={() => act("reject", "已标为不通过")}>不通过</button>
-            <span className="cand-by">{c.confirmed_by} 提交{own ? " · 请其他同事审核" : ""}</span>
+            <span className="cand-by">
+              {c.confirmed_by ? `${c.confirmed_by} 提交` : `${c.author ?? "技术支持"} 回复`}
+              {own ? " · 请其他同事审核" : ""}
+            </span>
           </>
         )}
         {c.status === "approved" && (
           <>
             <span className="cand-by">
-              {c.reviewer} 审核通过 · {when(c.reviewed_at)}
+              {autoApproved ? "AI 自动收录" : `${c.reviewer} 审核通过`} · {when(c.reviewed_at)}
               {c.updated_by && c.updated_by !== c.author ? ` · ${c.updated_by} 改过内容` : ""}
             </span>
             <span className={`cand-sync ${c.synced_status === "confirmed" ? "ok" : ""}`}>{syncText(c)}</span>
@@ -216,18 +295,25 @@ interface Props {
   onCountsChanged: () => void;
 }
 
-/** 知识库：回复发出后 AI 建议沉淀的问答，回复的人确认、其他同事审核通过后，工作台和售后数字人都会用上。 */
+const BANNER: Partial<Record<View, string>> = {
+  pending: "只有 AI 检查拿不准的才放这里（可能只适用某个客户、含敏感信息、和已有知识不一致、客户还在追问等），其余的自动收录。",
+  proposed: "检查都没问题的先观察：回复后两小时内客户没再追问或确认解决了，就自动收录，不用谁确认。觉得不该收的点「不收录」。",
+  approved: "工作台生成建议时会参考这些知识，有数和通用的每天 18:30 写入售后数字人。自动收录的如果之后被同事纠正，会自动下架。",
+};
+
+/** 知识库：回复发出后 AI 建议沉淀的问答，大部分检查后自动收录，拿不准的请同事审核，工作台和售后数字人都会用上。 */
 export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
-  const [view, setView] = useState<View>("proposed");
+  const [view, setView] = useState<View>("pending");
   const [items, setItems] = useState<Candidate[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const [stats, setStats] = useState({ observing: 0, auto: 0, approved: 0 });
   const firstCounts = useRef(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     if (view === "gaps") return;
-    fetchCandidates(view, view === "proposed" ? me : undefined)
+    fetchCandidates(view)
       .then((r) => {
         setItems(r);
         setError(null);
@@ -237,8 +323,10 @@ export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
     fetchCandidateCounts()
       .then((c) => {
         setCounts({ proposed: c.mine, pending: c.pending });
-        // 刚打开时没有等我确认的、但有等我审核的，直接看待审核
-        if (firstCounts.current && !c.mine && c.pending) setView("pending");
+        setStats({ observing: c.observing ?? 0, auto: c.auto ?? 0, approved: c.by_status.approved ?? 0 });
+        // 刚打开时有早期版本等我确认的看「观察中」；没有等我审核的，看已收录
+        if (firstCounts.current && c.mine) setView("proposed");
+        else if (firstCounts.current && !c.pending) setView("approved");
         firstCounts.current = false;
       })
       .catch(() => undefined);
@@ -271,16 +359,26 @@ export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
         <Gaps me={me} onOpen={setView} />
       ) : (
         <div className="cand-list">
+          {BANNER[view] && (
+            <p className="kn-banner">
+              {BANNER[view]}
+              {view === "approved" && stats.approved > 0 && (
+                <b>
+                  {" "}共 {stats.approved} 条，其中 AI 自动收录 {stats.auto} 条。
+                </b>
+              )}
+            </p>
+          )}
           {error && <p className="error pad">加载失败：{error}</p>}
           {loading && <p className="empty pad">加载中…</p>}
           {!loading && !error && items.length === 0 && (
             <p className="empty pad">
               {view === "proposed"
-                ? "没有等你确认的。你改过 AI 建议后发出的回复，AI 觉得通用时会出现在这里"
+                ? "没有在观察的。改过 AI 建议后发出的回复，AI 觉得通用、检查没问题时会先出现在这里"
                 : view === "pending"
-                  ? "没有等审核的候选知识"
+                  ? "没有要人工审核的，AI 拿不准的才会放到这里"
                   : view === "approved"
-                    ? "还没有审核通过的知识"
+                    ? "还没有收录的知识"
                     : view === "rejected"
                       ? "没有未通过或停用的"
                       : "没有 AI 判断不收录的"}

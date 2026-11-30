@@ -3,7 +3,8 @@
 1. 采纳情况：实际发出的回复和 AI 原建议比相似度，分原样采纳 / 小改 / 大改 / 未用，按人按周统计。
 2. 相似问答：发出的回复存向量，之后同类问题生成建议时给模型参考（app/ai/similar.py）。
 3. 回流：没有原样采纳的（客服改过、经对话润色、自己写的），由 AI 判断是不是通用问题。
-   是就整理成通用问答，等回复的人确认后进「候选知识」，在工作台审核通过才写入售后数字人。
+   是就整理成通用问答，再按分级审核（app/ai/auto_review.py）：检查都没问题、客户没再追问的自动收录，
+   拿不准的请同事审核；收录的工作台生成建议时用，有数和通用的写入售后数字人。
 4. AI 没答上：大改、没用 AI 建议自己写的，记下原因，进知识库页的「待补知识」（转给同事求助的在转交时记）。
 """
 
@@ -18,7 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.ai import similar, usage
+from app.ai import auto_review, similar, usage
 from app.ai.embedding import EmbeddingError
 from app.ai.llm import LLMError, get_provider
 from app.ai.suggest import _history, _speaker
@@ -188,14 +189,28 @@ def after_reply(suggestion_id: uuid.UUID) -> None:
         except EmbeddingError as exc:
             session.rollback()
             log.warning("回复存相似问答失败 suggestion=%s：%s（下次启动时补存）", suggestion_id, exc)
+        # 引用了自动收录的知识、却被同事大改或没用：对不上的下架，免得下次还照着答
+        try:
+            for cand in auto_review.check_corrections(session, sug):
+                session.commit()
+                auto_review.reindex(session, cand)
+                log.info("自动收录的知识被纠正，已下架 candidate=%s", cand.id)
+            session.commit()
+        except LLMError as exc:
+            session.rollback()
+            log.warning("检查自动收录的知识是否被纠正失败 suggestion=%s：%s", suggestion_id, exc)
         if not settings.reflow_enabled or (sug.adoption == EXACT and not sug.missed) or sug.candidate is not None:
             return
         try:
-            judge(session, sug)
+            cand = judge(session, sug)
             session.commit()
         except LLMError as exc:
             session.rollback()
             log.warning("判断回复是否沉淀为知识失败 suggestion=%s：%s", suggestion_id, exc)
+            return
         except Exception:  # noqa: BLE001  两人同时处理等：不影响回复本身
             session.rollback()
             log.exception("判断回复是否沉淀为知识出错 suggestion=%s", suggestion_id)
+            return
+        if cand is not None:
+            auto_review.after_judge(session, cand)
