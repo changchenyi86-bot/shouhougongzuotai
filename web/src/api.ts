@@ -1,3 +1,4 @@
+import type { AssignmentSnapshot, Snapshot, SyncStatus } from "./ops/data";
 export type Channel = "wecom" | "dingtalk" | "feishu";
 
 export const CHANNEL_LABEL: Record<Channel, string> = {
@@ -892,3 +893,10 @@ export const savePrice = (model: string, p: { input_price: number; output_price:
   call<ModelPrice>(`/api/usage/prices/${encodeURIComponent(model)}`, { method: "PUT", body: JSON.stringify(p) });
 export const clearPrice = (model: string) =>
   call<void>(`/api/usage/prices/${encodeURIComponent(model)}`, { method: "DELETE" });
+
+// ---- 运营看板（只有管理员能看）：智能客服数据由后台每 10 分钟从源表只读同步 ----
+export const fetchOpsSnapshot = () => call<Snapshot>("/api/ops/support/snapshot");
+export const fetchOpsAnswers = (date: string) => call<Record<string, { text: string; truncated: boolean }>>(`/api/ops/support/answers/${date}`);
+export const fetchOpsSync = () => call<SyncStatus>("/api/ops/support/sync");
+export const startOpsSync = () => post<SyncStatus>("/api/ops/support/sync");
+export const fetchOpsAssignments = () => call<AssignmentSnapshot>("/api/ops/support/assignments");
