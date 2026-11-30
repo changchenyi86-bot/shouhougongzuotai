@@ -161,6 +161,7 @@ def run(message_id: uuid.UUID) -> None:
             sug.status = SuggestionStatus.READY
             sug.content, sug.can_answer = draft.reply, draft.can_answer
             sug.confidence, sug.reason, sug.model = draft.confidence, draft.reason, result.model
+            sug.ticket_hint = draft.ticket_reason.strip() if not draft.can_answer else ""
             sug.knowledge = [k.to_record() for k in result.knowledge]
             sug.knowledge_error, sug.knowledge_note = result.knowledge_error, result.knowledge_note
             sug.profile = result.profile

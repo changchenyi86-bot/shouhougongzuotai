@@ -47,6 +47,7 @@ FLAG_LABELS = {
     "unsure": "AI 没把握",
     "conflict": "和已有知识不一致",
     "still_asking": "客户后续还在追问",
+    "ticket": "来自工单，请人工确认",
 }
 KIND_NAMES = {"workbench": "工作台知识", "card": "纠错卡", "manual": "产品手册", "faq": "FAQ", "ticket": "历史工单",
               "bug": "缺陷单"}
@@ -188,7 +189,9 @@ def reply_time(session: Session, cand: KnowledgeCandidate, sug: Suggestion | Non
 
 def assess(session: Session, cand: KnowledgeCandidate) -> str:
     """检查一条候选知识，定下观察 / 转人工 / 重复。返回新的 auto_state；调模型失败抛 LLMError。"""
-    sug = session.get(Suggestion, cand.suggestion_id)
+    if "ticket" in (cand.auto_flags or []):
+        return "manual"
+    sug = session.get(Suggestion, cand.suggestion_id) if cand.suggestion_id else None
     message = _question_message(session, sug)
     existing = _existing(session, cand, sug)
     found = sensitive.hits(f"{cand.title}\n{cand.question}\n{cand.answer}")
@@ -301,7 +304,9 @@ def _mark_duplicate(cand: KnowledgeCandidate, related: dict) -> None:
 
 def settle(session: Session, cand: KnowledgeCandidate) -> str:
     """观察到期：客户没再追问或确认解决了就自动收录，还在追问的转人工。返回 auto_state；调模型失败抛 LLMError。"""
-    sug = session.get(Suggestion, cand.suggestion_id)
+    if "ticket" in (cand.auto_flags or []):
+        return "manual"
+    sug = session.get(Suggestion, cand.suggestion_id) if cand.suggestion_id else None
     message = _question_message(session, sug)
     start = reply_time(session, cand, sug, message)
     end = start + timedelta(minutes=settings.auto_review_observe_minutes)
@@ -455,7 +460,7 @@ def sweep(limit: int = 30) -> Counter:
         for step, ids in ((assess, unchecked), (settle, due)):
             for cid in ids:
                 cand = session.get(KnowledgeCandidate, cid, with_for_update=True)
-                if cand is None or cand.status != C.PROPOSED:  # 刚被人点了不收录等
+                if cand is None or cand.status != C.PROPOSED or "ticket" in (cand.auto_flags or []):
                     session.rollback()
                     continue
                 try:

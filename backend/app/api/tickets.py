@@ -1,0 +1,503 @@
+"""内部工单接口。"""
+import uuid
+from datetime import datetime, timezone
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import auth, routing
+from app.ai import reflow, worker
+from app.db import get_session
+from app.models import (Attachment, Channel, GroupName, GroupOwner, Message, Role, Staff, Suggestion,
+                        SuggestionStatus, Team, Ticket, TicketCollaborator, TicketEvent, TicketLink, TicketRead)
+from app.tickets import service, sla, views
+from app.tickets.schemas import (BatchTransferIn, CollaboratorIn, CommentIn, EPIn, PrefillIn, SolveIn, StatusIn,
+                                 TicketCreate, TicketPatch, TransferIn)
+from app.tickets.worktime import BEIJING
+
+router = APIRouter(prefix="/api/tickets")
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def get_ticket(session, ticket_id, staff, *, edit=False, transfer=False, lock=False):
+    if lock and session.bind.dialect.name == "sqlite":
+        session.execute(update(Ticket).where(Ticket.id == ticket_id).values(updated_at=Ticket.updated_at))
+    ticket = session.get(Ticket, ticket_id, with_for_update=lock)
+    if ticket is None:
+        raise HTTPException(404, "工单不存在")
+    if not service.can_view(session, ticket, staff):
+        raise HTTPException(403, "这张工单没有分给你")
+    if edit and not service.can_edit(session, ticket, staff):
+        raise HTTPException(403, "你不能修改这张工单")
+    if transfer and not service.can_transfer(session, ticket, staff):
+        raise HTTPException(403, "你不能转交这张工单")
+    return ticket
+
+
+def active_staff(session, staff_id):
+    if staff_id is None:
+        return None
+    member = session.get(Staff, staff_id)
+    if member is None or not member.active:
+        raise HTTPException(422, "成员不存在或已停用")
+    return member
+
+
+def group_name(session, channel, group_id):
+    if not channel or not group_id:
+        return None
+    custom = session.get(GroupName, (channel, group_id))
+    if custom:
+        return custom.name
+    return session.scalar(select(Message.group_name).where(Message.channel == channel, Message.group_id == group_id,
+                          Message.group_name.is_not(None)).order_by(Message.sent_at.desc()).limit(1))
+
+
+def group_tickets(session, channel, group_id):
+    linked = select(TicketLink.ticket_id).where(TicketLink.channel == channel, TicketLink.group_id == group_id)
+    return list(session.scalars(select(Ticket).where(Ticket.status.in_(service.OPEN),
+                 ((Ticket.channel == channel) & (Ticket.group_id == group_id)) | Ticket.id.in_(linked))))
+
+
+def chosen_assignee(session, staff, source, channel, group_id, explicit=False, assignee_id=None):
+    conv = routing.current(session, channel, group_id) if channel and group_id else None
+    if explicit:
+        return active_staff(session, assignee_id), conv, "手工指定"
+    if source in {"conversation", "suggestion", "end"}:
+        if conv:
+            return active_staff(session, conv.assignee_id), conv, "当前会话处理人"
+        return staff, None, "建单人"
+    if channel and group_id:
+        return service.pick_assignee(session, channel, group_id), conv, "群负责人分派规则"
+    return None, None, "待分配"
+
+
+def result(session, ticket, staff):
+    return views.detail(session, ticket, staff)
+
+
+def _link_suggestion(session, suggestion_id, ticket, staff):
+    if suggestion_id is None:
+        return
+    sug = session.get(Suggestion, suggestion_id, with_for_update=True)
+    if sug is None:
+        raise HTTPException(422, "来源建议不存在")
+    sug.ticket_id = ticket.id
+    reflow.mark_missed(sug, "ticket", staff.name)
+    # 转工单后即使此前已经记过其他原因，也必须避免回执触发候选知识。
+    sug.missed, sug.missed_by, sug.missed_at = "ticket", staff.name, now()
+
+
+def _allocate_number(session, stamp):
+    prefix = "GD-" + stamp.astimezone(BEIJING).strftime("%y%m%d") + "-"
+    last = session.scalar(select(Ticket.number).where(Ticket.number.like(prefix + "%"))
+                          .order_by(Ticket.number.desc()).limit(1))
+    seq = int(last[-3:]) + 1 if last else 1
+    if seq > 999:
+        raise HTTPException(409, "当天工单编号已用完")
+    return f"{prefix}{seq:03d}"
+
+
+@router.get("/options")
+def options(_: Staff = Depends(auth.current_staff)):
+    return views.options()
+
+
+@router.get("/by-group")
+def by_group(channel: Channel, group_id: str, staff: Staff = Depends(auth.current_staff),
+             session: Session = Depends(get_session)):
+    return [views.brief(session, t, staff) for t in group_tickets(session, channel, group_id)
+            if service.can_view(session, t, staff)]
+
+
+def visible_rows(session, staff):
+    return [t for t in session.scalars(select(Ticket)) if service.can_view(session, t, staff)]
+
+
+def is_mine(session, ticket, staff):
+    return ticket.assignee_id == staff.id or session.get(TicketCollaborator, (ticket.id, staff.id)) is not None
+
+
+def is_team(session, ticket, staff):
+    if staff.role == Role.ADMIN:
+        return ticket.team_id is not None
+    team = session.get(Team, ticket.team_id) if ticket.team_id else None
+    return bool(team and (team.id == staff.team_id or team.lead_id == staff.id))
+
+
+def counts_for(session, staff, rows):
+    opened = [t for t in rows if t.status in service.OPEN]
+    return {"mine": sum(is_mine(session, t, staff) for t in opened),
+            "team": sum(is_team(session, t, staff) for t in opened),
+            "unassigned": sum(t.assignee_id is None for t in opened),
+            "all": len(opened) if staff.role == Role.ADMIN else None}
+
+
+@router.get("/summary")
+def summary(staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    rows = [t for t in visible_rows(session, staff) if t.status in service.OPEN]
+    mine = [t for t in rows if is_mine(session, t, staff)]
+    attention = sum(bool(views.brief(session, t, staff)["attention"]) for t in mine)
+    led = set(session.scalars(select(Team.id).where(Team.lead_id == staff.id)))
+    leaderless = set(session.scalars(select(Team.id).where(Team.lead_id.is_(None)))) if staff.role == Role.ADMIN else set()
+    team_overdue = sum(1 for t in rows if (t.team_id in led or (staff.role == Role.ADMIN and
+                      (t.team_id in leaderless or t.assignee_id is None))) and sla.describe(t)["state"] == "overdue")
+    return {"attention": attention, "mine_open": len(mine), "team_overdue": team_overdue,
+            "unassigned": sum(t.assignee_id is None for t in rows)}
+
+
+@router.get("/end-check")
+def end_check(channel: Channel, group_id: str, staff: Staff = Depends(auth.current_staff),
+              session: Session = Depends(get_session)):
+    all_tickets = group_tickets(session, channel, group_id)
+    tickets = [t for t in all_tickets if service.can_view(session, t, staff)]
+    conv = routing.current(session, channel, group_id)
+    if all_tickets or conv is None:
+        return {"ask": False, "reason": "", "open_tickets": [views.brief(session, t, staff) for t in tickets]}
+    suggestions = session.scalars(select(Suggestion).join(Message, Suggestion.message_id == Message.id).where(
+        Message.channel == channel, Message.group_id == group_id, Message.sent_at >= conv.opened_at)).all()
+    pending = [s for s in suggestions if s.status in (SuggestionStatus.READY, SuggestionStatus.FAILED, SuggestionStatus.GENERATING)
+               and s.needs_reply is not False]
+    ask = bool(pending or any(s.ticket_hint or s.missed for s in suggestions))
+    reason = f"还有 {len(pending)} 条客户消息没回复" if pending else ("本次会话有待跟进的问题" if ask else "")
+    return {"ask": ask, "reason": reason, "open_tickets": []}
+
+
+@router.get("")
+def list_tickets(view: Literal["mine", "team", "unassigned", "all"] = "mine",
+                 state: Literal["open", "done", "all"] = "open", q: str = "", product: str = "",
+                 priority: str = "", limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
+                 staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    rows = visible_rows(session, staff)
+    counts = counts_for(session, staff, rows)
+    if view == "mine":
+        rows = [t for t in rows if is_mine(session, t, staff)]
+    elif view == "team":
+        rows = [t for t in rows if is_team(session, t, staff)]
+    elif view == "unassigned":
+        rows = [t for t in rows if t.assignee_id is None]
+    if state != "all":
+        rows = [t for t in rows if (t.status in service.OPEN) == (state == "open")]
+    if q:
+        needle = q.casefold()
+        rows = [t for t in rows if any(needle in (x or "").casefold() for x in
+                                       (t.number, t.title, t.customer, t.group_name, t.ep_number))]
+    rows = [t for t in rows if (not product or t.product == product) and (not priority or t.priority == priority)]
+    pairs = [(t, views.brief(session, t, staff)) for t in rows]
+    def key(pair):
+        t, item = pair
+        if t.status not in service.OPEN:
+            date = t.solved_at or t.closed_at or t.updated_at
+            return (3, -sla.utc(date).timestamp(), 0)
+        info = item["sla"]
+        rank = 0 if info["state"] == "overdue" else 2 if info["state"] == "paused" else 1
+        return (rank, info["remaining_seconds"] or 0, -sla.utc(t.created_at).timestamp())
+    pairs.sort(key=key)
+    return {"items": [item for _, item in pairs[offset:offset + limit]], "total": len(pairs), "counts": counts}
+
+
+@router.post("")
+def create_ticket(body: TicketCreate, staff: Staff = Depends(auth.current_staff),
+                  session: Session = Depends(get_session)):
+    if body.source_suggestion_id:
+        source_suggestion = session.get(Suggestion, body.source_suggestion_id)
+        source_message = session.get(Message, source_suggestion.message_id) if source_suggestion else None
+        if source_message is None:
+            raise HTTPException(422, "来源建议不存在")
+        if body.channel is None and body.group_id is None:
+            body.channel, body.group_id = source_message.channel, source_message.group_id
+        if source_message.channel != body.channel or source_message.group_id != body.group_id:
+            raise HTTPException(422, "来源建议与所选群不一致")
+    if bool(body.channel) != bool(body.group_id):
+        raise HTTPException(422, "渠道和群必须一起填写")
+    if body.source_message_ids:
+        messages = list(session.scalars(select(Message).where(Message.id.in_(body.source_message_ids))))
+        if len(messages) != len(set(body.source_message_ids)) or any(
+                m.channel != body.channel or m.group_id != body.group_id for m in messages):
+            raise HTTPException(422, "来源消息不存在或不属于所选群")
+    if body.attachment_ids:
+        attachments = list(session.scalars(select(Attachment.id).where(Attachment.id.in_(body.attachment_ids))))
+        if len(attachments) != len(set(body.attachment_ids)):
+            raise HTTPException(422, "部分附件不存在")
+    views.validate_classification(body.product, body.module, body.category)
+    stamp = now()
+    name = group_name(session, body.channel, body.group_id)
+    if body.link_to:
+        ticket = get_ticket(session, body.link_to, staff, edit=True, lock=True)
+        if ticket.status not in service.OPEN:
+            raise HTTPException(409, "只能挂到未结工单")
+        session.add(TicketLink(ticket_id=ticket.id, channel=body.channel, group_id=body.group_id,
+                               group_name=name, source_message_ids=[str(v) for v in body.source_message_ids],
+                               suggestion_id=body.source_suggestion_id, linked_by=staff.name, linked_at=stamp))
+        service.add_event(session, ticket, staff, "linked", f"{staff.name}将会话挂到此工单",
+                          {"attachment_ids": [str(v) for v in body.attachment_ids]}, at=stamp)
+        _link_suggestion(session, body.source_suggestion_id, ticket, staff)
+        session.commit()
+        return result(session, ticket, staff)
+    assignee, conv, _ = chosen_assignee(session, staff, body.source, body.channel, body.group_id,
+                                         "assignee_id" in body.model_fields_set, body.assignee_id)
+    owner_row = session.get(GroupOwner, (body.channel, body.group_id)) if body.channel and body.group_id else None
+    owner = owner_row.owner if owner_row else None
+    team_id = assignee.team_id if assignee else (owner.team_id if owner else None)
+    fields = body.model_dump(exclude={"assignee_id", "link_to", "source_message_ids", "attachment_ids"})
+    if session.bind.dialect.name == "sqlite":
+        # SQLite 没有行锁，先获得写锁再取流水号；正式 PostgreSQL 使用唯一约束重试。
+        session.execute(update(Staff).where(Staff.id == staff.id).values(id=Staff.id))
+    for attempt in range(10):
+        try:
+            with session.begin_nested():
+                ticket = Ticket(**fields, id=uuid.uuid4(), number=_allocate_number(session, stamp), group_name=name,
+                                source_message_ids=[str(v) for v in body.source_message_ids],
+                                attachment_ids=[str(v) for v in body.attachment_ids], assignee_id=assignee.id if assignee else None,
+                                team_id=team_id, creator_id=staff.id, created_by=staff.name,
+                                conversation_id=conv.id if conv else None, status="doing" if assignee and assignee.id == staff.id else "new",
+                                accepted_at=stamp if assignee and assignee.id == staff.id else None,
+                                status_changed_at=stamp, created_at=stamp, updated_at=stamp, paused_seconds=0)
+                sla.recalculate(ticket)
+                session.add(ticket)
+                session.flush()
+            break
+        except IntegrityError:
+            if attempt == 9:
+                raise HTTPException(409, "工单编号冲突，请重试")
+    service.add_event(session, ticket, staff, "created", f"{staff.name}建单，带 {len(body.source_message_ids)} 条消息和 {len(body.attachment_ids)} 个附件", at=stamp)
+    _link_suggestion(session, body.source_suggestion_id, ticket, staff)
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.post("/prefill")
+def prefill(body: PrefillIn, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    from app.tickets.prefill import build
+    return build(session, staff, body)
+
+
+def _transfer(session, ticket, member, staff, reason):
+    old = session.get(Staff, ticket.assignee_id) if ticket.assignee_id else None
+    ticket.assignee_id, ticket.team_id = member.id, member.team_id
+    service.add_event(session, ticket, staff, "transferred",
+                      f"{staff.name}将工单从{old.name if old else '待分配'}转给{member.name}" + (f"（{reason}）" if reason else ""),
+                      {"to_staff_id": str(member.id), "reason": reason})
+
+
+@router.post("/batch-transfer")
+def batch_transfer(body: BatchTransferIn, staff: Staff = Depends(auth.require_admin), session: Session = Depends(get_session)):
+    member = active_staff(session, body.to_staff_id)
+    tickets = [get_ticket(session, tid, staff, transfer=True, lock=True) for tid in dict.fromkeys(body.ticket_ids)]
+    for ticket in tickets:
+        if ticket.status not in service.OPEN:
+            raise HTTPException(409, "只能转交未结工单")
+        _transfer(session, ticket, member, staff, body.reason.strip())
+    session.commit()
+    return {"items": [views.brief(session, ticket, staff) for ticket in tickets]}
+
+
+@router.get("/{ticket_id}")
+def detail(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff)
+    read = session.get(TicketRead, (ticket.id, staff.id))
+    if read:
+        read.seen_at = now()
+    else:
+        session.add(TicketRead(ticket_id=ticket.id, staff_id=staff.id, seen_at=now()))
+    try:
+        session.commit()
+    except IntegrityError:
+        # 同一人同时打开两次，保留更新后的阅读时间。
+        session.rollback()
+        read = session.get(TicketRead, (ticket.id, staff.id))
+        if read:
+            read.seen_at = now()
+            session.commit()
+    return result(session, ticket, staff)
+
+
+@router.patch("/{ticket_id}")
+def patch_ticket(ticket_id: uuid.UUID, body: TicketPatch, staff: Staff = Depends(auth.current_staff),
+                 session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    changes = body.model_dump(exclude_unset=True)
+    if any(v is None for v in changes.values()):
+        raise HTTPException(422, "工单字段不能为空")
+    views.validate_classification(changes.get("product", ticket.product), changes.get("module", ticket.module),
+                                  changes.get("category", ticket.category))
+    labels = {"title": "标题", "kind": "类型", "priority": "优先级", "product": "产品", "module": "业务模块",
+              "category": "问题类别", "customer": "客户", "customer_version": "客户实际版本",
+              "environment": "环境", "body": "正文"}
+    priority_changed = False
+    for key, value in changes.items():
+        previous = getattr(ticket, key)
+        if previous == value:
+            continue
+        setattr(ticket, key, value)
+        priority_changed |= key == "priority"
+        text = f"{staff.name}改了正文" if key == "body" else f"{staff.name}修改{labels[key]}：{previous or '空'} → {value or '空'}"
+        data = {"field": key} if key == "body" else {"field": key, "old": previous, "new": value}
+        service.add_event(session, ticket, staff, "field_changed", text, data)
+    if priority_changed:
+        session.flush()
+        sla.recalculate_priority(session, ticket)
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.post("/{ticket_id}/accept")
+def accept(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, lock=True)
+    if ticket.status != "new":
+        raise HTTPException(409, "这张工单已经受理")
+    if ticket.assignee_id is not None and ticket.assignee_id != staff.id:
+        raise HTTPException(403, "只有负责人能接单")
+    stamp = now()
+    if ticket.assignee_id is None:
+        ticket.assignee_id, ticket.team_id = staff.id, staff.team_id
+        service.add_event(session, ticket, staff, "assigned", f"{staff.name}认领了工单", at=stamp)
+    service.record_breach(session, ticket, stamp)
+    ticket.accepted_at = stamp
+    service.transition(session, ticket, "doing", staff, at=stamp)
+    service.add_event(session, ticket, staff, "accepted", f"{staff.name}已接单", at=stamp)
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.post("/{ticket_id}/status")
+def status_change(ticket_id: uuid.UUID, body: StatusIn, staff: Staff = Depends(auth.current_staff),
+                  session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    if body.to == "doing" and ticket.status == "new":
+        raise HTTPException(409, "请使用接单操作")
+    if body.merged_into:
+        if body.to != "closed" or body.close_reason != "duplicate":
+            raise HTTPException(422, "只有重复工单可以指定合并目标")
+        try:
+            target_id = uuid.UUID(body.merged_into)
+        except ValueError:
+            target_id = session.scalar(select(Ticket.id).where(Ticket.number == body.merged_into))
+        target = get_ticket(session, target_id, staff) if target_id else None
+        if target is None or target.id == ticket.id:
+            raise HTTPException(422, "合并目标不存在或与当前工单相同")
+        ticket.merged_into_id = target.id
+    old = ticket.status
+    service.transition(session, ticket, body.to, staff, note=body.note, close_reason=body.close_reason)
+    if body.to == "closed":
+        service.add_event(session, ticket, staff, "closed", f"{staff.name}关闭了工单")
+    elif body.to == "doing" and old in {"solved", "closed"}:
+        service.add_event(session, ticket, staff, "reopened", f"{staff.name}重新打开了工单")
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.post("/{ticket_id}/transfer")
+def transfer(ticket_id: uuid.UUID, body: TransferIn, staff: Staff = Depends(auth.current_staff),
+             session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, transfer=True, lock=True)
+    if ticket.status not in service.OPEN:
+        raise HTTPException(409, "只能转交未结工单")
+    if not body.reason.strip():
+        raise HTTPException(422, "请填写转交原因")
+    _transfer(session, ticket, active_staff(session, body.to_staff_id), staff, body.reason.strip())
+    session.commit()
+    return result(session, ticket, staff)
+
+
+def _add_collaborator(session, ticket, member, staff):
+    if session.get(TicketCollaborator, (ticket.id, member.id)) is None:
+        session.add(TicketCollaborator(ticket_id=ticket.id, staff_id=member.id, added_by=staff.name))
+        session.flush()
+        service.add_event(session, ticket, staff, "collaborator_added", f"{staff.name}添加{member.name}为协作人",
+                          {"staff_id": str(member.id)})
+
+
+@router.post("/{ticket_id}/collaborators")
+def add_collaborator(ticket_id: uuid.UUID, body: CollaboratorIn, staff: Staff = Depends(auth.current_staff),
+                     session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    _add_collaborator(session, ticket, active_staff(session, body.staff_id), staff)
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.delete("/{ticket_id}/collaborators/{staff_id}")
+def remove_collaborator(ticket_id: uuid.UUID, staff_id: uuid.UUID, staff: Staff = Depends(auth.current_staff),
+                        session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    collaborator = session.get(TicketCollaborator, (ticket.id, staff_id))
+    if collaborator:
+        member = session.get(Staff, staff_id)
+        session.delete(collaborator)
+        service.add_event(session, ticket, staff, "collaborator_removed", f"{staff.name}移除了协作人{member.name if member else ''}",
+                          {"staff_id": str(staff_id)})
+    session.commit()
+    # 移除自己后不再返回可能已失去查看权限的详情。
+    return {"ok": True}
+
+
+@router.post("/{ticket_id}/comments")
+def comment(ticket_id: uuid.UUID, body: CommentIn, staff: Staff = Depends(auth.current_staff),
+            session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, lock=True)
+    if not body.text.strip():
+        raise HTTPException(422, "跟进内容不能为空")
+    members = [active_staff(session, mid) for mid in dict.fromkeys(body.mention_ids)]
+    for member in members:
+        _add_collaborator(session, ticket, member, staff)
+    service.add_event(session, ticket, staff, "comment", body.text.strip(), {"mention_ids": [str(m.id) for m in members]})
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.post("/{ticket_id}/ep")
+def ep(ticket_id: uuid.UUID, body: EPIn, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    import re
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    value = body.ep_number.strip()
+    if value.isdigit():
+        value = ("Advise-" if ticket.kind == "suggestion" else "Ticket-") + value
+    if not re.fullmatch(r"(?:Ticket|Advise)-[0-9]+", value):
+        raise HTTPException(422, "EP 单号格式应为 Ticket-数字或 Advise-数字")
+    ticket.ep_number, ticket.ep_status, ticket.ep_filed_at, ticket.ep_filed_by = value, body.ep_status, now(), staff.name
+    service.add_event(session, ticket, staff, "ep_filed", f"{staff.name}回填了 EP 单号 {value}")
+    if ticket.status == "doing":
+        service.transition(session, ticket, "wait_rd", staff)
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.get("/{ticket_id}/ep-draft")
+def ep_draft(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    return views.ep_draft(get_ticket(session, ticket_id, staff))
+
+
+@router.post("/{ticket_id}/solution-draft")
+def solution_draft(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    from app.tickets.knowledge import draft_solution
+    return {"solution": draft_solution(session, get_ticket(session, ticket_id, staff, edit=True))}
+
+
+@router.post("/{ticket_id}/reply-draft")
+def reply_draft(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    from app.tickets.knowledge import draft_reply
+    return {"reply": draft_reply(session, get_ticket(session, ticket_id, staff, edit=True))}
+
+
+@router.post("/{ticket_id}/solve")
+def solve(ticket_id: uuid.UUID, body: SolveIn, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    from app.tickets.knowledge import generate_candidate
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    if not body.solution.strip():
+        raise HTTPException(422, "请填写结案方案")
+    stamp = now()
+    ticket.solution, ticket.replied_customer = body.solution.strip(), body.replied_customer
+    service.transition(session, ticket, "solved", staff, at=stamp)
+    service.add_event(session, ticket, staff, "solved", f"{staff.name}结案" + ("，已回复客户" if body.replied_customer else "，尚未回复客户"), at=stamp)
+    session.commit()
+    worker.submit(generate_candidate, ticket.id, stamp)
+    session.expire_all()
+    ticket = session.get(Ticket, ticket.id)
+    return result(session, ticket, staff)

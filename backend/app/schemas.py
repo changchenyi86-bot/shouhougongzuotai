@@ -91,6 +91,13 @@ class CandidateBrief(BaseModel):
     auto_due_at: datetime | None = None
 
 
+class TicketReference(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    number: str
+    status: str
+
+
 class SuggestionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -123,6 +130,8 @@ class SuggestionOut(BaseModel):
     product_reason: str | None = None
     product_corrected_by: str | None = None
     candidate: CandidateBrief | None = None
+    ticket_hint: str | None = None
+    ticket: TicketReference | None = None
     final_content: str | None
     delivery: str | None
     send_status: SendStatus | None = None
@@ -131,7 +140,7 @@ class SuggestionOut(BaseModel):
     note: str | None
     handled_by: str | None
     handled_at: datetime | None
-    missed: Literal["rewritten", "own", "transfer", "escalated"] | None = Field(
+    missed: Literal["rewritten", "own", "transfer", "escalated", "ticket"] | None = Field(
         default=None, description="AI 没答上的原因：大改 / 没用、自己写 / 转给同事求助 / 早期转人工")
     missed_by: str | None = None
     missed_at: datetime | None = None
@@ -425,12 +434,19 @@ class TeamOut(BaseModel):
 
     id: uuid.UUID
     name: str
+    lead_id: uuid.UUID | None = None
+    lead_name: str | None = None
+
+
+class TeamPatch(BaseModel):
+    lead_id: uuid.UUID | None
 
 
 class StaffOut(BaseModel):
     id: uuid.UUID
     name: str
     username: str
+    email: str | None = None
     role: Role
     team: TeamOut | None
     active: bool
@@ -447,6 +463,15 @@ class StaffIn(BaseModel):
     password: str = Field(max_length=128)
     role: Role = Role.SUPPORT
     team_id: uuid.UUID | None = None
+    email: str | None = Field(default=None, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value):
+        value = (value or "").strip()
+        if value and "@" not in value:
+            raise ValueError("邮箱格式不正确")
+        return value or None
 
     _name = field_validator("name", "username")(_strip_required)
     _pw = field_validator("password")(_password_ok)
@@ -461,6 +486,15 @@ class StaffPatch(BaseModel):
     clear_team: bool = Field(default=False, description="设为不分组")
     active: bool | None = None
     password: str | None = Field(default=None, max_length=128, description="重设密码")
+    email: str | None = Field(default=None, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value):
+        value = (value or "").strip()
+        if value and "@" not in value:
+            raise ValueError("邮箱格式不正确")
+        return value or None
 
     @field_validator("name")
     @classmethod
@@ -521,6 +555,8 @@ class CandidateOut(BaseModel):
 
     id: uuid.UUID
     suggestion_id: uuid.UUID | None
+    ticket_id: uuid.UUID | None = None
+    ticket_number: str | None = None
     status: CandidateStatus
     title: str
     question: str
@@ -589,7 +625,7 @@ class GapOut(BaseModel):
     final_content: str | None
     handled_by: str | None
     note: str | None
-    missed: Literal["rewritten", "own", "transfer", "escalated"]
+    missed: Literal["rewritten", "own", "transfer", "escalated", "ticket"]
     missed_by: str | None
     missed_at: datetime
     candidate: CandidateBrief | None

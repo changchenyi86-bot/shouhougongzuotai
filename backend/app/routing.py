@@ -147,6 +147,8 @@ def release(session: Session, staff: Staff) -> None:
         select(Conversation).where(Conversation.assignee_id == staff.id, Conversation.ended_at.is_(None))
     ).all():
         assign(conv, pick(session, conv.channel, conv.group_id))
+    from app.tickets.service import release_assigned
+    release_assigned(session, staff)
 
 
 def message_scope(staff_keys: set[GroupKey] | None):

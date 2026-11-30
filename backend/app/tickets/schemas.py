@@ -1,0 +1,138 @@
+"""工单接口的输入和模型输出结构。"""
+import uuid
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+from app.models import Channel
+
+Kind = Literal["follow_up", "rd_support", "suggestion"]
+Priority = Literal["P0", "P1", "P2"]
+Source = Literal["conversation", "suggestion", "end", "manual"]
+
+
+class PrefillIn(BaseModel):
+    channel: Channel | None = None
+    group_id: str | None = None
+    suggestion_id: uuid.UUID | None = None
+    message_ids: list[uuid.UUID] = Field(default_factory=list)
+    text: str = ""
+    attachment_ids: list[uuid.UUID] = Field(default_factory=list)
+    kind: Kind | None = None
+
+
+class TicketPrefill(BaseModel):
+    title: str = ""
+    kind: Kind = "follow_up"
+    priority: Priority = "P2"
+    priority_reason: str = ""
+    product: str = ""
+    module: str = ""
+    category: str = ""
+    customer: str = ""
+    customer_version: str = ""
+    environment: str = "生产"
+    body: str = ""
+    receipt: str = ""
+
+
+class TicketCreate(BaseModel):
+    title: str = Field(max_length=256)
+    kind: Kind = "follow_up"
+    priority: Priority = "P2"
+    product: str = Field(default="", max_length=16)
+    module: str = Field(default="", max_length=64)
+    category: str = Field(default="", max_length=32)
+    customer: str = Field(default="", max_length=128)
+    customer_version: str = Field(default="", max_length=64)
+    environment: str = Field(default="生产", max_length=16)
+    body: str = ""
+    source: Source = "manual"
+    channel: Channel | None = None
+    group_id: str | None = Field(default=None, max_length=128)
+    source_suggestion_id: uuid.UUID | None = None
+    source_message_ids: list[uuid.UUID] = Field(default_factory=list)
+    attachment_ids: list[uuid.UUID] = Field(default_factory=list)
+    assignee_id: uuid.UUID | None = None
+    link_to: uuid.UUID | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("标题不能为空")
+        return value
+
+
+class TicketPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=256)
+    kind: Kind | None = None
+    priority: Priority | None = None
+    product: str | None = Field(default=None, max_length=16)
+    module: str | None = Field(default=None, max_length=64)
+    category: str | None = Field(default=None, max_length=32)
+    customer: str | None = Field(default=None, max_length=128)
+    customer_version: str | None = Field(default=None, max_length=64)
+    environment: str | None = Field(default=None, max_length=16)
+    body: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("标题不能为空")
+        return value.strip() if value is not None else None
+
+
+class StatusIn(BaseModel):
+    to: Literal["doing", "wait_customer", "wait_rd", "to_reply", "closed"]
+    note: str = ""
+    close_reason: Literal["manual", "duplicate", "mistake"] | None = None
+    merged_into: str | None = None
+
+
+class TransferIn(BaseModel):
+    to_staff_id: uuid.UUID
+    reason: str = ""
+
+
+class BatchTransferIn(TransferIn):
+    ticket_ids: list[uuid.UUID]
+
+
+class CollaboratorIn(BaseModel):
+    staff_id: uuid.UUID
+
+
+class CommentIn(BaseModel):
+    text: str
+    mention_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
+class EPIn(BaseModel):
+    ep_number: str
+    ep_status: str | None = Field(default=None, max_length=16)
+
+
+class SolveIn(BaseModel):
+    solution: str
+    replied_customer: bool
+
+
+class TicketKnowledge(BaseModel):
+    general: bool
+    reason: str = ""
+    title: str = ""
+    question: str = ""
+    answer: str = ""
+    branch: str = "通用"
+    kind: str = "troubleshoot"
+    module: str = ""
+
+
+class SolutionDraft(BaseModel):
+    solution: str
+
+
+class ReplyDraft(BaseModel):
+    reply: str
