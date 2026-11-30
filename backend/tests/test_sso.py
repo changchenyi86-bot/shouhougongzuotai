@@ -128,7 +128,7 @@ def test_auto_bind_when_account_and_name_match(client, op):
 
 
 def test_unbound_account_waits_for_admin(client, op):
-    sid = _add(client, "张三", "zhangsan_bi")  # 账号不一样，不自动认
+    sid = _add(client, "张珊", "zhangshan_bi")  # 账号、姓名都对不上，不自动认
     op.sub, op.fullname = "zhangsan", "张三"
     c, r = _sso_login(op)
     assert _error(r) == {"sso_error": "unbound", "account": "zhangsan"}
@@ -138,18 +138,40 @@ def test_unbound_account_waits_for_admin(client, op):
     assert len(rows) == 1
     row = rows[0]
     assert row["subject"] == "zhangsan" and row["fullname"] == "张三" and row["email"] == "zhangsan@corp.netease.com"
-    assert row["staff_id"] is None and row["suggested_staff_id"] == sid  # 姓名一样，推荐给管理员
+    assert row["staff_id"] is None and row["suggested_staff_id"] is None
 
     r = client.put("/api/sso/accounts/zhangsan", json={"staff_id": sid})
-    assert r.status_code == 200 and r.json()["staff_name"] == "张三"
+    assert r.status_code == 200 and r.json()["staff_name"] == "张珊"
     c, r = _sso_login(op)
     assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == sid
 
 
-def test_name_only_or_account_only_is_not_enough(client, op):
+def test_name_alone_is_enough(client, op):
+    sid = _add(client, "易永杰", "yiyj")  # 工作台账号和公司账号不一样，姓名一样就认
+    op.sub = "yiyongjie1"
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == sid
+
+
+def test_account_alone_is_enough(client, op):
+    sid = _add(client, "小易", "yiyongjie")  # 姓名写法不一样，账号一样就认
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == sid
+
+
+def test_account_and_name_point_to_different_people(client, op):
     _add(client, "易永杰", "someone_else")
     _add(client, "别人", "yiyongjie")
     assert _error(_sso_login(op)[1])["sso_error"] == "unbound"
+
+
+def test_member_already_bound_is_not_taken_again(client, op):
+    sid = _add(client, "易永杰", "yiyj")
+    assert _sso_login(op)[1].headers["location"] == "/"
+    op.sub = "yiyongjie_other"  # 同名的另一个公司账号
+    assert _error(_sso_login(op)[1])["sso_error"] == "unbound"
+    assert {a["subject"]: a["staff_id"] for a in client.get("/api/sso/accounts").json()} == {
+        "yiyongjie": sid, "yiyongjie_other": None}
 
 
 def test_state_is_one_time_and_bound_to_browser(client, op):
