@@ -8,10 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select
+# 先导入 app：它会预载会话存档 SDK，必须早于 SQLAlchemy 等 C 扩展，否则在开了会话存档的容器里一启动就崩溃
 from app import db
 from app.ai import auto_review
 from app.models import CandidateStatus, KnowledgeCandidate
+from sqlalchemy import select
 
 SOURCE = '旧纠错卡导入'
 
