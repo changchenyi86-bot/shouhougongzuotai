@@ -114,6 +114,8 @@ docker-compose.yml
 - `POST /api/suggestions/{id}/adopt` 传 `send: true`：确认后交给发送程序自动发到群里
 - `POST /api/suggestions/{id}/resend|cancel-send|mark-manual-sent`：自动发送失败后重发、取消排队、标记已手动发送
 - `POST /api/agent/heartbeat|claim`、`POST /api/agent/tasks/{id}/result`：发送程序专用，需 `Authorization: Bearer <SEND_AGENT_TOKEN>`
+- `POST /api/agent/ep/claim`、`GET /api/agent/ep/jobs/{id}/files/{index}`、`POST /api/agent/ep/jobs/{id}/result`：发送程序转发 EP 请求专用（领请求、取附件、交回结果），口令同上
+- `GET /api/ep/status`：EP 对接方式、能不能用、各台发送电脑的转发是否在线、最近一次成功和出错；`POST /api/ep/ping`：用一个只读接口测试 EP 连接（管理员）
 - 接口文档：启动后访问 http://localhost:8000/docs
 
 ## 本地运行

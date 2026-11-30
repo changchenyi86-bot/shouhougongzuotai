@@ -125,6 +125,7 @@ def _test_files(folder: Path) -> list[Path]:
 def cmd_run() -> int:
     from wecom_agent.runner import Runner
     from wecom_agent.ui import WeComDriver
+    from wecom_agent.ep import start as start_ep
 
     cfg = config_mod.load()
     if not cfg.server.token:
@@ -134,6 +135,8 @@ def cmd_run() -> int:
     log.info("发送程序 %s 已启动（%s → %s）", VERSION, cfg.server.agent_id, cfg.server.url)
     print("关闭这个窗口即停止发送。紧急停止：把鼠标快速甩到屏幕任意一个角落。")
     print("运行期间请不要使用这台电脑的鼠标键盘，也不要锁屏。\n")
+    server = Server(cfg.server, ep_enabled=bool(cfg.ep.enabled and cfg.ep.app_key))
+    relay = start_ep(server, cfg.ep)
     driver = WeComDriver(cfg.ui)
     ready, detail = driver.status()
     log.info("企业微信状态：%s", detail)
@@ -145,9 +148,12 @@ def cmd_run() -> int:
     except Exception:  # noqa: BLE001  加载失败不退出：发送时会再试，失败原因会报给工作台
         log.exception("提前加载识字组件失败")
     try:
-        Runner(Server(cfg.server), driver, cfg.agent).run()
+        Runner(server, driver, cfg.agent).run()
     except KeyboardInterrupt:
         log.info("已停止")
+    finally:
+        if relay:
+            relay.stop.set()
     return 0
 
 

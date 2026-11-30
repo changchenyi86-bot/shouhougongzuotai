@@ -142,6 +142,14 @@ class Settings(BaseSettings):
     ticket_holidays: str = ""
     ticket_workdays: str = ""
 
+    ep_base_url: str = "https://overmind-project.netease.com"
+    ep_app_key: str = ""
+    ep_transport: str = "off"
+    ep_proxy: str = ""
+    ep_timeout_seconds: float = 30
+    ep_claim_seconds: float = 15
+    ep_ping_path: str = ""
+
     # ---- 登录 ----
     login_days: int = 30  # 登录一次保持多少天
     cookie_secure: bool = False  # 部署到 https 后设为 true，Cookie 只走加密连接

@@ -26,6 +26,15 @@ class AgentConfig:
 
 
 @dataclass
+class EpConfig:
+    enabled: bool = False
+    app_key: str = ""
+    base_url: str = "https://overmind-project.netease.com"
+    path_prefixes: str = "/api/"
+    timeout_seconds: float = 30
+
+
+@dataclass
 class UIConfig:
     """企业微信窗口里各位置，用窗口宽高的比例表示（0~1），由校准程序写入。"""
 
@@ -66,6 +75,7 @@ class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     ui: UIConfig = field(default_factory=UIConfig)
+    ep: EpConfig = field(default_factory=EpConfig)
 
 
 def _load_section(parser: configparser.ConfigParser, name: str, obj) -> None:
@@ -91,7 +101,7 @@ def load(path: Path = CONFIG_FILE) -> Config:
     parser = configparser.ConfigParser(interpolation=None)
     if path.exists():
         parser.read(path, encoding="utf-8-sig")  # 记事本保存的 UTF-8 可能带 BOM
-    for name in ("server", "agent", "ui"):
+    for name in ("server", "agent", "ui", "ep"):
         _load_section(parser, name, getattr(cfg, name))
     cfg.server.url = cfg.server.url.rstrip("/")
     return cfg
@@ -99,7 +109,7 @@ def load(path: Path = CONFIG_FILE) -> Config:
 
 def save(cfg: Config, path: Path = CONFIG_FILE) -> None:
     parser = configparser.ConfigParser(interpolation=None)
-    for name in ("server", "agent", "ui"):
+    for name in ("server", "agent", "ui", "ep"):
         obj = getattr(cfg, name)
         parser[name] = {f.name: _fmt(getattr(obj, f.name)) for f in fields(obj)}
     with open(path, "w", encoding="utf-8") as fh:

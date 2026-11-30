@@ -19,7 +19,8 @@ from app.config import settings
 from app.models import EvalCase, EvalRun, SyncCursor
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
-from app.api import repurchase, popo_relay, internal_ops, tickets
+from app.api import repurchase, popo_relay, internal_ops, tickets, ep
+from app.ep import queue as ep_queue
 from app.db import init_db
 from app.tickets import sweep as ticket_sweep
 
@@ -112,7 +113,8 @@ async def _sync_customers() -> None:
 
 
 def configure_ops_logging():
-    for name in ("app.ops_support", "app.ops_repurchase"):
+    # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
+    for name in ("app.ops_support", "app.ops_repurchase", "app.ep"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -123,6 +125,15 @@ def configure_ops_logging():
             next(h for h in logger.handlers if getattr(h, "_ops_stdout", False)).stream = sys.stdout
         logger.setLevel(logging.INFO)
         logger.propagate = False
+
+
+async def _ep_sweep():
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await asyncio.to_thread(ep_queue.sweep)
+        except Exception:
+            log.exception("EP 任务清理失败")
 
 
 @asynccontextmanager
@@ -140,6 +151,7 @@ async def lifespan(_: FastAPI):
     evaluate.resume()  # 重启前没跑完的评测接着跑
     tasks = []
     tasks.append(asyncio.create_task(_ticket_sweep()))
+    tasks.append(asyncio.create_task(_ep_sweep()))
     if settings.eval_rolling_enabled or settings.eval_weekly_enabled:
         tasks.append(asyncio.create_task(_eval_schedule()))
     if settings.wecom_archive_enabled and settings.wecom_archive_poll_interval > 0:
@@ -193,6 +205,7 @@ app.include_router(repurchase.router)
 app.include_router(popo_relay.router)
 app.include_router(internal_ops.router)
 app.include_router(sending.agent_router)
+app.include_router(ep.router)
 
 
 @app.get("/api/health")
