@@ -1,0 +1,228 @@
+from datetime import datetime, timedelta, timezone
+import uuid
+
+import pytest
+from sqlalchemy import select
+from app import db, send_queue
+from app.config import settings
+from app.models import Channel, SendAgent, SendMembership, SendTask, Staff
+from tests.test_sending import AUTH, GROUP, _adopt_send, _claim, _msg, _online, _report
+
+
+@pytest.fixture
+def multi(client, monkeypatch):
+    monkeypatch.setattr(settings, 'send_agent_token', 'test-token')
+    monkeypatch.setattr(settings, 'send_min_interval_seconds', 0)
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userA', 'userB'})
+    for agent in ('A', 'B'):
+        _online(client, agent=agent)
+        assert client.patch(f'/api/send/agents/{agent}', json={'account_id': 'user' + agent}).status_code == 200
+    return client
+
+
+def team(c, name):
+    r = c.post('/api/teams', json={'name': name})
+    if r.status_code == 409:
+        return next(t['id'] for t in c.get('/api/teams').json() if t['name'] == name)
+    assert r.status_code == 201
+    return r.json()['id']
+
+
+def assign(c, agent, team_id):
+    assert c.patch(f'/api/send/agents/{agent}', json={'team_id': team_id}).status_code == 200
+
+
+def my_team(team_id):
+    with db.SessionLocal() as s:
+        s.scalar(select(Staff).where(Staff.name == '李四')).team_id = uuid.UUID(team_id)
+        s.commit()
+
+
+def offline(agent):
+    with db.SessionLocal() as s:
+        s.get(SendAgent, agent).last_seen = datetime.now(timezone.utc) - timedelta(seconds=120)
+        s.commit()
+
+
+def send(c, n=1, **kwargs):
+    sid = _msg(c, n=n)
+    return _adopt_send(c, sid, content=f'回复{n}', **kwargs), sid
+
+
+def test_directory_and_independent_throttle(multi, monkeypatch):
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userA'})
+    monkeypatch.setattr(settings, 'send_min_interval_seconds', 30)
+    assert send(multi)[0].status_code == 200
+    assert _claim(multi, 'B')['task'] is None
+    assert _claim(multi, 'A')['task'] is not None
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userB'})
+    assert send(multi, 2)[0].status_code == 200
+    assert _claim(multi, 'B')['task'] is not None
+
+
+def test_team_and_absent_team_fallback(multi, monkeypatch):
+    bi, mid = team(multi, 'BI组'), team(multi, '中台组')
+    assign(multi, 'A', bi); assign(multi, 'B', mid)
+    my_team(bi)
+    assert send(multi)[0].json()['suggestion']['send_agent'] == 'A'
+    my_team(mid)
+    assert send(multi, 2)[0].json()['suggestion']['send_agent'] == 'B'
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userA'})
+    assert send(multi, 3)[0].json()['suggestion']['send_agent'] == 'A'
+
+
+def test_primary_recent_admin_and_offline(multi):
+    bi = team(multi, 'BI组'); my_team(bi)
+    assign(multi, 'A', bi); assign(multi, 'B', bi)
+    r = multi.post('/api/messages', json={**GROUP, 'external_id': 'm1', 'sent_at': datetime.now(timezone.utc).isoformat(), 'sender_id': 'userB', 'sender_name': '乙', 'content': '最近发言'})
+    assert r.status_code == 201
+    assert send(multi, 2)[0].json()['suggestion']['send_agent'].startswith('B')
+    assert multi.put('/api/send/route', json={'channel': 'wecom', 'group_id': GROUP['group_id'], 'team_id': bi, 'agent_id': 'A'}).status_code == 204
+    assert send(multi, 3)[0].json()['suggestion']['send_agent'] == 'A'
+    offline('A')
+    assert send(multi, 4)[0].json()['suggestion']['send_agent'].startswith('B')
+
+
+def test_confirmation_and_explicit_agent(multi):
+    bi, mid = team(multi, 'BI组'), team(multi, '中台组')
+    assign(multi, 'A', bi); assign(multi, 'B', mid); my_team(bi); offline('A')
+    result, sid = send(multi)
+    assert result.status_code == 409 and result.json()['detail']['code'] == 'confirm_agent'
+    assert result.json()['detail']['agent_id'] == 'B'
+    assert _adopt_send(multi, sid, content='回复1', agent_id='B').json()['suggestion']['send_agent'] == 'B'
+
+
+def test_safe_and_unsafe_failure(multi):
+    bi = team(multi, 'BI组'); my_team(bi)
+    assign(multi, 'A', bi); assign(multi, 'B', bi)
+    assert send(multi)[0].status_code == 200
+    task = _claim(multi, 'A')['task']
+    result = multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                        json={'agent_id': 'A', 'ok': False, 'error': '屏幕已锁定', 'nothing_sent': True})
+    assert result.json()['status'] == 'queued'
+    assert _report(multi, task['id'], False, agent='A').status_code == 409
+    assert _claim(multi, 'B')['task']['id'] == task['id']
+    with db.SessionLocal() as s:
+        t = s.get(SendTask, uuid.UUID(task['id']))
+        assert '屏幕已锁定' in t.handoff and t.tried_agents == ['A']
+    assert _report(multi, task['id'], False, '可能已发出', agent='B').json()['status'] == 'failed'
+
+
+def test_group_not_found(multi):
+    assert send(multi)[0].status_code == 200
+    task = _claim(multi, 'A')['task']
+    result = multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                        json={'agent_id': 'A', 'ok': False, 'nothing_sent': True, 'reason': 'group_not_found'})
+    assert result.json()['status'] == 'queued'
+    with db.SessionLocal() as s:
+        row = s.get(SendMembership, (Channel.WECOM, GROUP['group_id'], 'A'))
+        assert row.member is False and row.source == 'not_found'
+    assert _claim(multi, 'B')['task']['id'] == task['id']
+    assert send(multi, 2)[0].json()['suggestion']['send_agent'] == 'B'
+
+
+def test_learn_and_admin_override(multi, monkeypatch):
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: set())
+    multi.patch('/api/send/agents/A', json={'account_id': None})
+    assert send(multi)[0].status_code == 200
+    task = _claim(multi, 'A')['task']
+    assert _report(multi, task['id'], True, agent='A').status_code == 200
+    assert multi.post('/api/messages', json={**GROUP, 'external_id': 'm2', 'sent_at': datetime.now(timezone.utc).isoformat(), 'sender_id': 'new_user', 'sender_name': '客服甲', 'content': '回复1'}).status_code == 201
+    a = next(a for a in multi.get('/api/send/agents').json() if a['agent_id'] == 'A')
+    assert (a['account_id'], a['account_name'], a['account_source']) == ('new_user', '客服甲', 'learned')
+    multi.patch('/api/send/agents/A', json={'account_id': 'manual_user'})
+    assert next(a for a in multi.get('/api/send/agents').json() if a['agent_id'] == 'A')['account_id'] == 'manual_user'
+    with db.SessionLocal() as s:
+        assert s.get(SendMembership, (Channel.WECOM, GROUP['group_id'], 'A')) is None
+
+
+def test_queued_offline_reassigns(multi):
+    bi = team(multi, 'BI组'); my_team(bi)
+    assign(multi, 'A', bi); assign(multi, 'B', bi)
+    assert send(multi)[0].status_code == 200
+    with db.SessionLocal() as s:
+        task = s.scalar(select(SendTask)); task.created_at -= timedelta(seconds=90); s.commit()
+    offline('A')
+    task = _claim(multi, 'B')['task']
+    assert task is not None
+    with db.SessionLocal() as s:
+        assert '离线' in s.get(SendTask, uuid.UUID(task['id'])).handoff
+
+
+def test_route_structure_and_admin_permissions(multi):
+    result = multi.get('/api/send/route', params={'channel': 'wecom', 'group_id': GROUP['group_id']})
+    assert result.status_code == 200
+    data = result.json()
+    assert set(data) == {'team_id', 'team_name', 'agent', 'confirm', 'message', 'accounts'}
+    assert set(data['accounts'][0]) == {'agent_id', 'label', 'team_id', 'team_name', 'member', 'ready', 'primary'}
+    assert multi.post('/api/staff', json={'name': '同事', 'username': 'colleague', 'password': 'password123', 'role': 'support'}).status_code == 201
+    multi.post('/api/auth/logout')
+    assert multi.post('/api/auth/login', json={'username': 'colleague', 'password': 'password123'}).status_code == 200
+    assert multi.patch('/api/send/agents/A', json={'account_id': 'new'}).status_code == 403
+    assert multi.delete('/api/send/agents/A').status_code == 403
+    assert multi.put('/api/send/route', json={'channel': 'wecom', 'group_id': 'x', 'agent_id': 'A'}).status_code == 403
+    assert multi.post('/api/teams', json={'name': '新组'}).status_code == 403
+
+
+def test_failure_does_not_silently_switch_teams_and_resend(multi):
+    bi, mid = team(multi, 'BI组'), team(multi, '中台组')
+    assign(multi, 'A', bi); assign(multi, 'B', mid); my_team(bi)
+    result, sid = send(multi)
+    task = _claim(multi, 'A')['task']
+    result = multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                        json={'agent_id': 'A', 'ok': False, 'nothing_sent': True, 'error': '未发送'})
+    assert result.json()['status'] == 'failed'
+    with db.SessionLocal() as s:
+        assert '可以改用 B' in s.get(SendTask, uuid.UUID(task['id'])).error
+    offline('A')
+    r = multi.post(f'/api/suggestions/{sid}/resend')
+    assert r.status_code == 409 and r.json()['detail']['code'] == 'confirm_agent'
+    assert multi.post(f'/api/suggestions/{sid}/resend', json={'agent_id': 'B'}).status_code == 200
+
+
+def test_retry_keeps_each_agents_throttle(multi, monkeypatch):
+    bi = team(multi, 'BI组'); my_team(bi)
+    assign(multi, 'A', bi); assign(multi, 'B', bi)
+    monkeypatch.setattr(settings, 'send_min_interval_seconds', 30)
+    assert send(multi)[0].status_code == 200
+    task = _claim(multi, 'A')['task']
+    multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+               json={'agent_id': 'A', 'ok': False, 'nothing_sent': True})
+    assert _claim(multi, 'B')['task']['id'] == task['id']
+    assert send(multi, 2)[0].status_code == 200
+    assert _claim(multi, 'A')['retry_after'] > 0
+
+
+def test_directory_member_ids_include_unnamed():
+    from app.channels.wecom.directory import GroupDirectory
+    d = GroupDirectory('corp', 'archive', 'contact')
+    d._post = lambda tokens, path, body, client=None: (
+        {'group_chat': {'member_list': [{'userid': 'employee'}, {'userid': 'client', 'name': '客户'}]}}
+        if path.startswith('externalcontact') else {'members': [{'memberid': 'inside'}]})
+    assert d.member_ids('external') == {'employee', 'client'}
+    assert d.members('external') == {'client': '客户'}
+    d._contact = None
+    assert d.member_ids('internal') == {'inside'}
+
+
+def test_sqlite_old_database_columns(client):
+    from sqlalchemy import inspect, text
+    with db.engine.begin() as conn:
+        conn.execute(text('ALTER TABLE send_agents RENAME TO send_agents_old'))
+        conn.execute(text('CREATE TABLE send_agents (agent_id VARCHAR(64) PRIMARY KEY, last_seen DATETIME, wecom_ready BOOLEAN, detail TEXT, version VARCHAR(32))'))
+    db._add_missing_columns()
+    columns = {c['name'] for c in inspect(db.engine).get_columns('send_agents')}
+    assert {'account_id', 'account_name', 'account_source', 'team_id', 'created_at'} <= columns
+
+
+def test_group_not_found_does_not_automatically_switch_teams(multi):
+    bi, mid = team(multi, 'BI组'), team(multi, '中台组')
+    assign(multi, 'A', bi); assign(multi, 'B', mid); my_team(bi)
+    assert send(multi)[0].status_code == 200
+    task = _claim(multi, 'A')['task']
+    r = multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                   json={'agent_id': 'A', 'ok': False, 'nothing_sent': True, 'reason': 'group_not_found'})
+    assert r.json()['status'] == 'failed'
+    assert _claim(multi, 'B')['task'] is None
+    with db.SessionLocal() as s:
+        assert '可以改用 B' in s.get(SendTask, uuid.UUID(task['id'])).error

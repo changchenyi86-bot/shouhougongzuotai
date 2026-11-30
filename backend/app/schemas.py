@@ -137,6 +137,7 @@ class SuggestionOut(BaseModel):
     delivery: str | None
     send_status: SendStatus | None = None
     send_error: str | None = None
+    send_agent: str | None = None
     sent_at: datetime | None = None
     note: str | None
     handled_by: str | None
@@ -175,6 +176,7 @@ class MentionIn(BaseModel):
 
 
 class AdoptIn(BaseModel):
+    agent_id: str | None = Field(default=None, max_length=64)
     content: str | None = Field(default=None, description="修改后的回复；不传则原样采纳 AI 建议")
     send: bool = Field(default=False, description="true：交给电脑端发送程序自动发到群里；false：复制后人工发送")
     via_chat: bool = Field(default=False, description="回复是从和 AI 的对话里填入的")
@@ -202,6 +204,31 @@ class AgentOut(BaseModel):
     wecom_ready: bool
     detail: str | None
     version: str | None
+    account_id: str | None = None
+    account_name: str | None = None
+    account_source: str | None = None
+    team_id: uuid.UUID | None = None
+    team_name: str | None = None
+    label: str
+    online: bool
+    ready: bool
+    created_at: datetime | None = None
+
+
+class AgentPatch(BaseModel):
+    account_id: str | None = Field(default=None, min_length=1, max_length=128)
+    team_id: uuid.UUID | None = None
+
+
+class RouteIn(BaseModel):
+    channel: Channel
+    group_id: str = Field(min_length=1, max_length=128)
+    team_id: uuid.UUID | None = None
+    agent_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class ResendIn(BaseModel):
+    agent_id: str | None = Field(default=None, max_length=64)
 
 
 class SendStatusOut(BaseModel):
@@ -252,6 +279,8 @@ class AgentClaimOut(BaseModel):
 class AgentResultIn(BaseModel):
     agent_id: str = Field(min_length=1, max_length=64)
     ok: bool
+    nothing_sent: bool = False
+    reason: str | None = Field(default=None, max_length=32)
     error: str | None = Field(default=None, max_length=2000)
     warning: str | None = Field(default=None, max_length=2000, description="发出去了，但有没做到的（如有人没 @ 上）")
 
@@ -283,6 +312,10 @@ class GroupOut(BaseModel):
 
 
 class SendTaskOut(BaseModel):
+    agent_id: str | None = None
+    assigned_agent: str | None = None
+    agent_label: str | None = None
+    handoff: str | None = None
     id: uuid.UUID
     suggestion_id: uuid.UUID | None
     content: str
@@ -395,6 +428,7 @@ class GroupNameOut(BaseModel):
 
 
 class SendIn(BaseModel):
+    agent_id: str | None = Field(default=None, max_length=64)
     channel: Channel
     group_id: str = Field(max_length=128)
     content: str = ""
@@ -442,6 +476,11 @@ class SetupIn(BaseModel):
 
     _name = field_validator("name", "username")(_strip_required)
     _pw = field_validator("password")(_password_ok)
+
+
+class TeamIn(BaseModel):
+    name: str = Field(max_length=32)
+    _name = field_validator("name")(_strip_required)
 
 
 class TeamOut(BaseModel):

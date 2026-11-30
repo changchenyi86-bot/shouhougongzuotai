@@ -239,6 +239,8 @@ def test_clears_old_draft(chat):
 def test_group_not_found(chat):
     r = chat.driver.send("不存在的群", "回复")
     assert not r.ok and "搜不到" in r.error and chat.sent == []
+    # 工作台据此记下这个号不在这个群里，并放心改派给群里的别的号
+    assert r.reason == "group_not_found" and r.nothing_sent
 
 
 def test_person_with_same_name_rejected(chat):
@@ -273,6 +275,7 @@ def test_paste_failed_not_sent(chat):
     chat.input_broken = True
     r = chat.driver.send("某客户-有数项目群", "回复")
     assert not r.ok and "输入框" in r.error and chat.sent == []
+    assert r.nothing_sent and r.reason is None  # 没按过发送键，可以换号再发
 
 
 def test_send_key_not_working_reported(chat):
@@ -280,6 +283,7 @@ def test_send_key_not_working_reported(chat):
     r = chat.driver.send("某客户-有数项目群", "回复")
     assert not r.ok and "没有发出" in r.error and chat.sent == []
     assert chat.inputs["某客户-有数项目群"] == ""  # 留在输入框的内容已清掉，不会被误发
+    assert not r.nothing_sent  # 按过发送键了，说不准，不能换号重发
 
 
 @pytest.mark.parametrize("remaining", ["其他文字", ("图片", "未发.png")])
@@ -360,6 +364,7 @@ def test_file_paste_failed_reports_progress(chat, monkeypatch):
     assert not r.ok
     assert r.error.startswith("已发出：图片「a.png」；后面的没有发送。") and "文件「b.zip」" in r.error
     assert chat.sent == [("某客户-有数项目群", ("图片", "a.png"))]
+    assert not r.nothing_sent  # 已经发出了一张图，换号重发会重复
 
 
 def test_truncated_search_result_explained(chat, monkeypatch):
@@ -423,8 +428,10 @@ def test_error_before_send_key_reported_as_not_sent(chat, monkeypatch):
     r = chat.driver.send("某客户-有数项目群", "1233321", [Path("a.png")])
     assert not r.ok and r.error.startswith("已发出：图片「a.png」；发送程序出错，后面的没有发送")
     assert chat.sent == [("某客户-有数项目群", ("图片", "a.png"))]
+    assert not r.nothing_sent
     r = chat.driver.send("某客户-有数项目群", "1233321")
     assert not r.ok and r.error.startswith("发送程序出错，没有发送") and "未确认" not in r.error
+    assert r.nothing_sent
 
 
 def test_error_after_send_key_reported_as_unknown(chat, monkeypatch):
@@ -437,7 +444,7 @@ def test_error_after_send_key_reported_as_unknown(chat, monkeypatch):
 
     monkeypatch.setattr(chat.driver.clip, "set_text", set_text)
     r = chat.driver.send("某客户-有数项目群", "回复")
-    assert not r.ok and "未确认最后一条是否发出" in r.error
+    assert not r.ok and "未确认最后一条是否发出" in r.error and not r.nothing_sent
 
 
 def test_chat_switched_before_send_key_not_sent(chat, monkeypatch):

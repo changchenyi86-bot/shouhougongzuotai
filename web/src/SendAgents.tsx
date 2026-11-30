@@ -1,0 +1,237 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  addTeam,
+  agentLabel,
+  editSendAgent,
+  fetchSendAccounts,
+  fetchSendAgents,
+  fetchTeams,
+  removeSendAgent,
+  type SendAgent,
+  type Team,
+} from "./api";
+
+type Account = { account_id: string; name: string | null; last_seen: string | null };
+
+function seen(iso: string) {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return new Date().toDateString() === d.toDateString()
+    ? time
+    : `${d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${time}`;
+}
+
+function StateCell({ a }: { a: SendAgent }) {
+  if (a.ready) return <span className="st"><i className="st-dot online" />可以发送</span>;
+  if (a.online) return <span className="st warn-text"><i className="st-dot away" />{a.detail || "企业微信未就绪"}</span>;
+  return <span className="st muted"><i className="st-dot off" />离线 · 最近 {seen(a.last_seen)}</span>;
+}
+
+/** 团队设置 · 发送号：每台发送电脑登录的是哪个企业微信号、属于哪个组。 */
+export default function SendAgents({ notify }: { notify: (text: string) => void }) {
+  const [agents, setAgents] = useState<SendAgent[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [newTeamFor, setNewTeamFor] = useState<string | null>(null);
+  const [newTeam, setNewTeam] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  const load = useCallback(() => {
+    Promise.all([fetchSendAgents(), fetchSendAccounts(), fetchTeams()])
+      .then(([a, acc, t]) => {
+        setAgents(a);
+        setAccounts(acc);
+        setTeams(t);
+      })
+      .catch((e: Error) => notify(`加载失败：${e.message}`))
+      .finally(() => setLoaded(true));
+  }, [notify]);
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(() => fetchSendAgents().then(setAgents).catch(() => undefined), 15_000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  const save = async (a: SendAgent, body: { account_id?: string | null; team_id?: string | null }, done: string) => {
+    setBusy(a.agent_id);
+    try {
+      await editSendAgent(a.agent_id, body);
+      notify(done);
+      load();
+    } catch (e) {
+      notify(`保存失败：${(e as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const createTeam = async (a: SendAgent) => {
+    const name = newTeam.trim();
+    if (!name) return;
+    setBusy(a.agent_id);
+    try {
+      const team = await addTeam(name);
+      await editSendAgent(a.agent_id, { team_id: team.id });
+      notify(`已新建「${team.name}」，${a.agent_id} 归到这个组`);
+      setNewTeamFor(null);
+      setNewTeam("");
+      load();
+    } catch (e) {
+      notify(`新建分组失败：${(e as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async (a: SendAgent) => {
+    setBusy(a.agent_id);
+    try {
+      await removeSendAgent(a.agent_id);
+      notify(`已移除 ${a.agent_id}`);
+      setRemoving(null);
+      load();
+    } catch (e) {
+      notify(`移除失败：${(e as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const accountName = (id: string) => accounts.find((x) => x.account_id === id)?.name;
+
+  return (
+    <div className="card fill">
+      <div className="card-head">
+        <div>
+          <h3>发送号</h3>
+          <p className="sub">
+            每台发送电脑登录一个企业微信号。回复由处理这个问题的同事所在组的号发；同组在群里有几个号时，用这个群固定的主号（默认取最近在群里回复过的，管理员可以在会话页输入框下面改）。
+            主号发不了先自动换同组的号；同组都不行，会先问同事要不要改用别组的号，不会自己换。
+          </p>
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table className="t">
+          <thead>
+            <tr>
+              <th>发送电脑</th>
+              <th>现在</th>
+              <th>登录的企业微信号</th>
+              <th>所属组</th>
+              <th>版本</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {agents.map((a) => {
+              const learned = a.account_source === "learned" && a.account_id;
+              return (
+                <tr key={a.agent_id}>
+                  <td className="group-cell">{a.agent_id}</td>
+                  <td>
+                    <StateCell a={a} />
+                  </td>
+                  <td>
+                    <select
+                      value={a.account_source === "admin" && a.account_id ? a.account_id : ""}
+                      disabled={busy === a.agent_id}
+                      onChange={(e) =>
+                        save(
+                          a,
+                          { account_id: e.target.value || null },
+                          e.target.value
+                            ? `${a.agent_id} 登录的号设为 ${accountName(e.target.value) ?? e.target.value}`
+                            : `${a.agent_id} 改回自动认号`,
+                        )
+                      }
+                    >
+                      <option value="">
+                        {learned ? `自动认出：${a.account_name ?? a.account_id}` : "自动认（发出第一条后认出）"}
+                      </option>
+                      {a.account_source === "admin" && a.account_id && !accounts.some((x) => x.account_id === a.account_id) && (
+                        <option value={a.account_id}>{a.account_name ?? a.account_id}</option>
+                      )}
+                      {accounts.map((x) => (
+                        <option key={x.account_id} value={x.account_id}>
+                          {x.name ?? x.account_id}
+                          {x.name ? `（${x.account_id}）` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    {newTeamFor === a.agent_id ? (
+                      <span className="inline-new">
+                        <input
+                          autoFocus
+                          maxLength={32}
+                          placeholder="组名，如 中台运维"
+                          value={newTeam}
+                          onChange={(e) => setNewTeam(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") createTeam(a);
+                            if (e.key === "Escape") setNewTeamFor(null);
+                          }}
+                        />
+                        <button className="primary" disabled={busy === a.agent_id || !newTeam.trim()} onClick={() => createTeam(a)}>
+                          保存
+                        </button>
+                        <button disabled={busy === a.agent_id} onClick={() => setNewTeamFor(null)}>取消</button>
+                      </span>
+                    ) : (
+                      <select
+                        value={a.team_id ?? ""}
+                        disabled={busy === a.agent_id}
+                        onChange={(e) => {
+                          if (e.target.value === "__new") {
+                            setNewTeam("");
+                            setNewTeamFor(a.agent_id);
+                            return;
+                          }
+                          const team = teams.find((t) => t.id === e.target.value);
+                          save(a, { team_id: e.target.value || null }, team ? `${a.agent_id} 归到「${team.name}」` : `${a.agent_id} 改为不分组`);
+                        }}
+                      >
+                        <option value="">不分组</option>
+                        {teams.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                        <option value="__new">＋ 新建分组…</option>
+                      </select>
+                    )}
+                  </td>
+                  <td className="muted">{a.version ?? "—"}</td>
+                  <td>
+                    {!a.online &&
+                      (removing === a.agent_id ? (
+                        <span className="inline-new">
+                          <button className="danger" disabled={busy === a.agent_id} onClick={() => remove(a)}>确认移除</button>
+                          <button onClick={() => setRemoving(null)}>取消</button>
+                        </span>
+                      ) : (
+                        <button className="link" title="这台电脑不用了（比如换了电脑名）。它再连上会重新出现" onClick={() => setRemoving(a.agent_id)}>
+                          移除
+                        </button>
+                      ))}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {loaded && agents.length === 0 && <p className="empty pad">还没有发送电脑连上工作台</p>}
+      </div>
+      {agents.length > 0 && (
+        <p className="sub pad">
+          共 {agents.length} 台，{agents.filter((a) => a.ready).length} 台可以发送：
+          {agents.filter((a) => a.ready).map(agentLabel).join("、") || "暂时没有"}
+        </p>
+      )}
+    </div>
+  );
+}

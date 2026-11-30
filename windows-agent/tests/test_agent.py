@@ -50,6 +50,7 @@ class FakeServer:
     def __init__(self):
         self.tasks: list[Task] = []
         self.reports: list[tuple[str, bool, str | None]] = []
+        self.flags: list[tuple[str, bool, str | None]] = []  # (任务, nothing_sent, reason)
         self.warnings: list[tuple[str, str]] = []
         self.fail_reports = 0
         self.reject_report = False
@@ -78,7 +79,8 @@ class FakeServer:
         path.write_bytes(b"x")
         return path
 
-    def report(self, task_id, ok, error, warning=None):
+    def report(self, task_id, ok, error, warning=None, nothing_sent=False, reason=None):
+        self.flags.append((task_id, nothing_sent, reason))
         if warning:
             self.warnings.append((task_id, warning))
         if self.reject_report:
@@ -169,6 +171,18 @@ def test_driver_crash_reported_as_unknown():
     runner.step()
     task_id, ok, error = server.reports[0]
     assert not ok and "确认" in error and "boom" in error
+    assert server.flags[0] == ("t1", False, None)  # 说不准发没发出，不能换号重发
+
+
+def test_not_sent_and_reason_reported():
+    result = SendResult(False, "搜不到群", nothing_sent=True, reason="group_not_found")
+    server, driver = FakeServer(), FakeDriver([result])
+    server.tasks = [Task("t1", "群A", "你好")]
+    runner, _ = _runner(server, driver)
+    runner.step()
+    runner.step()
+    assert server.reports == [("t1", False, "搜不到群")]
+    assert server.flags[-1] == ("t1", True, "group_not_found")
 
 
 def test_claim_errors_and_rate_limit():
@@ -198,6 +212,7 @@ def test_attachments_downloaded_and_passed():
     clock.t += 10
     runner.step()
     assert len(driver.sent) == 1  # 附件下载失败，不发送
+    assert server.flags[-1] == ("t2", True, None)  # 什么都没发出，工作台可以换号
     assert server.reports[-1][1] is False and "下载" in server.reports[-1][2]
 
 
@@ -256,6 +271,11 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
     assert [(m.name, m.kind, m.user_id) for m in task.mentions] == [("张三", "wechat", "wmA")]
     server.report("t1", True, None, "没 @ 上")
     assert sent[-1][1]["warning"] == "没 @ 上" and sent[-1][1]["error"] is None
+    assert sent[-1][1]["nothing_sent"] is False and sent[-1][1]["reason"] is None
+    server.report("t2", False, "搜不到群", nothing_sent=True, reason="group_not_found")
+    assert sent[-1][1]["nothing_sent"] is True and sent[-1][1]["reason"] == "group_not_found"
+    server.report("t3", True, None, nothing_sent=True, reason="group_not_found")  # 成功时这两个不带
+    assert sent[-1][1]["nothing_sent"] is False and sent[-1][1]["reason"] is None
 
 
 # ---------- @ 群成员的文字处理 ----------

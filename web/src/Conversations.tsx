@@ -13,6 +13,8 @@ import {
   fetchStaff,
   reopen,
   resendTask,
+  ConfirmAgentError,
+  reasonOf,
   setGroupName,
   type Attachment,
   type Channel,
@@ -249,12 +251,25 @@ function EndSep({ end }: { end: ConversationEnd }) {
   );
 }
 
-function OutboxBubble({ task, busy, onAction }: { task: SendTask; busy: boolean; onAction: (kind: "resend" | "cancel" | "dismiss") => void }) {
+type TaskAction = "resend" | "cancel" | "dismiss";
+
+function OutboxBubble({
+  task,
+  busy,
+  onAction,
+}: {
+  task: SendTask;
+  busy: boolean;
+  /** 重新发送时本组的号发不了，返回可以改用的别组的号，由同事确认 */
+  onAction: (kind: TaskAction, agentId?: string) => Promise<ConfirmAgentError | void>;
+}) {
   const [confirming, setConfirming] = useState(false);
+  const [alt, setAlt] = useState<ConfirmAgentError | null>(null);
+  const by = task.agent_label;
   const status = {
-    queued: <span className="badge send">排队等待发送</span>,
-    sending: <span className="badge send">发送电脑正在发送…</span>,
-    sent: <span className="badge ok">已发出 · 稍后出现在聊天记录里</span>,
+    queued: <span className="badge send">{by ? `排队等 ${by} 发送` : "排队等待发送"}</span>,
+    sending: <span className="badge send">{by ? `${by} 正在发送…` : "发送电脑正在发送…"}</span>,
+    sent: <span className="badge ok">{by ? `已由 ${by} 发出` : "已发出"} · 稍后出现在聊天记录里</span>,
     failed: <span className="badge err">发送失败</span>,
     cancelled: <span className="badge warn">已取消</span>,
     manual: <span className="badge">已手动处理</span>,
@@ -277,6 +292,7 @@ function OutboxBubble({ task, busy, onAction }: { task: SendTask; busy: boolean;
           {status}
           {task.status === "failed" && task.error && <span className="send-error">{task.error}</span>}
           {task.status !== "failed" && task.warning && <span className="send-warn">{task.warning}</span>}
+          {task.handoff && <span className="send-handoff">{task.handoff}</span>}
           {task.status === "queued" && (
             <button className="link" disabled={busy} onClick={() => onAction("cancel")}>取消发送</button>
           )}
@@ -289,11 +305,41 @@ function OutboxBubble({ task, busy, onAction }: { task: SendTask; busy: boolean;
             </>
           )}
         </div>
-        {confirming && (
+        {confirming && !alt && (
           <div className="confirm-send">
             <span>确认重新发送到群里？</span>
-            <button className="primary" disabled={busy} onClick={() => { setConfirming(false); onAction("resend"); }}>确认重新发送</button>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={async () => {
+                const other = await onAction("resend");
+                if (other) setAlt(other);
+                else setConfirming(false);
+              }}
+            >
+              确认重新发送
+            </button>
             <button disabled={busy} onClick={() => setConfirming(false)}>取消</button>
+          </div>
+        )}
+        {alt && (
+          <div className="confirm-send alt">
+            <span>
+              {reasonOf(alt.message)}要改用「<b>{alt.label}</b>」重新发送吗？
+              <small className="confirm-warn">这个号不是你们组的，客户会看到由它回复。</small>
+            </span>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={async () => {
+                await onAction("resend", alt.agentId);
+                setAlt(null);
+                setConfirming(false);
+              }}
+            >
+              改用它发送
+            </button>
+            <button disabled={busy} onClick={() => { setAlt(null); setConfirming(false); }}>取消</button>
           </div>
         )}
       </div>
@@ -689,14 +735,15 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     return () => document.removeEventListener("keydown", onKey);
   }, [endAsk, headAsk]);
 
-  const taskAction = async (task: SendTask, kind: "resend" | "cancel" | "dismiss") => {
+  const taskAction = async (task: SendTask, kind: TaskAction, agentId?: string) => {
     setBusy(true);
     try {
-      if (kind === "resend") await resendTask(task.id);
+      if (kind === "resend") await resendTask(task.id, agentId);
       else if (kind === "cancel") await cancelTask(task.id);
       else await dismissTask(task.id);
       changed();
     } catch (e) {
+      if (e instanceof ConfirmAgentError) return e;
       notify(`操作失败：${(e as Error).message}`);
     } finally {
       setBusy(false);
@@ -1101,7 +1148,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 ))}
                 {moreAfter && <button className="load-more" onClick={loadNewer}>加载更新的消息</button>}
                 {!moreAfter &&
-                  outbox.map((t) => <OutboxBubble key={t.id} task={t} busy={busy} onAction={(k) => taskAction(t, k)} />)}
+                  outbox.map((t) => <OutboxBubble key={t.id} task={t} busy={busy} onAction={(k, a) => taskAction(t, k, a)} />)}
               </div>
             </ImageGallery>
             {proposal && (
@@ -1122,6 +1169,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               groupId={target.group_id}
               groupName={groupName}
               canAutoSend={canAutoSend(target.channel)}
+              admin={admin}
               focus={focus}
               round={focusRound}
               focusIndex={shownIndex}

@@ -19,6 +19,7 @@ class GroupInfo:
     is_external: bool | None  # None 表示查不到，由调用方按发送人推断
     # 成员 userid → 群里显示的名字（群昵称优先）。只有外部客户群查得到，内部群接口不给名字
     members: dict[str, str] = field(default_factory=dict)
+    member_ids: set[str] = field(default_factory=set)
 
 
 class _TokenCache:
@@ -73,6 +74,9 @@ class GroupDirectory:
         """群成员 userid → 群里显示的名字。缓存超过 10 分钟就重查，刚进群的人也能 @ 到。"""
         return self.lookup(room_id, max_age=MEMBER_RECHECK).members
 
+    def member_ids(self, room_id: str) -> set[str]:
+        return self.lookup(room_id, max_age=MEMBER_RECHECK).member_ids
+
     def _post(self, tokens: _TokenCache, path: str, body: dict, client: httpx.Client | None = None) -> dict | None:
         client = client or self._client
         try:
@@ -101,7 +105,8 @@ class GroupDirectory:
             name = (m.get("group_nickname") or m.get("name") or "").strip()
             if m.get("userid") and name:
                 members[m["userid"]] = name[:128]
-        return GroupInfo(chat.get("name") or None, True, members)
+        return GroupInfo(chat.get("name") or None, True, members,
+                         {m["userid"] for m in chat.get("member_list", []) if m.get("userid")})
 
     def _lookup_internal(self, room_id: str) -> GroupInfo | None:
         """内部群：用会话存档 Secret 查询。"""
@@ -109,5 +114,6 @@ class GroupDirectory:
             return None
         data = self._post(self._archive, "msgaudit/groupchat/get", {"roomid": room_id})
         if data:
-            return GroupInfo(data.get("roomname") or None, False)
+            return GroupInfo(data.get("roomname") or None, False, member_ids={
+                m["memberid"] for m in data.get("members", []) if m.get("memberid")})
         return None

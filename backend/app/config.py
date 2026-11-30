@@ -157,6 +157,7 @@ class Settings(BaseSettings):
     send_group_max_per_hour: int = 20  # 每个群每小时最多自动发送条数
     send_queue_timeout_minutes: int = 10  # 排队超过这个时间仍未被领取则取消，避免很久以后才发出过时的回复
     send_result_timeout_minutes: int = 3  # 发送中超过这个时间没回报结果，标记为结果未知
+    send_agent_forget_days: int = 7
     send_agent_offline_seconds: int = 60  # 超过这个时间没有心跳视为离线
 
     @field_validator("wecom_archive_skip_key_versions", mode="before")

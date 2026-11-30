@@ -4,22 +4,24 @@ import asyncio
 import hmac
 import time
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app import routing, send_queue
+from app import auth, routing, send_queue
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
-from app.models import Attachment, Message, SendTask, Staff, Suggestion
+from app.models import (Attachment, Channel, GroupSendAgent, Message, SendAgent, SendMembership, SendTask,
+                        Staff, Suggestion, Team)
 from app.schemas import (
     AgentClaimIn,
     AgentClaimOut,
     AgentHeartbeatIn,
-    AgentOut,
+    AgentOut, AgentPatch, RouteIn, ResendIn,
     AgentResultIn,
     AgentTask,
     AttachmentOut,
@@ -41,9 +43,118 @@ def send_status(session: Session = Depends(get_session)) -> SendStatusOut:
     return SendStatusOut(
         enabled=send_queue.enabled(),
         ready=send_queue.enabled() and any(a.wecom_ready for a in agents),
-        agents=[AgentOut.model_validate(a) for a in agents],
+        agents=[agent_out(session, a) for a in agents],
     )
 
+
+
+def agent_out(session: Session, agent: SendAgent) -> AgentOut:
+    team = session.get(Team, agent.team_id) if agent.team_id else None
+    return AgentOut(agent_id=agent.agent_id, last_seen=agent.last_seen, wecom_ready=agent.wecom_ready,
+                    detail=agent.detail, version=agent.version, account_id=agent.account_id,
+                    account_name=agent.account_name, account_source=agent.account_source, team_id=agent.team_id,
+                    team_name=team.name if team else None, label=send_queue.label(agent),
+                    online=send_queue.is_online(agent), ready=send_queue.is_ready(agent), created_at=agent.created_at)
+
+
+@router.get("/send/agents", response_model=list[AgentOut])
+def list_agents(session: Session = Depends(get_session)) -> list[AgentOut]:
+    send_queue.learn_accounts(session, min_interval=60)  # 设置页每 15 秒刷新一次，认号不用那么勤
+    session.commit()
+    return [agent_out(session, a) for a in send_queue.known_agents(session)]
+
+
+@router.patch("/send/agents/{agent_id}", response_model=AgentOut)
+def edit_agent(agent_id: str, body: AgentPatch, _: Staff = Depends(auth.require_admin),
+               session: Session = Depends(get_session)) -> AgentOut:
+    agent = session.get(SendAgent, agent_id)
+    if not agent:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "发送程序不存在")
+    if "team_id" in body.model_fields_set:
+        if body.team_id and not session.get(Team, body.team_id):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "分组不存在")
+        agent.team_id = body.team_id
+    if "account_id" in body.model_fields_set:
+        send_queue.set_account(session, agent, body.account_id, "admin" if body.account_id else None)
+    session.commit()
+    return agent_out(session, agent)
+
+
+@router.delete("/send/agents/{agent_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_agent(agent_id: str, _: Staff = Depends(auth.require_admin), session: Session = Depends(get_session)) -> None:
+    agent = session.get(SendAgent, agent_id)
+    if not agent:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "发送程序不存在")
+    if send_queue.is_online(agent):
+        raise HTTPException(status.HTTP_409_CONFLICT, "只能删除离线的发送程序")
+    session.execute(delete(SendMembership).where(SendMembership.agent_id == agent_id))
+    session.execute(delete(GroupSendAgent).where(GroupSendAgent.agent_id == agent_id))
+    session.delete(agent)
+    session.commit()
+
+
+@router.get("/send/accounts")
+def accounts(_: Staff = Depends(auth.require_admin), session: Session = Depends(get_session)) -> list[dict]:
+    """会话存档里出现过的本企业员工号（给「这台电脑登录的是哪个号」下拉用），最近说过话的在前。"""
+    from app.channels.wecom.archive import sender_kind
+
+    rows = session.execute(
+        select(Message.sender_id, func.max(Message.sent_at), func.max(Message.sender_name))
+        .where(Message.channel == Channel.WECOM).group_by(Message.sender_id)
+    ).all()
+    found = [{"account_id": sender, "name": name, "last_seen": last}
+             for sender, last, name in rows if sender and sender_kind(sender) == "internal"]
+    found.sort(key=lambda a: send_queue._aware(a["last_seen"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    return found[:200]
+
+
+@router.get("/send/route")
+def get_route(channel: Channel, group_id: str, staff: Staff = Depends(current_staff),
+              session: Session = Depends(get_session)) -> dict:
+    routing.ensure_access(session, staff, channel, group_id)
+    team_id = send_queue.handling_team(session, staff, channel, group_id)
+    team = session.get(Team, team_id) if team_id else None
+    result = send_queue.route(session, channel, group_id, team_id)
+    agents = send_queue.known_agents(session)
+    rows = []
+    for agent in agents:
+        own_team = session.get(Team, agent.team_id) if agent.team_id else None
+        # 主号在该组、该群的已知成员中确定；未知时采用未知成员。
+        group = [a for a in agents if a.team_id == agent.team_id]
+        states = [(a, send_queue.membership(session, channel, group_id, a)) for a in group]
+        eligible = [a for a, m in states if m is True] or [a for a, m in states if m is None]
+        primary = send_queue.primary(session, eligible, channel, group_id, agent.team_id)
+        rows.append({"agent_id": agent.agent_id, "label": send_queue.label(agent), "team_id": agent.team_id,
+                     "team_name": own_team.name if own_team else None,
+                     "member": send_queue.membership(session, channel, group_id, agent),
+                     "ready": send_queue.is_ready(agent), "primary": bool(primary and primary.agent_id == agent.agent_id)})
+    def brief(agent):
+        return {"agent_id": agent.agent_id, "label": send_queue.label(agent)} if agent else None
+    chosen = brief(result.agent)
+    if chosen:
+        chosen["ready"] = send_queue.is_ready(result.agent)
+    return {"team_id": team_id, "team_name": team.name if team else None, "agent": chosen,
+            "confirm": brief(result.confirm), "message": result.message, "accounts": rows}
+
+
+@router.put("/send/route", status_code=status.HTTP_204_NO_CONTENT)
+def set_route(body: RouteIn, staff: Staff = Depends(auth.require_admin), session: Session = Depends(get_session)) -> None:
+    if body.team_id and not session.get(Team, body.team_id):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "分组不存在")
+    key = (body.channel, body.group_id, str(body.team_id) if body.team_id else "")
+    record = session.get(GroupSendAgent, key)
+    if body.agent_id is None:
+        if record:
+            session.delete(record)
+    else:
+        agent = session.get(SendAgent, body.agent_id)
+        if not agent or agent.team_id != body.team_id:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "发送程序不存在或不属于这个组")
+        if not record:
+            record = GroupSendAgent(channel=body.channel, group_id=body.group_id, team_key=key[2])
+            session.add(record)
+        record.agent_id, record.updated_by, record.updated_at = body.agent_id, staff.name, send_queue._now()
+    session.commit()
 
 def _suggestion(session: Session, suggestion_id: uuid.UUID, staff: Staff) -> Suggestion:
     sug = session.get(Suggestion, suggestion_id, with_for_update=True)
@@ -55,15 +166,15 @@ def _suggestion(session: Session, suggestion_id: uuid.UUID, staff: Staff) -> Sug
 
 
 @router.post("/suggestions/{suggestion_id}/resend", response_model=SuggestionOut)
-def resend(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
+def resend(suggestion_id: uuid.UUID, body: ResendIn | None = None, staff: Staff = Depends(current_staff),
            session: Session = Depends(get_session)) -> Suggestion:
     """自动发送失败或取消后，确认再发一次。"""
     sug = _suggestion(session, suggestion_id, staff)
     try:
-        send_queue.resend(session, sug, staff.name)
+        send_queue.resend(session, sug, staff.name, staff, body.agent_id if body else None)
     except (send_queue.SendRejected, send_queue.ReportConflict) as exc:
         session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc) if isinstance(exc, send_queue.SendRejected) else str(exc)) from exc
     session.commit()
     return sug
 
@@ -103,6 +214,8 @@ def attachments_of(session: Session, task: SendTask) -> list[Attachment]:
 def task_out(session: Session, task: SendTask) -> SendTaskOut:
     return SendTaskOut(
         id=task.id, suggestion_id=task.suggestion_id, content=task.content,
+        agent_id=task.agent_id, assigned_agent=task.assigned_agent, handoff=task.handoff,
+        agent_label=(send_queue.label(agent) if (agent := session.get(SendAgent, task.agent_id or task.assigned_agent)) else (task.agent_id or task.assigned_agent)) if (task.agent_id or task.assigned_agent) else None,
         attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
         mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
         status=task.status, error=task.error, warning=task.warning, created_by=task.created_by,
@@ -119,14 +232,14 @@ def _task(session: Session, task_id: uuid.UUID, staff: Staff) -> SendTask:
 
 
 @router.post("/send-tasks/{task_id}/resend", response_model=SendTaskOut)
-def resend_task(task_id: uuid.UUID, staff: Staff = Depends(current_staff),
+def resend_task(task_id: uuid.UUID, body: ResendIn | None = None, staff: Staff = Depends(current_staff),
                 session: Session = Depends(get_session)) -> SendTaskOut:
     """发送失败或取消后，确认再发一次。"""
     try:
-        new = send_queue.resend_task(session, _task(session, task_id, staff), staff.name)
+        new = send_queue.resend_task(session, _task(session, task_id, staff), staff.name, staff, body.agent_id if body else None)
     except (send_queue.SendRejected, send_queue.ReportConflict) as exc:
         session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc) if isinstance(exc, send_queue.SendRejected) else str(exc)) from exc
     session.commit()
     return task_out(session, new)
 
@@ -203,7 +316,7 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
                          mentions=[MentionIn.model_validate(m) for m in task.mentions or []]), 0
 
     def has_queued() -> bool:
-        found = send_queue.has_queued(session)
+        found = send_queue.has_queued(session, body.agent_id)
         session.rollback()
         return found
 
@@ -230,7 +343,7 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
 @agent_router.post("/tasks/{task_id}/result")
 def result(task_id: uuid.UUID, body: AgentResultIn, session: Session = Depends(get_session)) -> dict:
     try:
-        task = send_queue.report(session, task_id, body.agent_id, body.ok, body.error, body.warning)
+        task = send_queue.report(session, task_id, body.agent_id, body.ok, body.error, body.warning, body.nothing_sent, body.reason)
     except send_queue.ReportConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     if task is None:

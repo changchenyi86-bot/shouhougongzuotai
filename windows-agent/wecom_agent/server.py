@@ -81,10 +81,13 @@ class Server:
                               for m in t.get("mentions") or [] if m.get("name")]) if t else None
         return task, float(data.get("retry_after") or 0)
 
-    def report(self, task_id: str, ok: bool, error: str | None, warning: str | None = None) -> None:
+    def report(self, task_id: str, ok: bool, error: str | None, warning: str | None = None,
+               nothing_sent: bool = False, reason: str | None = None) -> None:
+        """nothing_sent：失败且确定什么都没发出，工作台可以换别的号再发。reason：失败的种类（如 group_not_found）。"""
         self._post(f"/api/agent/tasks/{task_id}/result",
                    {"agent_id": self.cfg.agent_id, "ok": ok, "error": (error or "")[:2000] or None,
-                    "warning": (warning or "")[:2000] or None})
+                    "warning": (warning or "")[:2000] or None, "nothing_sent": bool(nothing_sent and not ok),
+                    "reason": reason if not ok else None})
 
     def download(self, att: Attachment, folder: Path) -> Path:
         """下载要发出的图片、文件，按原文件名保存（企业微信里显示的就是这个名字）。"""

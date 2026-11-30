@@ -22,6 +22,9 @@ class SendResult:
     ok: bool
     error: str | None = None
     warning: str | None = None  # 发出去了，但有没做到的（如有人没 @ 上），工作台会提示
+    # 失败时：确定什么都没发出（一个发送键都没按过）。工作台可以放心换同组的别的号再发
+    nothing_sent: bool = False
+    reason: str | None = None  # 失败的种类。group_not_found：这个号的企业微信里搜不到这个群
 
 
 class Driver(Protocol):
@@ -68,7 +71,8 @@ class Runner:
         if self.pending:
             task_id, result = self.pending
             try:
-                self.server.report(task_id, result.ok, result.error, result.warning)
+                self.server.report(task_id, result.ok, result.error, result.warning,
+                                   nothing_sent=result.nothing_sent, reason=result.reason)
             except ServerError as exc:
                 log.warning("回报结果失败，稍后重试：%s", exc)
                 return self.cfg.poll_seconds
@@ -106,7 +110,7 @@ class Runner:
                 files = [self.server.download(a, Path(tmp)) for a in task.attachments]
             except Exception as exc:  # noqa: BLE001
                 log.warning("下载附件失败：%s", exc)
-                return SendResult(False, f"发送电脑下载图片或文件失败，未发送：{exc}")
+                return SendResult(False, f"发送电脑下载图片或文件失败，未发送：{exc}", nothing_sent=True)
             with self.ui_lock:
                 try:
                     result = self.driver.send(task.group_name, task.content, files, task.mentions)
