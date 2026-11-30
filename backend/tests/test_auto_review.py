@@ -271,3 +271,37 @@ def test_dedupe_existing(client, auto, fake_embedding):
     assert len(done) == 1
     states = {_cand(first).status, _cand(second).status}
     assert states == {CandidateStatus.APPROVED, CandidateStatus.RETIRED}
+
+
+def _legacy(question, answer):
+    with db.SessionLocal() as session:
+        cand = KnowledgeCandidate(suggestion_id=None, status=CandidateStatus.PENDING, title=question, question=question,
+                                  answer=answer, branch="有数", kind="how_to", reason="旧纠错卡导入；编号：c1",
+                                  customer_question="", customer_reply="", confirmed_by=auto_review.LEGACY_SOURCE,
+                                  auto_state="manual")
+        session.add(cand)
+        session.commit()
+        return str(cand.id)
+
+
+def test_archive_legacy_cards(client, auto, fake_embedding):
+    known = _approved_knowledge(client, auto)
+    clean = _legacy("仪表板怎么设置定时刷新？", "在仪表板设置里打开定时刷新，选好频率保存。")
+    secret = _legacy("怎么连测试库？", "地址 10.12.3.4，密码: abc12345")
+    dup = _legacy("报表导出一直转圈", "改成后台导出。")
+    # 只有和导出转圈那条比时判重复
+    def gen(system, prompt, schema):
+        if schema is Duplicate:
+            return (Duplicate(duplicate="E1", reason="同一个问题") if "报表导出一直转圈\n" in prompt
+                    else Duplicate(duplicate="", reason="")), None
+        return auto.results[schema], None
+    auto.generate = gen
+    assert auto_review.archive_legacy(dry_run=True)["archived"] == 1
+    assert _cand(clean).status == CandidateStatus.PENDING
+    done = auto_review.archive_legacy()
+    assert (done["archived"], done["duplicate"], done["sensitive"]) == (1, 1, 1)
+    c = _cand(clean)
+    assert c.status == CandidateStatus.APPROVED and c.reviewer == auto_review.LEGACY_ARCHIVER and c.auto_state == "auto"
+    assert c.card_id
+    assert _cand(secret).status == CandidateStatus.PENDING
+    assert _cand(dup).status == CandidateStatus.NOT_GENERAL and _cand(dup).auto_related["id"] == known
