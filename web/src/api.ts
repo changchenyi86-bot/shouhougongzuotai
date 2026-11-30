@@ -374,8 +374,12 @@ export interface SendTask {
   recall_status?: "queued" | "recalling" | "recalled" | "partial" | "failed" | null;
   recall_error?: string | null;
   recall_by?: string | null;
-  /** 这之前能点撤回（企业微信的时限：有微信用户的群 2 分钟，只有同事的群 24 小时） */
+  /** 这之前能点撤回（企业微信的时限：24 小时） */
   recall_until?: string | null;
+  /** 这条在聊天记录（会话存档）里对应的消息 */
+  message_ids?: string[];
+  /** 文字和每张图、每个文件都在聊天记录里对上了：显示在那条消息下面，不再单独显示一份 */
+  landed?: boolean;
 }
 
 /** 一次结束会话的记录 */

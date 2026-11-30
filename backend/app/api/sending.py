@@ -213,7 +213,10 @@ def attachments_of(session: Session, task: SendTask) -> list[Attachment]:
     return [found[i] for i in ids if i in found]
 
 
-def task_out(session: Session, task: SendTask) -> SendTaskOut:
+def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None | bool" = False) -> SendTaskOut:
+    """landed：这条在聊天记录里对应的消息；不传时现查（已发出的才查）。"""
+    if landed is False:
+        landed = send_queue.landed(session, [task]).get(task.id) if task.status == SendStatus.SENT else None
     return SendTaskOut(
         id=task.id, suggestion_id=task.suggestion_id, content=task.content,
         agent_id=task.agent_id, assigned_agent=task.assigned_agent, handoff=task.handoff,
@@ -224,6 +227,8 @@ def task_out(session: Session, task: SendTask) -> SendTaskOut:
         created_at=task.created_at, finished_at=task.finished_at,
         recall_status=task.recall_status, recall_error=task.recall_error, recall_by=task.recall_by,
         recall_until=send_queue.recall_until(session, task) if task.status == SendStatus.SENT else None,
+        message_ids=[m.id for m in landed.messages] if landed else [],
+        landed=bool(landed and landed.complete),
     )
 
 

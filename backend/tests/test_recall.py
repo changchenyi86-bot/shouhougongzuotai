@@ -91,10 +91,10 @@ def test_recall_flow_reopens_reply(sending):
     sid, tid = _sent_reply(sending)
     out = _outbox(sending)[0]
     assert out["status"] == "sent" and out["recall_status"] is None
-    # 外部群：2 分钟内能撤回（按钮比企业微信的时限早几秒关掉）
+    # 企业微信：24 小时内能撤回（按钮比时限早一点关掉）
     until = datetime.fromisoformat(out["recall_until"])
     left = (until - datetime.now(timezone.utc).replace(tzinfo=until.tzinfo)).total_seconds()
-    assert 100 < left <= 120
+    assert 24 * 3600 - 60 < left <= 24 * 3600
 
     r = sending.post(f"/api/send-tasks/{tid}/recall")
     assert r.status_code == 200 and r.json()["recall_status"] == "queued" and r.json()["recall_by"] == "李四"
@@ -134,8 +134,8 @@ def test_recall_rejections(sending):
     assert r.status_code == 409 and "正在发送" in r.json()["detail"]
     sending.post(f"/api/agent/tasks/{tid}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True})
 
-    # 超过企业微信的时限（按钮比时限早几秒关）
-    _shift(tid, claimed_at=timedelta(seconds=115), finished_at=timedelta(seconds=115))
+    # 超过企业微信的时限（按钮比时限早一点关）
+    _shift(tid, claimed_at=timedelta(hours=23, minutes=59, seconds=45), finished_at=timedelta(seconds=100))
     assert _outbox(sending)[0]["recall_until"] < datetime.now(timezone.utc).isoformat()
     r = sending.post(f"/api/send-tasks/{tid}/recall")
     assert r.status_code == 409 and "已超过" in r.json()["detail"]
@@ -158,9 +158,10 @@ def test_old_agent_or_offline_cannot_recall(sending):
     assert r.status_code == 409 and "不在线" in r.json()["detail"]
 
 
-def test_internal_group_has_24_hours(sending):
+def test_customer_group_has_24_hours(sending):
+    """企业微信提示「你可以撤回24小时内发送的消息」，有微信用户的客户群也一样。"""
     _online(sending)
-    _, tid = _sent_reply(sending, is_external_group=False)
+    _, tid = _sent_reply(sending)
     _shift(tid, claimed_at=timedelta(hours=3), finished_at=timedelta(hours=3))
     assert sending.post(f"/api/send-tasks/{tid}/recall").status_code == 200
 
@@ -259,3 +260,114 @@ def test_archive_recall_record_marks_message(sending):
     assert items[0]["message"]["recalled_at"]
     with db.SessionLocal() as s:
         assert s.scalar(select(Message.recalled_at).where(Message.external_id == "m1")) is not None
+
+
+OWN = "xiaoyi"  # 发送电脑登录的企业微信号（本企业员工）
+
+
+def _archived(client, n, content, sent_at=None, sender=OWN, **kw):
+    """会话存档回来的一条：发送电脑的号说的。"""
+    r = client.post("/api/messages", json={**GROUP, "external_id": f"a{n}", "sender_id": sender, "sender_name": "数帆小易",
+                                           "content": content,
+                                           "sent_at": (sent_at or datetime.now(timezone.utc)).isoformat(), **kw})
+    assert r.status_code == 201
+    return r.json()["id"]
+
+
+def test_archived_copy_is_matched_not_shown_twice(sending):
+    _online(sending)
+    _, tid = _sent_reply(sending, content="@张三 您好，请清理缓存")
+    assert _outbox(sending)[0]["landed"] is False
+    # 存档回来的文字里 @ 后面是企业微信的特殊空格
+    mid = _archived(sending, 1, "@张三\u2005您好，请清理缓存")
+    out = _outbox(sending)[0]
+    assert out["landed"] is True and out["message_ids"] == [mid]
+    # 过了 3 分钟（原来只显示 3 分钟）：认出来的仍然在，页面把撤回放在那条消息下面
+    _shift(tid, finished_at=timedelta(minutes=30), claimed_at=timedelta(minutes=30), created_at=timedelta(minutes=30))
+    with db.SessionLocal() as s:
+        msg = s.get(Message, uuid.UUID(mid))
+        msg.sent_at -= timedelta(minutes=30)
+        s.commit()
+    out = _outbox(sending)
+    assert [o["id"] for o in out] == [tid] and out[0]["landed"] and out[0]["recall_until"]
+
+
+def test_other_people_or_old_messages_are_not_matched(sending):
+    _online(sending)
+    _, tid = _sent_reply(sending, content="好的")
+    _archived(sending, 1, "好的", sender="wmAbCdEfGhIjKlMnOpQrStUvWxYz012345")  # 客户也说了「好的」
+    _archived(sending, 2, "好的", sent_at=datetime.now(timezone.utc) - timedelta(hours=2))  # 更早发的
+    assert _outbox(sending)[0]["message_ids"] == []
+    mid = _archived(sending, 3, "好的")
+    assert _outbox(sending)[0]["message_ids"] == [mid]
+
+
+def test_two_same_replies_each_get_their_own_copy(sending):
+    _online(sending)
+    _, t1 = _sent_reply(sending, content="收到", n=1)
+    _, t2 = _sent_reply(sending, content="收到", n=2)
+    a = _archived(sending, 10, "收到")
+    out = {o["id"]: o for o in _outbox(sending)}
+    assert out[t1]["message_ids"] == [a] and out[t2]["message_ids"] == []
+    b = _archived(sending, 11, "收到")
+    out = {o["id"]: o for o in _outbox(sending)}
+    assert out[t1]["message_ids"] == [a] and out[t2]["message_ids"] == [b]
+
+
+def _archive_recall(external_id):
+    from app.channels.wecom.archive import mark_recalled
+
+    with db.SessionLocal() as s:
+        msg = mark_recalled(s, {"action": "recall", "msgtime": int(datetime.now(timezone.utc).timestamp() * 1000),
+                                "revoke": {"pre_msgid": external_id}})
+        task = send_queue.note_archive_recall(s, msg)
+        s.commit()
+        return task
+
+
+def test_archive_recall_confirms_when_agent_could_not(sending):
+    """发送程序点了撤回但没认出成功；会话存档里的撤回记录为准。"""
+    _online(sending)
+    sid, tid = _sent_reply(sending)
+    _archived(sending, 1, "您好，请清理缓存后重试")
+    sending.post(f"/api/send-tasks/{tid}/recall")
+    _claim(sending)
+    r = _recall_result(sending, tid, False, "未确认撤回：文字；点了撤回但没确认撤回成功，请到群里看一下")
+    assert r.json()["status"] == "failed" and _sug(sending, sid)["status"] == "edited"
+    task = _archive_recall("a1")
+    assert task is not None and str(task.id) == tid
+    out = _outbox(sending)[0]
+    assert out["recall_status"] == "recalled" and out["recall_error"] is None
+    assert _sug(sending, sid)["status"] == "ready"
+    # 发送程序迟到的回报不再改
+    assert _recall_result(sending, tid, False, "没撤回").json()["status"] == "recalled"
+
+
+def test_archive_recall_before_agent_reports(sending):
+    _online(sending)
+    sid, tid = _sent_reply(sending)
+    _archived(sending, 1, "您好，请清理缓存后重试")
+    sending.post(f"/api/send-tasks/{tid}/recall")
+    _claim(sending)
+    _archive_recall("a1")
+    assert _outbox(sending)[0]["recall_status"] == "recalled"
+    assert _recall_result(sending, tid, True, recalled=["文字"]).json()["status"] == "recalled"
+    assert _sug(sending, sid)["status"] == "ready"
+
+
+def test_recalled_directly_in_wecom(sending):
+    """同事直接在企业微信里撤回了工作台发的回复：工作台也显示已撤回，客户消息回到待回复。"""
+    _online(sending)
+    sid, tid = _sent_reply(sending)
+    _archived(sending, 1, "您好，请清理缓存后重试")
+    _archive_recall("a1")
+    out = _outbox(sending)[0]
+    assert out["recall_status"] == "recalled" and out["recall_by"] is None
+    assert _sug(sending, sid)["status"] == "ready"
+
+
+def test_customer_recall_does_not_touch_tasks(sending):
+    _online(sending)
+    _, tid = _sent_reply(sending)
+    assert _archive_recall("m1") is None  # 客户撤回了自己的提问
+    assert _outbox(sending)[0]["recall_status"] is None
