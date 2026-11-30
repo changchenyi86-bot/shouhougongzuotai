@@ -352,6 +352,22 @@ class GroupOwner(Base):
     owner: Mapped["Staff"] = relationship(lazy="selectin")
 
 
+class GroupLineOwner(Base):
+    """混合群（如 BI + 中台）按产品线分的负责人：这个群里有数/知数的问题归 BI 负责人，数据中台的归中台负责人。
+
+    目前用在知识库：候选知识、待补知识按来源群和产品分给对应的人审核。没设的用群负责人。"""
+
+    __tablename__ = "group_line_owners"
+
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    line: Mapped[str] = mapped_column(String(8), primary_key=True, comment="bi 有数和知数 / ed 数据中台")
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    owner: Mapped["Staff"] = relationship(lazy="selectin")
+
+
 class GroupProduct(Base):
     """管理员给群指定的产品（有数 bi / 知数 zs / 数据中台 ed，可以多个）。查知识时优先于群名和 AI 判断。"""
 

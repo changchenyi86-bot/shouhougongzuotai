@@ -38,14 +38,29 @@ def _adopt(client, sid, content, via_chat=False):
     return r.json()["suggestion"]
 
 
-@pytest.fixture()
-def wangwu(client):
-    """第二个技术支持「王五」，用来审核李四（client 登录的管理员）提交的知识。"""
-    r = client.post("/api/staff", json={"name": "王五", "username": "ww", "password": "secret-123", "role": "support"})
+def support(client, name, username):
+    """新建一个技术支持并登录。"""
+    r = client.post("/api/staff", json={"name": name, "username": username, "password": "secret-123", "role": "support"})
     assert r.status_code == 201, r.text
     c = TestClient(app)
     c.staff_id = r.json()["id"]
-    assert c.post("/api/auth/login", json={"username": "ww", "password": "secret-123"}).status_code == 200
+    assert c.post("/api/auth/login", json={"username": username, "password": "secret-123"}).status_code == 200
+    return c
+
+
+@pytest.fixture()
+def wangwu(client):
+    """第二个技术支持「王五」，负责测试里的几个群，审核李四（client 登录的管理员）回复后整理的知识。"""
+    import uuid as _uuid
+
+    from app import db
+    from app.models import Channel, GroupOwner
+
+    c = support(client, "王五", "ww")
+    with db.SessionLocal() as session:
+        for g in ("wrA", "wrB", "wrC", "wrBD"):
+            session.add(GroupOwner(channel=Channel.WECOM, group_id=g, owner_id=_uuid.UUID(c.staff_id)))
+        session.commit()
     return c
 
 
@@ -191,10 +206,13 @@ def test_reflow_confirm_review_and_cards(client, fake_llm, wangwu, monkeypatch):
     r = client.post(f"/api/candidates/{cid}/confirm", json={"answer": "改成后台导出，完成后到消息中心下载。"})
     assert r.status_code == 200 and r.json()["status"] == "pending" and r.json()["updated_by"] == "李四"
     assert wangwu.get("/api/candidates/counts").json()["pending"] == 1
-    assert client.get("/api/candidates/counts").json()["pending"] == 0  # 自己提交的不算等我审核
+    assert client.get("/api/candidates/counts").json()["pending"] == 0  # 分给了王五，管理员不算等我审核
 
-    # 不能审核自己提交的
-    assert client.post(f"/api/candidates/{cid}/approve", json={}).status_code == 403
+    # 知识分给来源群的负责人（王五）审核；别的技术支持看不到、也不能审
+    zhaoliu = support(client, "赵六", "zl")
+    assert zhaoliu.get("/api/candidates", params={"view": "pending"}).json() == []
+    assert zhaoliu.post(f"/api/candidates/{cid}/approve", json={}).status_code == 403
+    assert wangwu.get("/api/candidates", params={"view": "pending"}).json()[0]["assignee"] == "王五"
     r = wangwu.post(f"/api/candidates/{cid}/approve", json={"branch": "通用"})
     out = r.json()
     assert r.status_code == 200 and out["status"] == "approved" and out["reviewer"] == "王五"

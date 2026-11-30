@@ -4,7 +4,7 @@
   负责人上线时在工作台里提醒。没指定负责人的群等管理员分配。
 - 管理员不接会话（只分配）：负责人是管理员的群，按同组技术支持分——先挑在线的，都不在线就给手上最少的；
   组里没有技术支持就等管理员分配。管理员手动把会话转给自己不受影响。
-- 管理员看全部群；其他人只看自己负责的群，和正在替别人处理的群。
+- 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 """
 
 import uuid
@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, send_queue
-from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupOwner, Message, Role, SendTask, Staff,
+from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, Message, Role, SendTask, Staff,
                         Suggestion)
 
 GroupKey = tuple[Channel, str]
@@ -126,7 +126,10 @@ def visible(session: Session, staff: Staff) -> set[GroupKey] | None:
     """这个人能看的群；管理员返回 None 表示全部。"""
     if staff.role == Role.ADMIN:
         return None
-    owned = session.execute(select(GroupOwner.channel, GroupOwner.group_id).where(GroupOwner.owner_id == staff.id))
+    owned = list(session.execute(select(GroupOwner.channel, GroupOwner.group_id).where(GroupOwner.owner_id == staff.id)))
+    # 混合群里某条产品线的负责人（审核那条线的知识时要能回到会话看上下文）
+    owned += list(session.execute(
+        select(GroupLineOwner.channel, GroupLineOwner.group_id).where(GroupLineOwner.owner_id == staff.id)))
     handling = session.execute(
         select(Conversation.channel, Conversation.group_id)
         .where(Conversation.assignee_id == staff.id, Conversation.ended_at.is_(None))

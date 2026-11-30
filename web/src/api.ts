@@ -248,6 +248,10 @@ export interface Group {
   pending_count: number;
   /** 群负责人 */
   owner: StaffBrief | null;
+  /** 混合群（有数/知数和数据中台都有）：可以按产品线分别设负责人 */
+  mixed?: boolean;
+  /** 混合群按产品线的负责人：bi 有数和知数 / ed 数据中台 */
+  line_owners?: Partial<Record<"bi" | "ed", StaffBrief | null>>;
   /** 进行中的会话分给了谁 */
   assignee: StaffBrief | null;
   /** 有进行中的会话 */
@@ -488,6 +492,9 @@ export const removeColleague = (channel: Channel, sender_id: string) =>
 /** 指定或取消群负责人（管理员） */
 export const setGroupOwner = (channel: Channel, group_id: string, owner_id: string | null) =>
   put<void>("/api/groups/owner", { channel, group_id, owner_id });
+/** 混合群按产品线指定负责人（知识库按它分给人审核）；owner_id 为空表示取消、回到群负责人 */
+export const setLineOwner = (channel: Channel, group_id: string, line: "bi" | "ed", owner_id: string | null) =>
+  put<void>("/api/groups/line-owner", { channel, group_id, line, owner_id });
 
 // ---------- 产品（有数 / 知数 / 数据中台）：查哪个产品的知识 ----------
 
@@ -582,6 +589,8 @@ export interface Candidate {
   auto_related?: { kind: string; id: string; title: string; answer: string; relation: string } | null;
   /** 观察到什么时候，到时客户没再追问就自动收录 */
   auto_due_at?: string | null;
+  /** 分给谁审核：来源群（混合群按产品线）的负责人 */
+  assignee?: string | null;
   channel: Channel | null;
   group_id: string | null;
   message_id: string | null;
