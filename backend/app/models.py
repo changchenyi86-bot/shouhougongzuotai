@@ -381,7 +381,7 @@ class KnowledgeCandidate(Base):
     __tablename__ = "knowledge_candidates"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    suggestion_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("suggestions.id", ondelete="CASCADE"), unique=True)
+    suggestion_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("suggestions.id", ondelete="CASCADE"), unique=True)
     status: Mapped[CandidateStatus] = mapped_column(
         Enum(CandidateStatus, native_enum=False, length=16), default=CandidateStatus.PROPOSED, index=True
     )
@@ -393,6 +393,8 @@ class KnowledgeCandidate(Base):
     kind: Mapped[str] = mapped_column(String(16), default="how_to", comment="how_to / fact / troubleshoot / not_supported")
     module: Mapped[str] = mapped_column(String(64), default="")
     reason: Mapped[str | None] = mapped_column(Text, comment="AI 判断是否通用的依据")
+    # 旧纠错卡的原始字段，审核后同步时保留可见范围和约束
+    legacy_card: Mapped[dict | None] = mapped_column(JSON)
     # 原始材料（审核时对照看）
     customer_question: Mapped[str] = mapped_column(Text, default="", comment="客户原话")
     customer_reply: Mapped[str] = mapped_column(Text, default="", comment="客户实际收到的回复")

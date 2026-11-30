@@ -520,7 +520,7 @@ class CandidateOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    suggestion_id: uuid.UUID
+    suggestion_id: uuid.UUID | None
     status: CandidateStatus
     title: str
     question: str

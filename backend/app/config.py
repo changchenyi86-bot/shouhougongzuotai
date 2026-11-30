@@ -118,6 +118,10 @@ class Settings(BaseSettings):
     ops_task_db_config_file: str = ""
     ops_data_dir: str = "/data/ops"
     ops_support_check_seconds: int = 600
+    ops_repurchase_db_config_file: str = ""
+    ops_repurchase_scope_file: str = ""
+    ops_repurchase_refresh_seconds: int = 600
+    ops_popo_relay_url: str = ""
 
     # ---- 登录 ----
     login_days: int = 30  # 登录一次保持多少天

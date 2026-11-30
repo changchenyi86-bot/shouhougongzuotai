@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import sys
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -14,6 +15,8 @@ from app.channels.wecom import router as wecom_router
 from app.channels.wecom.archive import get_syncer
 from app.config import settings
 from app.ops_support import scheduler as ops_scheduler
+from app.ops_repurchase import scheduler as repurchase_scheduler
+from app.api import repurchase, popo_relay
 from app.db import init_db
 
 log = logging.getLogger(__name__)
@@ -56,8 +59,25 @@ async def _sync_customers() -> None:
         await asyncio.sleep(max(settings.customer_sync_minutes, 5) * 60)
 
 
+def configure_ops_logging():
+    for name in ("app.ops_support", "app.ops_repurchase"):
+        logger = logging.getLogger(name)
+        if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
+            handler = logging.StreamHandler(sys.stdout)
+            handler._ops_stdout = True
+            handler.setLevel(logging.INFO)
+            logger.addHandler(handler)
+        else:
+            next(h for h in logger.handlers if getattr(h, "_ops_stdout", False)).stream = sys.stdout
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    configure_ops_logging()
+    if settings.ops_popo_relay_url and not settings.ops_popo_relay_url.startswith("http://"):
+        log.warning("POPO 回调地址必须以 http:// 开头，回调已关闭。")
     init_db()
     with db.SessionLocal() as session:
         auth.seed_teams(session)
@@ -75,6 +95,8 @@ async def lifespan(_: FastAPI):
         tasks.append(asyncio.create_task(_sync_customers()))
     if settings.ops_support_db_config_file:
         tasks.append(asyncio.create_task(ops_scheduler.run_interval_loop()))
+    if settings.ops_repurchase_db_config_file:
+        tasks.append(asyncio.create_task(repurchase_scheduler.run_interval_loop()))
     yield
     for task in tasks:
         task.cancel()
@@ -110,6 +132,8 @@ app.include_router(evaluation.router)
 app.include_router(usage.router)
 app.include_router(customers_api.router)
 app.include_router(ops.router)
+app.include_router(repurchase.router)
+app.include_router(popo_relay.router)
 app.include_router(sending.agent_router)
 
 
