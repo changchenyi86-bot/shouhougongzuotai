@@ -28,7 +28,10 @@ def init_db() -> None:
 
 # 早期版本建的表缺少的列（create_all 不会给已有表加列）
 _NEW_COLUMNS = {
-    "suggestions": {"send_status": "VARCHAR(16)", "send_error": "TEXT", "send_agent": "VARCHAR(160)", "sent_at": "TIMESTAMP WITH TIME ZONE",
+    "staff": {"email": "VARCHAR(128)"},
+    "teams": {"lead_id": "UUID REFERENCES staff(id) ON DELETE SET NULL"},
+    "suggestions": {"ticket_hint": "TEXT", "ticket_id": "UUID", "send_status": "VARCHAR(16)", "send_error": "TEXT", "send_agent": "VARCHAR(160)",
+                    "sent_at": "TIMESTAMP WITH TIME ZONE",
                     "knowledge": "JSON", "knowledge_error": "TEXT", "knowledge_note": "TEXT",
                     "needs_reply": "BOOLEAN", "auto_dismissed": "BOOLEAN NOT NULL DEFAULT FALSE",
                     "reopened_by": "VARCHAR(64)", "adoption": "VARCHAR(16)", "adoption_score": "DOUBLE PRECISION",
@@ -36,9 +39,10 @@ _NEW_COLUMNS = {
                     "covers": "JSON", "merged_into": "UUID", "question": "TEXT",
                     "products": "JSON", "product_source": "VARCHAR(16)", "product_reason": "TEXT",
                     "product_override": "JSON", "product_original": "JSON", "product_corrected_by": "VARCHAR(64)",
+                    "images": "JSON",
                     "missed": "VARCHAR(16)", "missed_by": "VARCHAR(64)", "missed_at": "TIMESTAMP WITH TIME ZONE"},
     "eval_results": {"question": "TEXT"},
-    "knowledge_candidates": {"legacy_card": "JSON", "auto_state": "VARCHAR(16)", "auto_flags": "JSON", "auto_note": "TEXT",
+    "knowledge_candidates": {"ticket_id": "UUID", "legacy_card": "JSON", "auto_state": "VARCHAR(16)", "auto_flags": "JSON", "auto_note": "TEXT",
                              "auto_related": "JSON", "auto_due_at": "TIMESTAMP WITH TIME ZONE"},
     "attachments": {"extracted_text": "TEXT", "extract_status": "VARCHAR(16)",
                     "extract_error": "TEXT", "extract_model": "VARCHAR(128)",

@@ -2,7 +2,9 @@
 
 - 新会话先给群负责人；负责人不在线，给同组在线、手上会话最少的人；同组都不在线，还是给负责人，
   负责人上线时在工作台里提醒。没指定负责人的群等管理员分配。
-- 管理员看全部群；其他人只看自己负责的群，和正在替别人处理的群。
+- 管理员不接会话（只分配）：负责人是管理员的群，按同组技术支持分——先挑在线的，都不在线就给手上最少的；
+  组里没有技术支持就等管理员分配。管理员手动把会话转给自己不受影响。
+- 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 """
 
 import uuid
@@ -14,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, send_queue
-from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupOwner, Message, Role, SendTask, Staff,
+from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, Message, Role, SendTask, Staff,
                         Suggestion)
 
 GroupKey = tuple[Channel, str]
@@ -49,17 +51,22 @@ def open_counts(session: Session) -> dict[uuid.UUID, int]:
 
 
 def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
-    """按规则选人。没有负责人时返回 None（等管理员分配）。"""
+    """按规则选人。没有负责人时返回 None（等管理员分配）。自动分流永远不分给管理员。"""
     owner = owner_of(session, channel, group_id)
     if owner is None:
         return None
-    if auth.is_online(owner):
+    owner_takes = owner.role != Role.ADMIN
+    if owner_takes and auth.is_online(owner):
         return owner
     if owner.team_id:
-        mates = [s for s in session.scalars(
-            select(Staff).where(Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id)
-        ) if auth.is_online(s)]
-        if mates:
+        mates = list(session.scalars(
+            select(Staff).where(Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id,
+                                Staff.role != Role.ADMIN)
+        ))
+        online = [s for s in mates if auth.is_online(s)]
+        # 负责人是管理员时，同组都不在线也照样给同组的人（上线时提醒），不留给管理员
+        pool = online or ([] if owner_takes else mates)
+        if pool:
             counts = open_counts(session)
             since = _now() - timedelta(hours=24)
             recent = dict(session.execute(
@@ -67,8 +74,8 @@ def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
                 .where(Conversation.opened_at >= since).group_by(Conversation.assignee_id)
             ).all())
             # 手上会话最少的；一样多时给最近一天接得少的
-            return min(mates, key=lambda s: (counts.get(s.id, 0), recent.get(s.id, 0), s.name))
-    return owner
+            return min(pool, key=lambda s: (counts.get(s.id, 0), recent.get(s.id, 0), s.name))
+    return owner if owner_takes else None
 
 
 def assign(conv: Conversation, staff: Staff | None) -> None:
@@ -119,7 +126,10 @@ def visible(session: Session, staff: Staff) -> set[GroupKey] | None:
     """这个人能看的群；管理员返回 None 表示全部。"""
     if staff.role == Role.ADMIN:
         return None
-    owned = session.execute(select(GroupOwner.channel, GroupOwner.group_id).where(GroupOwner.owner_id == staff.id))
+    owned = list(session.execute(select(GroupOwner.channel, GroupOwner.group_id).where(GroupOwner.owner_id == staff.id)))
+    # 混合群里某条产品线的负责人（审核那条线的知识时要能回到会话看上下文）
+    owned += list(session.execute(
+        select(GroupLineOwner.channel, GroupLineOwner.group_id).where(GroupLineOwner.owner_id == staff.id)))
     handling = session.execute(
         select(Conversation.channel, Conversation.group_id)
         .where(Conversation.assignee_id == staff.id, Conversation.ended_at.is_(None))
@@ -141,12 +151,17 @@ def can_reassign(session: Session, staff: Staff, channel: Channel, group_id: str
     return owner is not None and owner.id == staff.id
 
 
-def release(session: Session, staff: Staff) -> None:
-    """成员被停用：手上进行中的会话按规则重新分配（调用方先把停用写进库，再负责 commit）。"""
+def release(session: Session, staff: Staff) -> int:
+    """成员被停用或改成管理员：手上进行中的会话按规则重新分配（调用方先把改动写进库，再负责 commit）。"""
+    moved = 0
     for conv in session.scalars(
         select(Conversation).where(Conversation.assignee_id == staff.id, Conversation.ended_at.is_(None))
     ).all():
         assign(conv, pick(session, conv.channel, conv.group_id))
+        moved += 1
+    from app.tickets.service import release_assigned
+    release_assigned(session, staff)
+    return moved
 
 
 def message_scope(staff_keys: set[GroupKey] | None):

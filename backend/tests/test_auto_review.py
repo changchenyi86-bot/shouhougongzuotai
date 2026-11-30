@@ -12,7 +12,7 @@ from app.ai.llm import LLMError
 from app.config import settings
 from app.models import CandidateStatus, KnowledgeCandidate, Suggestion
 
-from .test_feedback import FakeEmbedding, _adopt, _msg, _sug, wangwu  # noqa: F401  wangwu 是 fixture
+from .test_feedback import FakeEmbedding, _adopt, _msg, _sug, support, wangwu  # noqa: F401  wangwu 是 fixture
 
 CLEAN = Assessment(customer_specific=False, sensitive=False, messy=False, confidence="high", relation="none",
                    reason="通用的导出做法")
@@ -92,8 +92,8 @@ def test_customer_still_asking_goes_to_review(client, auto, wangwu):  # noqa: F8
     assert auto_review.sweep() == {"manual": 1}
     listed = client.get("/api/candidates", params={"view": "pending"}).json()
     assert listed[0]["auto_flags"] == ["still_asking"] and "还是转圈" in listed[0]["auto_note"]
-    # 回复的人不能审自己的，同事可以
-    assert client.post(f"/api/candidates/{brief['id']}/approve", json={}).status_code == 403
+    # 分给群负责人王五审核，别的技术支持不行
+    assert support(client, "赵六", "zl").post(f"/api/candidates/{brief['id']}/approve", json={}).status_code == 403
     assert wangwu.get("/api/candidates/counts").json()["pending"] == 1
     out = wangwu.post(f"/api/candidates/{brief['id']}/approve", json={}).json()
     assert out["status"] == "approved" and out["reviewer"] == "王五"
@@ -271,3 +271,37 @@ def test_dedupe_existing(client, auto, fake_embedding):
     assert len(done) == 1
     states = {_cand(first).status, _cand(second).status}
     assert states == {CandidateStatus.APPROVED, CandidateStatus.RETIRED}
+
+
+def _legacy(question, answer):
+    with db.SessionLocal() as session:
+        cand = KnowledgeCandidate(suggestion_id=None, status=CandidateStatus.PENDING, title=question, question=question,
+                                  answer=answer, branch="有数", kind="how_to", reason="旧纠错卡导入；编号：c1",
+                                  customer_question="", customer_reply="", confirmed_by=auto_review.LEGACY_SOURCE,
+                                  auto_state="manual")
+        session.add(cand)
+        session.commit()
+        return str(cand.id)
+
+
+def test_archive_legacy_cards(client, auto, fake_embedding):
+    known = _approved_knowledge(client, auto)
+    clean = _legacy("仪表板怎么设置定时刷新？", "在仪表板设置里打开定时刷新，选好频率保存。")
+    secret = _legacy("怎么连测试库？", "地址 10.12.3.4，密码: abc12345")
+    dup = _legacy("报表导出一直转圈", "改成后台导出。")
+    # 只有和导出转圈那条比时判重复
+    def gen(system, prompt, schema):
+        if schema is Duplicate:
+            return (Duplicate(duplicate="E1", reason="同一个问题") if "报表导出一直转圈\n" in prompt
+                    else Duplicate(duplicate="", reason="")), None
+        return auto.results[schema], None
+    auto.generate = gen
+    assert auto_review.archive_legacy(dry_run=True)["archived"] == 1
+    assert _cand(clean).status == CandidateStatus.PENDING
+    done = auto_review.archive_legacy()
+    assert (done["archived"], done["duplicate"], done["sensitive"]) == (1, 1, 1)
+    c = _cand(clean)
+    assert c.status == CandidateStatus.APPROVED and c.reviewer == auto_review.LEGACY_ARCHIVER and c.auto_state == "auto"
+    assert c.card_id
+    assert _cand(secret).status == CandidateStatus.PENDING
+    assert _cand(dup).status == CandidateStatus.NOT_GENERAL and _cand(dup).auto_related["id"] == known

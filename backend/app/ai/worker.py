@@ -155,18 +155,20 @@ def run(message_id: uuid.UUID) -> None:
                     sug.missed, sug.missed_by, sug.missed_at = other.missed, other.missed_by, other.missed_at
         if result is None:
             sug.status, sug.error = SuggestionStatus.FAILED, error
-            sug.knowledge = sug.knowledge_error = sug.knowledge_note = sug.profile = None
+            sug.knowledge = sug.knowledge_error = sug.knowledge_note = sug.profile = sug.images = None
         else:
             draft = result.draft
             sug.status = SuggestionStatus.READY
             sug.content, sug.can_answer = draft.reply, draft.can_answer
             sug.confidence, sug.reason, sug.model = draft.confidence, draft.reason, result.model
+            sug.ticket_hint = draft.ticket_reason.strip() if not draft.can_answer else ""
             sug.knowledge = [k.to_record() for k in result.knowledge]
             sug.knowledge_error, sug.knowledge_note = result.knowledge_error, result.knowledge_note
             sug.profile = result.profile
             if result.product is not None:
                 sug.products, sug.product_source = result.product.codes, result.product.source
                 sug.product_reason = result.product.reason
+            sug.images = result.images or None
             sug.needs_reply = draft.needs_reply
             if not draft.needs_reply and all(auto_dismissable(m.content) for m in round) and not sug.reopened_by:
                 # AI 判断无需回复（寒暄、致谢、测试）：直接标记，不算待处理；工作台上可以改回待回复

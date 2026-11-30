@@ -199,7 +199,7 @@ def after_reply(suggestion_id: uuid.UUID) -> None:
         except LLMError as exc:
             session.rollback()
             log.warning("检查自动收录的知识是否被纠正失败 suggestion=%s：%s", suggestion_id, exc)
-        if not settings.reflow_enabled or (sug.adoption == EXACT and not sug.missed) or sug.candidate is not None:
+        if not settings.reflow_enabled or sug.missed == "ticket" or (sug.adoption == EXACT and not sug.missed) or sug.candidate is not None:
             return
         try:
             cand = judge(session, sug)

@@ -1,0 +1,169 @@
+"""工单列表、详情和提单选项。"""
+import json
+import re
+import uuid
+from pathlib import Path
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from app.channels import ADAPTERS
+from app.models import (Attachment, Message, Role, Staff, Team, Ticket, TicketCollaborator,
+                        TicketEvent, TicketLink, TicketRead, KnowledgeCandidate)
+from app.tickets.service import OPEN, LABELS, can_edit, can_transfer
+from app.tickets.sla import describe, utc
+
+CATALOG = json.loads(Path(__file__).with_name("support_catalog.json").read_text(encoding="utf-8"))
+MODULES = {p["name"]: [m["name"] for m in p["business_modules"]] for p in CATALOG["products"]}
+MODULES["数据中台"] = []
+CATEGORIES = [c["name"] for c in CATALOG["issue_categories"]]
+TARGETS = {p: {"ticket": p + "-开发支持", "suggestion": p} for p in ("有数BI", "知数", "指标平台")}
+TARGETS["数据中台"] = None
+SECTION_NAMES = ("场景", "环境与版本", "实际现象", "预期结果", "影响范围", "证据", "处理诉求",
+                 "痛点", "期望效果", "收益", "验收标准")
+SECTION_PATTERN = r"(?m)^(" + "|".join(map(re.escape, SECTION_NAMES)) + r")[：:]"
+
+
+def options():
+    return {"kinds": [{"value": k, "label": v} for k, v in (("follow_up", "问题跟进"), ("rd_support", "研发支持"), ("suggestion", "产品建议"))],
+            "priorities": [{"value": "P0", "label": "P0 紧急", "desc": "生产不可用、大面积报错、数据错且影响业务", "first_response": "30 分钟", "resolve": "4 小时"},
+                           {"value": "P1", "label": "P1 较急", "desc": "功能不能用但有绕过办法、单个报表或任务异常", "first_response": "2 工作小时", "resolve": "1 个工作日"},
+                           {"value": "P2", "label": "P2 普通", "desc": "咨询、体验、建议", "first_response": "1 个工作日", "resolve": "3 个工作日"}],
+            "statuses": [{"value": k, "label": v} for k, v in LABELS.items()],
+            "products": list(MODULES), "modules": MODULES, "categories": CATEGORIES,
+            "environments": ["生产", "测试", "仿真", "验收"], "ep_targets": TARGETS}
+
+
+def validate_classification(product, module, category):
+    from fastapi import HTTPException
+    if product and product not in MODULES:
+        raise HTTPException(422, "产品不在目录中")
+    if module and product and product != "数据中台" and module not in MODULES[product]:
+        raise HTTPException(422, "业务模块不在该产品的目录中")
+    if category and category not in CATEGORIES:
+        raise HTTPException(422, "问题类别不在目录中")
+
+
+def missing(body, customer="", version=""):
+    sections = re.split(SECTION_PATTERN, body or "")
+    result = [sections[i].strip() for i in range(1, len(sections) - 1, 2)
+              if "待补充" in sections[i + 1]]
+    if not customer.strip() or "待补充" in customer:
+        result.append("客户")
+    if not version.strip() or "待补充" in version:
+        result.append("客户实际版本")
+    return list(dict.fromkeys(result))
+
+
+def ids(values):
+    out = []
+    for value in values or []:
+        try:
+            out.append(uuid.UUID(str(value)))
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def person(staff):
+    return {"id": staff.id, "name": staff.name} if staff else None
+
+
+def events_of(session, ticket):
+    return list(session.scalars(select(TicketEvent).where(TicketEvent.ticket_id == ticket.id)
+                                .order_by(TicketEvent.at, TicketEvent.id)))
+
+
+def brief(session, ticket, staff, *, events=None, now=None):
+    events = events if events is not None else events_of(session, ticket)
+    read = session.get(TicketRead, (ticket.id, staff.id))
+    seen = utc(read.seen_at) if read else datetime.min.replace(tzinfo=timezone.utc)
+    newer = [e for e in events if utc(e.at) > seen]
+    collaborator = session.get(TicketCollaborator, (ticket.id, staff.id)) is not None
+    mine = ticket.assignee_id == staff.id or collaborator
+    unread = mine and any(e.actor_id != staff.id for e in newer)
+    sla = describe(ticket, now)
+    attention = []
+    if ticket.assignee_id == staff.id and ticket.status in OPEN:
+        if ticket.status == "new":
+            attention.append("new")
+        if sla["state"] in ("overdue", "warning"):
+            attention.append(sla["state"])
+        if ticket.status == "to_reply":
+            attention.append("to_reply")
+        for kind in ("customer_replied", "ep_stale"):
+            if any(e.kind == kind for e in newer):
+                attention.append(kind)
+    if any(e.kind == "comment" and str(staff.id) in (e.data or {}).get("mention_ids", []) for e in newer):
+        attention.append("mentioned")
+    assignee = session.get(Staff, ticket.assignee_id) if ticket.assignee_id else None
+    team = session.get(Team, ticket.team_id) if ticket.team_id else None
+    return {"id": ticket.id, "number": ticket.number, "title": ticket.title, "kind": ticket.kind,
+            "priority": ticket.priority, "product": ticket.product, "module": ticket.module,
+            "customer": ticket.customer, "group_name": ticket.group_name, "status": ticket.status,
+            "ep_number": ticket.ep_number, "assignee": person(assignee), "team_name": team.name if team else None,
+            "is_collaborator": collaborator, "sla": sla, "unread": unread, "attention": attention,
+            "created_at": ticket.created_at, "updated_at": ticket.updated_at,
+            "solved_at": ticket.solved_at, "closed_at": ticket.closed_at}
+
+
+def detail(session, ticket, staff):
+    events = events_of(session, ticket)
+    result = brief(session, ticket, staff, events=events)
+    links = list(session.scalars(select(TicketLink).where(TicketLink.ticket_id == ticket.id).order_by(TicketLink.linked_at)))
+    msg_ids = ids(ticket.source_message_ids)
+    for link in links:
+        msg_ids.extend(ids(link.source_message_ids))
+    messages = list(session.scalars(select(Message).where(Message.id.in_(msg_ids)).order_by(Message.sent_at))) if msg_ids else []
+    linked_attachment_ids = [item for event in events if event.kind == "linked"
+                             for item in ids((event.data or {}).get("attachment_ids", []))]
+    attachment_ids = list(dict.fromkeys(ids(ticket.attachment_ids) + linked_attachment_ids +
+                                       [m.attachment_id for m in messages if m.attachment_id]))
+    attachments = list(session.scalars(select(Attachment).where(Attachment.id.in_(attachment_ids)))) if attachment_ids else []
+    collaborators = list(session.scalars(select(Staff).join(TicketCollaborator, TicketCollaborator.staff_id == Staff.id)
+                                         .where(TicketCollaborator.ticket_id == ticket.id).order_by(Staff.name)))
+    merged = session.get(Ticket, ticket.merged_into_id) if ticket.merged_into_id else None
+    candidate = session.get(KnowledgeCandidate, ticket.candidate_id) if ticket.candidate_id else None
+    creator = session.get(Staff, ticket.creator_id) if ticket.creator_id else None
+    ep_path = "advisedetail" if (ticket.ep_number or "").startswith("Advise-") else "ticketdetail"
+    result.update({"category": ticket.category, "customer_version": ticket.customer_version, "environment": ticket.environment,
+                   "body": ticket.body, "missing": missing(ticket.body, ticket.customer, ticket.customer_version),
+                   "source": ticket.source, "channel": ticket.channel, "group_id": ticket.group_id,
+                   "conversation_id": ticket.conversation_id, "source_suggestion_id": ticket.source_suggestion_id,
+                   "close_reason": ticket.close_reason, "merged_into": {"id": merged.id, "number": merged.number} if merged else None,
+                   "creator": person(creator) or {"id": ticket.creator_id, "name": ticket.created_by},
+                   "accepted_at": ticket.accepted_at, "first_response_due": ticket.first_response_due,
+                   "resolve_due": ticket.resolve_due, "ep_status": ticket.ep_status, "ep_filed_at": ticket.ep_filed_at,
+                   "ep_filed_by": ticket.ep_filed_by,
+                   "ep_url": f"https://overmind-project.netease.com/v2/my_workbench/{ep_path}/{ticket.ep_number}" if ticket.ep_number else None,
+                   "solution": ticket.solution, "replied_customer": ticket.replied_customer,
+                   "candidate": {"id": candidate.id, "status": candidate.status.value} if candidate else None,
+                   "collaborators": [person(s) for s in collaborators],
+                   "links": [{"id": x.id, "channel": x.channel, "group_id": x.group_id, "group_name": x.group_name,
+                              "linked_by": x.linked_by, "linked_at": x.linked_at} for x in links],
+                   "messages": [{"id": m.id, "sender_name": m.sender_name, "sender_kind": ADAPTERS[m.channel].sender_kind(m),
+                                 "content": m.content, "sent_at": m.sent_at, "msg_type": m.msg_type,
+                                 "attachment_id": m.attachment_id} for m in messages],
+                   "attachments": [{"id": a.id, "file_name": a.filename, "mime": a.mime, "size": a.size} for a in attachments],
+                   "events": [{"id": e.id, "at": e.at, "actor": e.actor, "kind": e.kind, "text": e.text, "data": e.data} for e in events],
+                   "permissions": {"can_edit": can_edit(session, ticket, staff), "can_transfer": can_transfer(session, ticket, staff),
+                                   "can_accept": ticket.status == "new" and ticket.assignee_id in (None, staff.id)}})
+    return result
+
+
+def ep_draft(ticket):
+    missing_fields = missing(ticket.body, ticket.customer, ticket.customer_version)
+    for label, value in (("产品", ticket.product), ("业务模块", ticket.module), ("问题类别", ticket.category)):
+        if not value or "待补充" in value:
+            missing_fields.append(label)
+    fields = [("客户", ticket.customer), ("客户实际版本", ticket.customer_version), ("产品", ticket.product),
+              ("业务模块", ticket.module), ("问题类别", ticket.category)]
+    body = "\n".join(f"{name}：{value or '【待补充：' + name + '】'}" for name, value in fields) + "\n\n" + ticket.body
+    target_names = TARGETS.get(ticket.product)
+    is_suggestion = ticket.kind == "suggestion"
+    target = ({"name": target_names["suggestion" if is_suggestion else "ticket"],
+               "kind": "建议" if is_suggestion else "工单", "url": "https://overmind-project.netease.com/"}
+              if target_names else None)
+    classification = [{"label": name, "value": value or "待确认"} for name, value in
+                      (("产品", ticket.product), ("业务模块", ticket.module), ("问题类别", ticket.category), ("处理模块", "待确认"))]
+    return {"title": ticket.title, "body": body, "classification": classification,
+            "target": target, "missing": list(dict.fromkeys(missing_fields)), "ready": not missing_fields}

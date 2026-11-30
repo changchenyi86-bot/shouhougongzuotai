@@ -36,6 +36,7 @@ function when(iso: string | null) {
 interface CardProps {
   c: Candidate;
   me: string;
+  admin: boolean;
   onChanged: () => void;
   notify: (text: string) => void;
 }
@@ -105,8 +106,10 @@ function AutoCheck({ c }: { c: Candidate }) {
   return null;
 }
 
-function CandidateCard({ c, me, onChanged, notify }: CardProps) {
-  const own = me === c.author || me === c.confirmed_by;
+function CandidateCard({ c, me, admin, onChanged, notify }: CardProps) {
+  // 审核：分给谁谁审，管理员都能审
+  const reviewer = admin || (!!c.assignee && c.assignee === me);
+  const own = !reviewer;
   const observing = c.status === "proposed" && (c.auto_state === "observing" || c.auto_state === "unchecked");
   const autoApproved = c.status === "approved" && c.reviewer === AUTO_REVIEWER;
   // 提交后由其他同事审核时改；自己提交的等审核时不能再改
@@ -169,6 +172,7 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
         </span>
       </header>
 
+      <AutoCheck c={c} />
       <div className="cand-body">
         <div className="cand-main">
           <label>
@@ -211,7 +215,6 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
         </div>
       </div>
 
-      <AutoCheck c={c} />
       {c.reason && <p className="cand-reason">AI 的判断：{c.reason}</p>}
       {(c.status === "rejected" || c.status === "retired") && (
         <p className={`cand-reason ${c.updated_by === RETIRER ? "retired-auto" : ""}`}>
@@ -253,7 +256,7 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
             <button
               className="primary"
               disabled={busy || own || !filled}
-              title={own ? "不能审核自己回复或提交的知识，请其他同事审核" : undefined}
+              title={own ? `这条分给${c.assignee ?? "管理员"}审核` : undefined}
               onClick={() => act("approve", "审核通过，之后同类问题 AI 会参考这条")}
             >
               审核通过
@@ -261,7 +264,7 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
             <button disabled={busy || own} onClick={() => act("reject", "已标为不通过")}>不通过</button>
             <span className="cand-by">
               {c.confirmed_by ? `${c.confirmed_by} 提交` : `${c.author ?? "技术支持"} 回复`}
-              {own ? " · 请其他同事审核" : ""}
+              {` · 分给${c.assignee ?? "管理员（群还没有负责人）"}审核`}
             </span>
           </>
         )}
@@ -272,7 +275,7 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
               {c.updated_by && c.updated_by !== c.author ? ` · ${c.updated_by} 改过内容` : ""}
             </span>
             <span className={`cand-sync ${c.synced_status === "confirmed" ? "ok" : ""}`}>{syncText(c)}</span>
-            {askRetire ? (
+            {!reviewer ? null : askRetire ? (
               <span className="cand-confirm">
                 停用后 AI 不再参考这条，售后数字人里的卡也会停用
                 <button className="danger" disabled={busy} onClick={() => act("retire", "已停用")}>确认停用</button>
@@ -291,18 +294,43 @@ function CandidateCard({ c, me, onChanged, notify }: CardProps) {
 interface Props {
   /** 当前登录的人（显示名） */
   me: string;
+  admin: boolean;
   notify: (text: string) => void;
   onCountsChanged: () => void;
 }
 
+/** 清单里一行的原因或状态：待审核的显示为什么要人看，其余显示收录、下架、不收录的情况 */
+function RowStatus({ c }: { c: Candidate }) {
+  if (c.status === "pending") {
+    const flags = c.auto_flags ?? [];
+    if (!flags.length) return <span className="kn-tag">{c.confirmed_by ? `${c.confirmed_by} 手动加入` : "待审核"}</span>;
+    return (
+      <span className="kn-tags">
+        {flags.map((f) => (
+          <span key={f} className="cand-flag">{AUTO_FLAG_LABEL[f] ?? f}</span>
+        ))}
+      </span>
+    );
+  }
+  if (c.status === "proposed")
+    return <span className="kn-tag">{c.auto_state === "observing" && c.auto_due_at ? `观察到 ${when(c.auto_due_at)}` : "观察中"}</span>;
+  if (c.status === "approved")
+    return c.reviewer === AUTO_REVIEWER ? <span className="cand-auto">自动收录</span> : <span className="kn-tag">{c.reviewer} 审核通过</span>;
+  if (c.status === "retired")
+    return <span className="kn-tag danger">{c.updated_by === RETIRER ? "自动下架" : "已停用"}</span>;
+  if (c.status === "rejected") return <span className="kn-tag">{c.reviewer} 未通过</span>;
+  if (c.auto_state === "duplicate") return <span className="kn-tag">和已有知识重复</span>;
+  return <span className="kn-tag">{c.status === "declined" ? `${c.confirmed_by ?? ""} 选了不收录` : "AI 判断不通用"}</span>;
+}
+
 const BANNER: Partial<Record<View, string>> = {
-  pending: "只有 AI 检查拿不准的才放这里（可能只适用某个客户、含敏感信息、和已有知识不一致、客户还在追问等），其余的自动收录。",
+  pending: "只有 AI 检查拿不准的才放这里，按来源群分给群负责人（混合群按问题属于 BI 还是中台分）。点一行看详情、审核。",
   proposed: "检查都没问题的先观察：回复后两小时内客户没再追问或确认解决了，就自动收录，不用谁确认。觉得不该收的点「不收录」。",
   approved: "工作台生成建议时会参考这些知识，有数和通用的每天 18:30 写入售后数字人。自动收录的如果之后被同事纠正，会自动下架。",
 };
 
 /** 知识库：回复发出后 AI 建议沉淀的问答，大部分检查后自动收录，拿不准的请同事审核，工作台和售后数字人都会用上。 */
-export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
+export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Props) {
   const [view, setView] = useState<View>("pending");
   const [items, setItems] = useState<Candidate[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -310,6 +338,8 @@ export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
   const firstCounts = useRef(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const opened = items.find((c) => c.id === openId) ?? null;
 
   const load = useCallback(() => {
     if (view === "gaps") return;
@@ -330,7 +360,7 @@ export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
         firstCounts.current = false;
       })
       .catch(() => undefined);
-  }, [view, me]);
+  }, [view]);
 
   useEffect(() => {
     setLoading(true);
@@ -341,9 +371,17 @@ export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
   }, [load]);
 
   const changed = () => {
+    setOpenId(null);
     load();
     onCountsChanged();
   };
+
+  useEffect(() => {
+    if (!openId) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpenId(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openId]);
 
   return (
     <div className="page-panel knowledge-page">
@@ -384,9 +422,49 @@ export default function KnowledgePage({ me, notify, onCountsChanged }: Props) {
                       : "没有 AI 判断不收录的"}
             </p>
           )}
-          {items.map((c) => (
-            <CandidateCard key={`${c.id}:${c.status}`} c={c} me={me} onChanged={changed} notify={notify} />
-          ))}
+          {items.length > 0 && (
+            <div className="kn-table-wrap">
+              <table className="t kn-table">
+                <thead>
+                  <tr>
+                    <th className="kn-no">序号</th>
+                    <th>问题</th>
+                    <th>来源群</th>
+                    <th>{view === "pending" ? "需要看的原因" : "状态"}</th>
+                    <th>{view === "pending" ? "分给" : "回复人"}</th>
+                    <th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((c, i) => (
+                    <tr key={c.id} className="kn-row" tabIndex={0} onClick={() => setOpenId(c.id)}
+                      onKeyDown={(e) => e.key === "Enter" && setOpenId(c.id)}>
+                      <td className="kn-no">{i + 1}</td>
+                      <td className="kn-q">
+                        <span className="cand-branch">{c.branch}</span>
+                        <span className="kn-q-text" title={c.question}>{c.question}</span>
+                      </td>
+                      <td className="kn-group" title={c.group_name ?? undefined}>{c.group_name ?? "—"}</td>
+                      <td><RowStatus c={c} /></td>
+                      <td>{view === "pending" ? c.assignee ?? <span className="warn-text">待管理员</span> : c.author ?? "—"}</td>
+                      <td className="muted">{when(view === "approved" || view === "rejected" ? c.reviewed_at ?? c.created_at : c.created_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+      {opened && (
+        <div className="dialog-mask kn-mask" onMouseDown={(e) => e.target === e.currentTarget && setOpenId(null)}>
+          <div className="kn-modal" role="dialog" aria-modal="true" aria-label={`知识详情：${opened.question}`}>
+            <div className="kn-modal-head">
+              <b>第 {items.indexOf(opened) + 1} 条 · {VIEWS.find((v) => v.key === view)?.label}</b>
+              <button className="kn-close" aria-label="关闭" onClick={() => setOpenId(null)}>×</button>
+            </div>
+            <CandidateCard key={`${opened.id}:${opened.status}`} c={opened} me={me} admin={admin} onChanged={changed} notify={notify} />
+          </div>
         </div>
       )}
     </div>

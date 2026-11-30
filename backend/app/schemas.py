@@ -92,6 +92,13 @@ class CandidateBrief(BaseModel):
     auto_due_at: datetime | None = None
 
 
+class TicketReference(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    number: str
+    status: str
+
+
 class SuggestionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -123,7 +130,10 @@ class SuggestionOut(BaseModel):
         default=None, description="manual 管理员指定 / group 群名 / ai AI 判断 / all 几个都查 / override 技术支持改的")
     product_reason: str | None = None
     product_corrected_by: str | None = None
+    images: list[dict] | None = Field(default=None, description="依据文档里的截图 [{url, section, ref, doc_title, doc_url}]")
     candidate: CandidateBrief | None = None
+    ticket_hint: str | None = None
+    ticket: TicketReference | None = None
     final_content: str | None
     delivery: str | None
     send_status: SendStatus | None = None
@@ -133,7 +143,7 @@ class SuggestionOut(BaseModel):
     note: str | None
     handled_by: str | None
     handled_at: datetime | None
-    missed: Literal["rewritten", "own", "transfer", "escalated"] | None = Field(
+    missed: Literal["rewritten", "own", "transfer", "escalated", "ticket"] | None = Field(
         default=None, description="AI 没答上的原因：大改 / 没用、自己写 / 转给同事求助 / 早期转人工")
     missed_by: str | None = None
     missed_at: datetime | None = None
@@ -317,6 +327,8 @@ class GroupOut(BaseModel):
     message_count: int
     pending_count: int = Field(description="待处理数：待回复的客户消息、还没发出或发送失败的回复")
     owner: StaffBrief | None = Field(default=None, description="群负责人")
+    mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
+    line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
     assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
 
@@ -360,8 +372,17 @@ class ConversationOut(BaseModel):
     outbox: list[SendTaskOut] = Field(default=[], description="工作台发出、还没出现在聊天记录里的消息（排队、发送中、失败，及刚发出的）")
     ends: list[ConversationEndOut] = Field(default=[], description="这个群最近的会话结束记录，按时间从早到晚")
     owner: StaffBrief | None = Field(default=None, description="群负责人")
+    mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
+    line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
     assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
+
+
+class LineOwnerIn(BaseModel):
+    channel: Channel
+    group_id: str = Field(max_length=128)
+    line: Literal["bi", "ed"]
+    owner_id: uuid.UUID | None = Field(default=None, description="为空表示取消，回到用群负责人")
 
 
 class OwnerIn(BaseModel):
@@ -494,12 +515,19 @@ class TeamOut(BaseModel):
 
     id: uuid.UUID
     name: str
+    lead_id: uuid.UUID | None = None
+    lead_name: str | None = None
+
+
+class TeamPatch(BaseModel):
+    lead_id: uuid.UUID | None
 
 
 class StaffOut(BaseModel):
     id: uuid.UUID
     name: str
     username: str
+    email: str | None = None
     role: Role
     team: TeamOut | None
     active: bool
@@ -517,6 +545,15 @@ class StaffIn(BaseModel):
     password: str = Field(max_length=128)
     role: Role = Role.SUPPORT
     team_id: uuid.UUID | None = None
+    email: str | None = Field(default=None, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value):
+        value = (value or "").strip()
+        if value and "@" not in value:
+            raise ValueError("邮箱格式不正确")
+        return value or None
 
     _name = field_validator("name", "username")(_strip_required)
     _pw = field_validator("password")(_password_ok)
@@ -531,6 +568,15 @@ class StaffPatch(BaseModel):
     clear_team: bool = Field(default=False, description="设为不分组")
     active: bool | None = None
     password: str | None = Field(default=None, max_length=128, description="重设密码")
+    email: str | None = Field(default=None, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value):
+        value = (value or "").strip()
+        if value and "@" not in value:
+            raise ValueError("邮箱格式不正确")
+        return value or None
 
     @field_validator("name")
     @classmethod
@@ -591,6 +637,8 @@ class CandidateOut(BaseModel):
 
     id: uuid.UUID
     suggestion_id: uuid.UUID | None
+    ticket_id: uuid.UUID | None = None
+    ticket_number: str | None = None
     status: CandidateStatus
     title: str
     question: str
@@ -621,6 +669,7 @@ class CandidateOut(BaseModel):
     auto_note: str | None = None
     auto_related: dict | None = Field(default=None, description="冲突或重复的已有知识 {kind, id, title, answer, relation}")
     auto_due_at: datetime | None = None
+    assignee: str | None = Field(default=None, description="分给谁审核：来源群（按产品线）的负责人")
     # 回到会话里的那条消息
     channel: Channel | None = None
     group_id: str | None = None
@@ -659,7 +708,7 @@ class GapOut(BaseModel):
     final_content: str | None
     handled_by: str | None
     note: str | None
-    missed: Literal["rewritten", "own", "transfer", "escalated"]
+    missed: Literal["rewritten", "own", "transfer", "escalated", "ticket"]
     missed_by: str | None
     missed_at: datetime
     candidate: CandidateBrief | None

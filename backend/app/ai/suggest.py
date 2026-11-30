@@ -72,6 +72,7 @@ SYSTEM_PROMPT = """你是网易「有数」「知数」和数据中台的售后�
    给出客户能自查的路径，并要排查必需的信息（报错原文、实例 ID、日志、发生时间），不直接断言根因；
    定位不了的建议转技术支持跟进。
 7. 涉及数据丢失、安全、计费、线上故障等高风险问题，can_answer 设为 false，交给人工处理。
+   只有答不上且像产品故障或需要到客户环境排查时，ticket_reason 写一句建议建工单的理由，否则留空。
 8. 参考资料来自「售后数字人」知识库（产品手册、FAQ、历史工单、技术支持写的纠错卡），每条带编号如 [K1]，
    并标明适用分支（有数 / 知数 / 数据中台）。检索结果不一定和客户问的是同一件事，逐条判断，只用真正相关的，无关的直接忽略。
    - 资料之间有出入时：纠错卡和工作台知识最优先；其次以产品手册为准，FAQ 作补充；
@@ -111,6 +112,7 @@ class Generated:
     question: str = ""
     media_checked_at: datetime | None = None  # 读取附件识别结果的时间，之后才识别完的要重新生成
     product: products.Decision | None = None  # 查的是哪个产品的知识、怎么定的
+    images: list[dict] = field(default_factory=list)  # 依据文档里的截图（公开帮助文档上的），可随回复一起发
 
 
 class SuggestionFailed(Exception):
@@ -441,6 +443,14 @@ def generate(session: Session, message: Message, history: list[Message] | None =
     for k in refs:
         k.cited = k.ref in cited
     draft.references = [k.ref for k in refs if k.cited]  # 去掉模型编造的、不存在的编号
+    # 和售后数字人一样带上依据：回复末尾附公开文档链接；文档里的截图放在建议卡上，技术支持选了才随回复发出
+    draft.reply = knowledge.append_links(draft.reply, refs)
+    images = []
+    if any(k.cited for k in refs):
+        try:
+            images = knowledge.pick_images(knowledge.get_client(), refs, f"{question}\n{draft.reply}")
+        except Exception:  # noqa: BLE001  截图是可选的，不影响建议
+            log.exception("挑文档截图出错 message=%s", message.id)
     return Generated(draft, model, refs, "；".join(errors) or None, note, profile=context[1] if context else None,
                      round_ids=[m.id for m in round], question=question, media_checked_at=media_checked_at,
-                     product=product)
+                     product=product, images=images)

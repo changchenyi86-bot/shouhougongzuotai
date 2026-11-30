@@ -128,7 +128,7 @@ def test_auto_bind_when_account_and_name_match(client, op):
 
 
 def test_unbound_account_waits_for_admin(client, op):
-    sid = _add(client, "张三", "zhangsan_bi")  # 账号不一样，不自动认
+    sid = _add(client, "张珊", "zhangshan_bi")  # 账号、姓名都对不上，不自动认
     op.sub, op.fullname = "zhangsan", "张三"
     c, r = _sso_login(op)
     assert _error(r) == {"sso_error": "unbound", "account": "zhangsan"}
@@ -138,18 +138,40 @@ def test_unbound_account_waits_for_admin(client, op):
     assert len(rows) == 1
     row = rows[0]
     assert row["subject"] == "zhangsan" and row["fullname"] == "张三" and row["email"] == "zhangsan@corp.netease.com"
-    assert row["staff_id"] is None and row["suggested_staff_id"] == sid  # 姓名一样，推荐给管理员
+    assert row["staff_id"] is None and row["suggested_staff_id"] is None
 
     r = client.put("/api/sso/accounts/zhangsan", json={"staff_id": sid})
-    assert r.status_code == 200 and r.json()["staff_name"] == "张三"
+    assert r.status_code == 200 and r.json()["staff_name"] == "张珊"
     c, r = _sso_login(op)
     assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == sid
 
 
-def test_name_only_or_account_only_is_not_enough(client, op):
+def test_name_alone_is_enough(client, op):
+    sid = _add(client, "易永杰", "yiyj")  # 工作台账号和公司账号不一样，姓名一样就认
+    op.sub = "yiyongjie1"
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == sid
+
+
+def test_account_alone_is_enough(client, op):
+    sid = _add(client, "小易", "yiyongjie")  # 姓名写法不一样，账号一样就认
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == sid
+
+
+def test_account_and_name_point_to_different_people(client, op):
     _add(client, "易永杰", "someone_else")
     _add(client, "别人", "yiyongjie")
     assert _error(_sso_login(op)[1])["sso_error"] == "unbound"
+
+
+def test_member_already_bound_is_not_taken_again(client, op):
+    sid = _add(client, "易永杰", "yiyj")
+    assert _sso_login(op)[1].headers["location"] == "/"
+    op.sub = "yiyongjie_other"  # 同名的另一个公司账号
+    assert _error(_sso_login(op)[1])["sso_error"] == "unbound"
+    assert {a["subject"]: a["staff_id"] for a in client.get("/api/sso/accounts").json()} == {
+        "yiyongjie": sid, "yiyongjie_other": None}
 
 
 def test_state_is_one_time_and_bound_to_browser(client, op):
@@ -262,3 +284,32 @@ def test_validate_rejects_other_algorithms(op):
     # 发起登录之前签发的 token（被拿来重放）不认
     with pytest.raises(sso.SsoError):
         sso.validate_id_token(good, "n", now + 3600)
+
+
+def test_admin_creates_member_for_new_colleague(client, op):
+    op.sub, op.fullname = "lintao09", "林涛"
+    assert _error(_sso_login(op)[1])["sso_error"] == "unbound"
+    r = client.post("/api/sso/accounts/lintao09/staff")
+    assert r.status_code == 201 and r.json()["staff_name"] == "林涛"
+    staff = {s["name"]: s for s in client.get("/api/staff").json()}["林涛"]
+    assert staff["role"] == "support" and staff["team"] is None and staff["has_password"] is False
+    assert staff["username"] == "lintao09" and staff["sso_subject"] == "lintao09"
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == staff["id"]
+    assert client.post("/api/sso/accounts/lintao09/staff").status_code == 409  # 已经绑上了
+
+
+def test_create_member_refuses_duplicate_name(client, op):
+    _add(client, "林涛", "lintao_old")
+    op.sub, op.fullname = "lintao09", "林涛"
+    assert _sso_login(op)[1].headers["location"] == "/"  # 姓名一样直接认了
+    op.sub = "lintao10"
+    _sso_login(op)
+    r = client.post("/api/sso/accounts/lintao10/staff")
+    assert r.status_code == 409 and "林涛" in r.json()["detail"]
+
+
+def test_only_admin_creates_member(client, op):
+    op.sub, op.fullname = "lintao09", "林涛"
+    _sso_login(op)
+    assert TestClient(app).post("/api/sso/accounts/lintao09/staff").status_code == 401

@@ -282,6 +282,110 @@ class KnowledgeClient:
         return items
 
 
+    # ---- 文档配图 ----
+    def images(self, item: KnowledgeItem) -> list[dict]:
+        """一篇手册或 FAQ 的配图：先取离线识别好的（带所在段落和图里的文字），没有再取原文里的图片链接。
+        只返回公开帮助文档上的图（study.sf.163.com）；工单、缺陷单的图多是客户环境截图，一律不取。"""
+        if not item.public_url:
+            return []
+        out = []
+        try:
+            res = self.call("image_caption", {"file": item.source_id})
+        except KnowledgeError:
+            res = None
+        for img in (res.get("images") if isinstance(res, dict) else None) or []:
+            url, caption = img.get("url") or "", img.get("caption") or ""
+            if url.startswith(PUBLIC_IMAGE_PREFIX) and "装饰图" not in caption:
+                out.append({"url": url, "section": img.get("sec_title") or "",
+                            "text": " ".join(x for x in (caption, img.get("ocr_text") or "") if x)})
+        if out:
+            return out
+        try:
+            res = self.call("get_article_images", {"file": item.source_id})
+        except KnowledgeError:
+            return []
+        for img in (res.get("images") if isinstance(res, dict) else None) or []:
+            url = _image_url(img.get("url") or "", item.url or "")
+            alt = (img.get("alt") or "").strip()
+            if url:
+                out.append({"url": url, "section": "", "text": "" if alt.lower() in ("image", "图片") else alt})
+        return out
+
+
+PUBLIC_IMAGE_PREFIX = "https://study.sf.163.com/documents/uploads/"
+_SPACE = re.compile(r"/documents/read/([^/]+)/")
+
+
+def _image_url(url: str, source_url: str) -> str | None:
+    """原文里的图片地址转成完整的公开地址：/documents/uploads/... 补上域名；
+    ../attachments/YYYYMM/x.png 换成 /documents/uploads/projects/{空间}/YYYYMM/x.png，空间取原文链接里 /documents/read/ 后的第一段。"""
+    if url.startswith(PUBLIC_IMAGE_PREFIX):
+        return url
+    if url.startswith("/documents/uploads/"):
+        return "https://study.sf.163.com" + url
+    if url.startswith("../attachments/"):
+        m = _SPACE.search(source_url)
+        if m:
+            return f"{PUBLIC_IMAGE_PREFIX}projects/{m.group(1)}/{url[len('../attachments/'):]}"
+    return None
+
+
+def _bigrams(text: str) -> set[str]:
+    out: set[str] = set()
+    for part in _WORD_PARTS.findall((text or "").lower()):
+        if "\u4e00" <= part[0] <= "\u9fff" and len(part) > 1:
+            out.update(part[i:i + 2] for i in range(len(part) - 1))
+        elif len(part) > 1:
+            out.add(part)
+    return out
+
+
+MAX_IMAGES = 3
+
+
+def pick_images(client: KnowledgeClient | None, items: list[KnowledgeItem], text: str) -> list[dict]:
+    """给建议挑文档截图：只看建议引用了的手册和 FAQ，按图所在段落标题、图里识别出的文字和问题、回复的重合程度挑，
+    最多 MAX_IMAGES 张，按引用顺序。不调用任何模型（截图不发给模型）。查不到或出错时返回空。"""
+    if client is None:
+        return []
+    want = _bigrams(text)
+    scored = []
+    for order, item in enumerate(k for k in items if k.cited and k.kind in ("manual", "faq")):
+        try:
+            imgs = client.images(item)
+        except Exception:  # noqa: BLE001  配图是可选的
+            log.warning("取文档配图失败 %s", item.source_id, exc_info=True)
+            continue
+        for i, img in enumerate(imgs):
+            words = _bigrams(f"{img['section']} {img['text']}")
+            hit = len(words & want)
+            # FAQ 的图多是报错或配置截图、没有识别文字，只有一两张时直接用
+            if hit >= 2 or (item.kind == "faq" and not img["text"].strip() and len(imgs) <= 2):
+                scored.append((-hit, order, i, {**img, "ref": item.ref, "doc_title": item.title, "doc_url": item.url}))
+    scored.sort(key=lambda x: (x[1], x[0], x[2]))
+    seen, out = set(), []
+    for *_, img in scored:
+        if img["url"] not in seen:
+            seen.add(img["url"])
+            out.append({"url": img["url"], "section": img["section"], "ref": img["ref"],
+                        "doc_title": img["doc_title"], "doc_url": img["doc_url"]})
+        if len(out) >= MAX_IMAGES:
+            break
+    return out
+
+
+def append_links(reply: str, items: list[KnowledgeItem], limit: int = 3) -> str:
+    """回复末尾附上依据的公开文档链接（建议引用了的手册、FAQ），回复里已经有的链接不重复加。"""
+    links = []
+    for k in items:
+        if k.cited and k.public_url and k.url not in reply and k.url not in [u for _, u in links]:
+            links.append((k.title, k.url))
+    if not links:
+        return reply
+    lines = [f"《{t}》{u}" for t, u in links[:limit]]
+    return reply.rstrip() + "\n\n参考文档：\n" + "\n".join(lines)
+
+
 _client: KnowledgeClient | None = None
 
 

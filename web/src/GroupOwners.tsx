@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { CHANNEL_LABEL, fetchGroups, fetchStaff, setGroupOwner, type Group, type Staff } from "./api";
+import { CHANNEL_LABEL, fetchGroups, fetchStaff, setGroupOwner, setLineOwner, type Group, type Staff } from "./api";
 
 const groupLabel = (g: Group) => g.group_name ?? `未命名的群 · ${g.group_id.slice(-4)}`;
 
@@ -39,7 +39,24 @@ export default function GroupOwners({ notify }: { notify: (text: string) => void
     }
   };
 
+  const changeLine = async (g: Group, line: "bi" | "ed", ownerId: string) => {
+    const key = `${g.channel}:${g.group_id}`;
+    setBusy(key);
+    try {
+      await setLineOwner(g.channel, g.group_id, line, ownerId || null);
+      const owner = staff.find((s) => s.id === ownerId);
+      const label = line === "bi" ? "BI" : "中台";
+      notify(owner ? `「${groupLabel(g)}」的${label}负责人改为${owner.name}` : `已取消「${groupLabel(g)}」的${label}负责人，用群负责人`);
+      load();
+    } catch (e) {
+      notify(`保存失败：${(e as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const active = staff.filter((s) => s.active);
+  const mixedMissing = groups.filter((g) => g.mixed && (!g.line_owners?.bi || !g.line_owners?.ed)).length;
   const teamOf = (id: string | undefined) => staff.find((s) => s.id === id)?.team?.name;
   const missing = groups.filter((g) => !g.owner).length;
   const shown = groups.filter(
@@ -53,9 +70,11 @@ export default function GroupOwners({ notify }: { notify: (text: string) => void
           <h3>
             群负责人
             {missing > 0 && <span className="missing">{missing} 个群还没有负责人</span>}
+            {mixedMissing > 0 && <span className="missing">{mixedMissing} 个混合群没分全 BI / 中台负责人</span>}
           </h3>
           <p className="sub">
             新会话先给负责人；负责人不在线，给同组在线、手上会话最少的人；同组都不在线，还是给负责人。没有负责人的群进「待分配」，由管理员分。
+            混合群（BI 和中台都有）可以再分别设 BI、中台负责人：知识库里这个群 BI 的问题给 BI 负责人审核，中台的给中台负责人，没设的给群负责人。
           </p>
         </div>
       </div>
@@ -74,6 +93,7 @@ export default function GroupOwners({ notify }: { notify: (text: string) => void
               <th>渠道</th>
               <th>负责人</th>
               <th>所在组</th>
+              <th>混合群按产品分</th>
               <th>现在</th>
             </tr>
           </thead>
@@ -98,6 +118,32 @@ export default function GroupOwners({ notify }: { notify: (text: string) => void
                     </select>
                   </td>
                   <td>{teamOf(g.owner?.id) ?? <span className="muted">—</span>}</td>
+                  <td>
+                    {g.mixed ? (
+                      <span className="line-owners">
+                        {(["bi", "ed"] as const).map((line) => (
+                          <label key={line}>
+                            <span>{line === "bi" ? "BI" : "中台"}</span>
+                            <select
+                              value={g.line_owners?.[line]?.id ?? ""}
+                              disabled={busy === key}
+                              onChange={(e) => changeLine(g, line, e.target.value)}
+                            >
+                              <option value="">同群负责人</option>
+                              {active.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}
+                                  {s.team ? `（${s.team.name}）` : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
                   <td>
                     {g.conversation_open ? (
                       g.assignee ? (

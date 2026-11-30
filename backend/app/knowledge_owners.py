@@ -1,0 +1,332 @@
+"""知识库按群分给负责人：候选知识、待补知识从哪个群来，就归负责这个群的人看、审核；管理员看全部。
+
+混合群（群名或指定的产品里既有有数/知数、又有数据中台）可以按产品线分别设负责人：
+有数、知数的问题归 BI 负责人，数据中台的归中台负责人；通用的、或那条线没设负责人的，归群负责人。
+"""
+
+import uuid
+from collections import Counter
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ai import products
+from app.models import (Channel, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Message, Role, Staff, Suggestion,
+                        Team)
+
+LINES = ("bi", "ed")
+LINE_LABELS = {"bi": "BI", "ed": "中台"}
+GroupKey = tuple[Channel, str]
+
+
+def line_of_branch(branch: str | None) -> str | None:
+    """知识的适用分支 → 产品线：有数、知数归 BI，数据中台归中台，通用不分。"""
+    if branch in ("有数", "知数"):
+        return "bi"
+    if branch == "数据中台":
+        return "ed"
+    return None
+
+
+def line_of_products(codes: list[str] | None) -> str | None:
+    """建议查的产品 → 产品线；几条线都查或不确定时不分。"""
+    lines = {"ed" if c == "ed" else "bi" for c in codes or [] if c in ("bi", "zs", "ed")}
+    return lines.pop() if len(lines) == 1 else None
+
+
+def line_of_team(team: Team | None) -> str | None:
+    name = team.name if team else ""
+    if "中台" in name:
+        return "ed"
+    if any(k in name.upper() for k in ("BI", "有数", "知数")):
+        return "bi"
+    return None
+
+
+def is_mixed(codes: list[str]) -> bool:
+    return bool({"bi", "zs"} & set(codes)) and "ed" in codes
+
+
+def group_codes(session: Session, channel: Channel, group_id: str, group_name: str | None) -> list[str]:
+    row = session.get(GroupProduct, (channel, group_id))
+    if row is not None and products.normalize(row.products):
+        return products.normalize(row.products)
+    return products.by_name(group_name)
+
+
+@dataclass
+class Owners:
+    """各群的负责人，一次读出来，按条判断时不再查库。"""
+
+    group: dict[GroupKey, Staff]
+    line: dict[tuple[Channel, str, str], Staff]
+
+    @classmethod
+    def load(cls, session: Session) -> "Owners":
+        group = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner)) if o.owner.active}
+        line = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))
+                if o.owner.active}
+        return cls(group, line)
+
+    def responsible(self, channel: Channel | None, group_id: str | None, line: str | None) -> Staff | None:
+        if channel is None or group_id is None:
+            return None
+        if line and (channel, group_id, line) in self.line:
+            return self.line[(channel, group_id, line)]
+        return self.group.get((channel, group_id))
+
+    def groups_of(self, staff_id: uuid.UUID) -> set[GroupKey]:
+        """这个人负责的群（群负责人或某条产品线的负责人）。"""
+        return {k for k, s in self.group.items() if s.id == staff_id} | {
+            (c, g) for (c, g, _), s in self.line.items() if s.id == staff_id}
+
+
+def can_see(staff: Staff, responsible: Staff | None, author: str | None) -> bool:
+    """管理员看全部；其他人看分给自己的，和自己回复的。"""
+    return staff.role == Role.ADMIN or (responsible is not None and responsible.id == staff.id) or (
+        author is not None and author == staff.name)
+
+
+def can_review(staff: Staff, responsible: Staff | None) -> bool:
+    """审核：分给谁谁审；管理员都能审。"""
+    return staff.role == Role.ADMIN or (responsible is not None and responsible.id == staff.id)
+
+
+def is_mine(staff: Staff, responsible: Staff | None) -> bool:
+    """算进「等我审核」：分给我的；管理员另外算没人负责的。"""
+    if responsible is not None:
+        return responsible.id == staff.id
+    return staff.role == Role.ADMIN
+
+
+# ---------- 混合群的产品线负责人：按现有数据推断 ----------
+
+
+def _group_name(session: Session, channel: Channel, group_id: str) -> str | None:
+    named = session.get(GroupName, (channel, group_id))
+    if named is not None and named.name:
+        return named.name
+    return session.scalar(select(Message.group_name).where(
+        Message.channel == channel, Message.group_id == group_id, Message.group_name.is_not(None),
+        Message.group_name != "").order_by(Message.sent_at.desc()).limit(1))
+
+
+def infer(session: Session, apply: bool = False) -> list[dict]:
+    """给还没设产品线负责人的混合群推断：群负责人所在组那条线就是他；另一条线取这个群里回复最多的、那个组的同事。
+
+    返回每个混合群的推断结果；apply=True 时把推断出来的写进库（已设的不动）。"""
+    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True)))}
+    owners = Owners.load(session)
+    keys = session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
+                           .group_by(Message.channel, Message.group_id)).all()
+    out = []
+    for channel, group_id in keys:
+        name = _group_name(session, channel, group_id)
+        if name and ("非真实群" in name or name.startswith("【模拟】")):
+            continue
+        if not is_mixed(group_codes(session, channel, group_id, name)):
+            continue
+        owner = owners.group.get((channel, group_id))
+        replied = Counter(n for n in session.scalars(
+            select(Suggestion.handled_by).join(Message, Message.id == Suggestion.message_id)
+            .where(Message.channel == channel, Message.group_id == group_id, Suggestion.handled_by.is_not(None))))
+        row = {"channel": channel.value, "group_id": group_id, "group_name": name,
+               "owner": owner.name if owner else None}
+        for line in LINES:
+            existing = owners.line.get((channel, group_id, line))
+            if existing is not None:
+                row[line], row[f"{line}_basis"] = existing.name, "已设置"
+                continue
+            pick, basis = None, None
+            if owner is not None and line_of_team(owner.team) == line:
+                pick, basis = owner, "群负责人就在这个组"
+            else:
+                for n, count in replied.most_common():
+                    s = staff_by_name.get(n)
+                    if s is not None and line_of_team(s.team) == line:
+                        pick, basis = s, f"在这个群回复最多的{LINE_LABELS[line]}组同事（{count} 次）"
+                        break
+            row[line], row[f"{line}_basis"] = (pick.name if pick else None), basis
+            if apply and pick is not None:
+                session.add(GroupLineOwner(channel=channel, group_id=group_id, line=line, owner_id=pick.id,
+                                           updated_by="按现有数据推断"))
+        out.append(row)
+    if apply:
+        session.commit()
+    return out
+
+
+# ---------- 按运维任务表填负责人 ----------
+
+TASK_TEAM_LINE = {"bi": "bi", "platform": "ed"}  # 任务表 product 分组 → 产品线（数开平台、NDH 是中台）
+TASK_BASIS = "按任务表"
+_FIRST_LINE_WORDS = (("ed", ("BD", "中台", "平台", "NDH", "数开")), ("bi", ("BI", "有数", "知数", "指标")))
+
+
+def _first_line(name: str | None) -> str | None:
+    """群名里先出现的是哪条线（如「BD&BI」→ 中台），混合群的群负责人取这条线的人。"""
+    text = (name or "").upper()
+    hits = [(text.find(w), line) for line, words in _FIRST_LINE_WORDS for w in words if w in text]
+    return min(hits)[1] if hits else None
+
+
+def from_tasks(session: Session, assignments: list[dict], group_customers: dict[str, set[str]],
+               apply: bool = False) -> list[dict]:
+    """按运维任务表（进行中的技术支持任务：客户 × 产品 → 负责人）给群补负责人。
+
+    群对哪家客户：客户档案里对上的客户，加上任务表群对照里这个群的客户名。
+    - 没设群负责人的群：单线群取那条线的人；混合群取群名里先出现的那条线的人。
+    - 混合群没设的 BI / 中台负责人：取这家客户那条线的人。
+    一条线有几位不同的人时不填，列出来让人选；任务表里的人不是工作台成员也不填。
+    已经有人手动设好的不动；之前「按现有数据推断」填的，任务表有明确的人就换成任务表的。"""
+    from app.models import CustomerGroupLink
+
+    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True)))}
+    by_customer: dict[str, dict[str, set[str]]] = {}
+    for a in assignments:
+        line = TASK_TEAM_LINE.get(a.get("team"))
+        if line:
+            by_customer.setdefault(a["customer"], {}).setdefault(line, set()).add(a["owner"])
+    keys = session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
+                           .group_by(Message.channel, Message.group_id)).all()
+    out = []
+    for channel, group_id in keys:
+        name = _group_name(session, channel, group_id)
+        if name and ("非真实群" in name or name.startswith("【模拟】")):
+            continue
+        codes = group_codes(session, channel, group_id, name)
+        mixed = is_mixed(codes)
+        owner_row = session.get(GroupOwner, (channel, group_id))
+        line_rows = {line: session.get(GroupLineOwner, (channel, group_id, line)) for line in LINES}
+        if owner_row is not None and owner_row.owner.active and (not mixed or all(
+                r is not None and r.updated_by != "按现有数据推断" for r in line_rows.values())):
+            continue  # 都设好了
+        link = session.get(CustomerGroupLink, (channel, group_id))
+        customers = ({link.customer} if link is not None and link.customer else set()) | group_customers.get(group_id, set())
+        row = {"channel": channel.value, "group_id": group_id, "group_name": name, "mixed": mixed,
+               "customers": sorted(customers), "owner": owner_row.owner.name if owner_row else None, "notes": []}
+        picks: dict[str, Staff | None] = {}
+        for line in LINES:
+            names = set().union(*(by_customer.get(c, {}).get(line, set()) for c in customers)) if customers else set()
+            members = sorted(n for n in names if n in staff_by_name)
+            if owner_row is not None and owner_row.owner.name in members:
+                members = [owner_row.owner.name]
+            picks[line] = staff_by_name[members[0]] if len(members) == 1 else None
+            if len(members) > 1:
+                row["notes"].append(f"{LINE_LABELS[line]}有几位：{'、'.join(members)}")
+            elif not members and names:
+                row["notes"].append(f"{LINE_LABELS[line]}是 {'、'.join(sorted(names))}，不是工作台成员")
+            row[line] = picks[line].name if picks[line] else None
+        if not customers:
+            row["notes"].append("这个群没对上客户")
+        elif not any(by_customer.get(c) for c in customers):
+            row["notes"].append(f"任务表里 {'、'.join(sorted(customers))} 没有进行中的技术支持任务")
+        else:
+            for line in LINES:
+                has = any(by_customer.get(c, {}).get(line) for c in customers)
+                if not has and (mixed or line_of_products(codes) == line):
+                    row["notes"].append(f"任务表里这家客户没有{LINE_LABELS[line]}的技术支持任务")
+
+        # 群负责人
+        new_owner = None
+        if owner_row is None:
+            if mixed:
+                first = _first_line(name)
+                order = [first, *[l for l in LINES if l != first]] if first else list(LINES)
+            else:
+                want = line_of_products(codes)
+                order = [want] if want else [l for l in LINES if picks[l]]
+                if not want and len({p.id for p in picks.values() if p}) > 1:
+                    order = []  # 不知道是哪条线、两条线又是不同的人
+            new_owner = next((picks[l] for l in order if l and picks[l]), None)
+            row["new_owner"] = new_owner.name if new_owner else None
+            if apply and new_owner is not None:
+                session.add(GroupOwner(channel=channel, group_id=group_id, owner_id=new_owner.id, updated_by=TASK_BASIS))
+        # 混合群的产品线负责人
+        row["filled"] = []
+        row["kept"] = [l for l in LINES if line_rows[l] is not None and line_rows[l].updated_by != "按现有数据推断"]
+        if mixed:
+            for line in LINES:
+                current, pick = line_rows[line], picks[line]
+                if pick is None or (current is not None and current.updated_by != "按现有数据推断"):
+                    continue
+                row["filled"].append(line)
+                if apply:
+                    if current is None:
+                        session.add(GroupLineOwner(channel=channel, group_id=group_id, line=line, owner_id=pick.id,
+                                                   updated_by=TASK_BASIS))
+                    else:
+                        current.owner_id, current.updated_by = pick.id, TASK_BASIS
+        out.append(row)
+    if apply:
+        session.commit()
+    return out
+
+
+def _print_infer(rows: list[dict], applied: bool) -> None:
+    todo = 0
+    for r in rows:
+        parts = []
+        for line in LINES:
+            who = r[line] or "推断不了"
+            todo += r[line] is None
+            parts.append(f"{LINE_LABELS[line]}：{who}" + (f"（{r[line + '_basis']}）" if r[line] else ""))
+        print(f"{r['group_name'] or r['group_id']}｜群负责人 {r['owner'] or '未指定'}｜" + "；".join(parts))
+    print(f"混合群 {len(rows)} 个，{'已写入' if applied else '可推断'}的之外还有 {todo} 个位置推断不了")
+
+
+def _print_tasks(rows: list[dict], applied: bool) -> None:
+    done = todo = 0
+    for r in rows:
+        parts = [f"客户 {'、'.join(r['customers']) or '没对上'}"]
+        if "new_owner" in r:
+            parts.append(f"群负责人 → {r['new_owner'] or '取不到'}")
+            done += r["new_owner"] is not None
+            todo += r["new_owner"] is None
+        else:
+            parts.append(f"群负责人 {r['owner']}（已设）")
+        if r["mixed"]:
+            for line in LINES:
+                if line in r["filled"]:
+                    parts.append(f"{LINE_LABELS[line]} → {r[line]}")
+                    done += 1
+                else:
+                    parts.append(f"{LINE_LABELS[line]} {'已设' if line in r['kept'] else '取不到'}")
+        if r["notes"]:
+            parts.append("原因：" + "；".join(r["notes"]))
+        print(f"{r['group_name'] or r['group_id']}{'（混合群）' if r['mixed'] else ''}｜" + "｜".join(parts))
+    print(f"要补的群 {len(rows)} 个；{'已写入' if applied else '能填'} {done} 个位置，群负责人还有 {todo} 个取不到")
+
+
+def main() -> None:
+    """容器内运行：
+    python -m app.knowledge_owners [--apply]               按回复记录推断混合群的 BI / 中台负责人
+    python -m app.knowledge_owners --from-tasks [--apply]  按运维任务表补群负责人和混合群的 BI / 中台负责人"""
+    import argparse
+
+    from app import db
+    from app.config import settings
+
+    parser = argparse.ArgumentParser(description="补群负责人和混合群的 BI / 中台负责人")
+    parser.add_argument("--apply", action="store_true", help="写进库（已手动设置的不动）")
+    parser.add_argument("--from-tasks", action="store_true", help="按运维任务表里进行中的技术支持任务")
+    args = parser.parse_args()
+    with db.SessionLocal() as session:
+        if args.from_tasks:
+            from app.ops_support import assignments
+
+            data = assignments.fetch(settings.ops_task_db_config_file)
+            try:
+                groups = assignments.fetch_group_customers(settings.ops_task_db_config_file)
+            except assignments.AssignmentError as exc:
+                print(f"任务表群对照读不了（{exc}），只按客户档案对上的客户")
+                groups = {}
+            print(f"任务表：进行中的技术支持任务 {len(data['assignments'])} 条（{data['queriedAt']}）")
+            _print_tasks(from_tasks(session, data["assignments"], groups, apply=args.apply), args.apply)
+        else:
+            _print_infer(infer(session, apply=args.apply), args.apply)
+
+
+if __name__ == "__main__":
+    main()
