@@ -2,13 +2,12 @@ import asyncio
 import contextlib
 import logging
 import sys
-from datetime import datetime, timedelta
-
-from sqlalchemy import select
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
 
 from app import auth, customers, db, routing
 from app.ai import auto_review, evaluate, eval_refresh, similar, worker
