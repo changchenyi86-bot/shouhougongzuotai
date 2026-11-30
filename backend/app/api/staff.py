@@ -146,6 +146,7 @@ def edit_staff(staff_id: uuid.UUID, body: StaffPatch, _: Staff = Depends(auth.re
     if staff is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "成员不存在")
     losing_admin = staff.role == Role.ADMIN and (body.role == Role.SUPPORT or body.active is False)
+    becoming_admin = staff.role != Role.ADMIN and body.role == Role.ADMIN
     if losing_admin and not _other_active_admins(session, staff):
         raise HTTPException(status.HTTP_409_CONFLICT, "至少要留一个能用的管理员")
     if body.name is not None:
@@ -160,7 +161,8 @@ def edit_staff(staff_id: uuid.UUID, body: StaffPatch, _: Staff = Depends(auth.re
         staff.active = body.active
     if body.password is not None:
         staff.password_hash = auth.hash_password(body.password)
-    if body.active is False:
+    if body.active is False or becoming_admin:
+        # 停用的人、改成管理员的人（管理员不接会话）手上的会话按规则交给别人
         session.flush()
         routing.release(session, staff)
     _commit_unique(session)
