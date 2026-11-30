@@ -222,6 +222,11 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
             row["notes"].append("这个群没对上客户")
         elif not any(by_customer.get(c) for c in customers):
             row["notes"].append(f"任务表里 {'、'.join(sorted(customers))} 没有进行中的技术支持任务")
+        else:
+            for line in LINES:
+                has = any(by_customer.get(c, {}).get(line) for c in customers)
+                if not has and (mixed or line_of_products(codes) == line):
+                    row["notes"].append(f"任务表里这家客户没有{LINE_LABELS[line]}的技术支持任务")
 
         # 群负责人
         new_owner = None
