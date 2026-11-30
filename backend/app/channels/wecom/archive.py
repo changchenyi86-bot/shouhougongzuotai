@@ -112,6 +112,17 @@ def to_message_in(record: dict, group: GroupInfo) -> MessageIn | None:
     )
 
 
+def mark_recalled(session, record: dict) -> Message | None:
+    """会话存档里的撤回记录（action=recall）：把被撤回的那条标上撤回时间。客户撤回自己的消息、我们撤回回复都会有。"""
+    pre = (record.get("revoke") or {}).get("pre_msgid")
+    if record.get("action") != "recall" or not pre:
+        return None
+    msg = session.scalar(select(Message).where(Message.channel == Channel.WECOM, Message.external_id == pre))
+    if msg is not None and msg.recalled_at is None:
+        msg.recalled_at = datetime.fromtimestamp(record.get("msgtime", 0) / 1000, tz=timezone.utc)
+    return msg
+
+
 class ArchiveSyncer:
     def __init__(self, client_factory: Callable[[], ArchiveClient], private_keys: dict[str, RSAPrivateKey],
                  directory: GroupDirectory | None = None, batch_size: int = 100,
@@ -231,7 +242,9 @@ class ArchiveSyncer:
                             log.exception("会话存档消息解密失败 seq=%s msgid=%s: %s",
                                           item.get("seq"), item.get("msgid"), exc)
                             record = None
-                    if record is not None:
+                    if record is not None and record.get("action") == "recall":
+                        mark_recalled(session, record)
+                    elif record is not None:
                         data = (to_message_in(record, self._group(record["roomid"], record.get("from")))
                                 if record.get("roomid") else None)
                         if data is not None:

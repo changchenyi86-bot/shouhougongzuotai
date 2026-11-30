@@ -3,7 +3,7 @@
 from wecom_agent import config as config_mod
 from wecom_agent.config import AgentConfig
 from wecom_agent.matching import find_title, match_title
-from wecom_agent.runner import Runner, SendResult
+from wecom_agent.runner import RecallResult, Runner, SendResult
 from wecom_agent.server import Attachment, ServerError, ServerRejected, Task
 
 
@@ -267,8 +267,9 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
     server = Server(ServerConfig())
     monkeypatch.setattr(server, "_post", post)
     task, _ = server.claim(5)
-    assert sent[0][1]["features"] == ["mentions"]
+    assert sent[0][1]["features"] == ["mentions", "recall"]
     assert [(m.name, m.kind, m.user_id) for m in task.mentions] == [("张三", "wechat", "wmA")]
+    assert task.kind == "send"
     server.report("t1", True, None, "没 @ 上")
     assert sent[-1][1]["warning"] == "没 @ 上" and sent[-1][1]["error"] is None
     assert sent[-1][1]["nothing_sent"] is False and sent[-1][1]["reason"] is None
@@ -276,6 +277,119 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
     assert sent[-1][1]["nothing_sent"] is True and sent[-1][1]["reason"] == "group_not_found"
     server.report("t3", True, None, nothing_sent=True, reason="group_not_found")  # 成功时这两个不带
     assert sent[-1][1]["nothing_sent"] is False and sent[-1][1]["reason"] is None
+
+
+# ---------- 撤回 ----------
+
+
+def test_recall_matching_text_blocks():
+    from wecom_agent.matching import find_text_block
+    from wecom_agent.ui import OcrLine
+
+    lines = [OcrLine("第一行", 500, 10, 700, 30), OcrLine("第二行🙂", 500, 32, 700, 52),
+             OcrLine("第一行第二行", 500, 100, 700, 120)]
+    assert find_text_block(lines, "第一行\n第二行") == (500, 100, 700, 120)
+    assert find_text_block(lines[:2], "第一行\n第二行") == (500, 10, 700, 52)
+    assert find_text_block([OcrLine("你好啊", 1, 1, 20, 20)], "你好") is None
+    assert find_text_block([OcrLine("@张三你好", 1, 1, 20, 20)], "@张三 你好")
+
+
+def test_recall_matching_file_name():
+    from wecom_agent.matching import find_file_name
+    from wecom_agent.ui import OcrLine
+
+    lines = [OcrLine("年度...报告.xlsx", 500, 10, 700, 30),
+             OcrLine("年度…报告.xlsx", 500, 50, 700, 70),
+             OcrLine("年度…报告.xls", 500, 90, 700, 110)]
+    assert find_file_name(lines, "年度财务报告.xlsx") == (500, 50, 700, 70)
+    assert find_file_name(lines, "年度财务报告.pdf") is None
+
+
+def test_claim_reads_recall_and_reports_recall_result(monkeypatch):
+    from wecom_agent.config import ServerConfig
+    from wecom_agent.server import Server
+
+    sent = []
+
+    def post(path, body, timeout=None):
+        sent.append((path, body))
+        if path.endswith("/claim"):
+            return {"task": None, "retry_after": 0,
+                    "recall": {"id": "t9", "group_name": "群A", "content": "发错了",
+                               "attachments": [{"id": "a1", "filename": "截图.png"}],
+                               "sent_at": "2026-11-30T10:00:00+00:00", "deadline": "2026-11-30T10:02:00+00:00"}}
+        return {}
+
+    server = Server(ServerConfig())
+    monkeypatch.setattr(server, "_post", post)
+    task, _ = server.claim(5)
+    assert task.kind == "recall" and task.id == "t9" and task.content == "发错了"
+    assert task.attachments[0].filename == "截图.png" and task.sent_at.startswith("2026-11-30T10:00")
+    server.report_recall("t9", False, "图片没找到", ["文字"], "not_found")
+    assert sent[-1] == ("/api/agent/tasks/t9/recall-result",
+                        {"agent_id": "客服电脑1", "ok": False, "error": "图片没找到", "recalled": ["文字"],
+                         "reason": "not_found"})
+    server.report_recall("t9", True, None, ["文字"], "not_found")  # 成功时不带 reason
+    assert sent[-1][1]["reason"] is None and sent[-1][1]["error"] is None
+
+
+class RecallServer(FakeServer):
+    def __init__(self):
+        super().__init__()
+        self.recalls: list[tuple] = []
+        self.downloads: list[str] = []
+
+    def download(self, att, folder):
+        self.downloads.append(att.filename)
+        return super().download(att, folder)
+
+    def report_recall(self, task_id, ok, error, recalled=None, reason=None):
+        if self.fail_reports:
+            self.fail_reports -= 1
+            raise ServerError("network")
+        self.recalls.append((task_id, ok, error, list(recalled or []), reason))
+
+
+class RecallDriver(FakeDriver):
+    def __init__(self, results=None):
+        super().__init__()
+        self.recall_calls: list[tuple] = []
+        self.recall_results = results or []
+
+    def recall(self, group_name, content, files=None, mentions=None, sent_at=None):
+        self.recall_calls.append((group_name, content, [(f.name, f.exists()) for f in files or []], sent_at))
+        r = self.recall_results.pop(0) if self.recall_results else RecallResult(True, recalled=["文字"])
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def test_recall_runs_and_reports_without_counting_as_send():
+    server, driver = RecallServer(), RecallDriver()
+    server.tasks = [Task("t1", "群A", "发错了", [Attachment("a1", "截图.png"), Attachment("a2", "报表.xlsx")],
+                         kind="recall", sent_at="2026-11-30T10:00:00+00:00"),
+                    Task("t2", "群A", "改好的回复")]
+    runner, clock = _runner(server, driver)
+    assert runner.step() == 0
+    # 图片下载下来比对画面；文件只按名字找，不下载
+    assert driver.recall_calls == [("群A", "发错了", [("截图.png", True), ("报表.xlsx", False)],
+                                    "2026-11-30T10:00:00+00:00")]
+    assert server.downloads == ["截图.png"] and driver.sent == []
+    assert runner.step() == 0  # 撤回不占发送间隔：马上回报并领下一条去发
+    assert server.recalls == [("t1", True, None, ["文字"], None)]
+    assert driver.sent == [("群A", "改好的回复")]
+
+
+def test_recall_error_and_report_retry():
+    server, driver = RecallServer(), RecallDriver([RuntimeError("boom")])
+    server.tasks = [Task("t1", "群A", "发错了", kind="recall")]
+    server.fail_reports = 1
+    runner, clock = _runner(server, driver)
+    runner.step()
+    assert runner.step() == runner.cfg.poll_seconds  # 回报失败，稍后重试
+    runner.step()
+    task_id, ok, error, recalled, reason = server.recalls[0]
+    assert task_id == "t1" and not ok and "boom" in error and "看一下" in error and recalled == []
 
 
 # ---------- @ 群成员的文字处理 ----------

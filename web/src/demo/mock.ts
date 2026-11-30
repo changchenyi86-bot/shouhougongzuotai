@@ -35,6 +35,8 @@ const at = (h: number, m: number) => {
 };
 
 let seq = 0;
+/** 有微信用户的群只能撤回 2 分钟内的消息，按钮比时限早几秒关 */
+const RECALL_MS = 112_000;
 
 // 演示里登录的是管理员李四
 const TEAMS: Team[] = [
@@ -582,6 +584,33 @@ function build(): Room[] {
   demoCandidate(broker, m);
   m = say(broker, "q8Fs", 8, 52, "好的，收到，谢谢");
   suggest(broker, m, "dismissed", { auto_dismissed: true, needs_reply: false, reason: "客户在致谢，不需要回复", content: "不客气～" });
+  // 客户发了又撤回的一条（会话存档里有撤回记录）
+  m = say(broker, "q8Fs", 9, 3, "这个是不是要重启整个集群？", { recalled_at: at(9, 4) });
+  suggest(broker, m, "dismissed", { needs_reply: false, reason: "客户已撤回这条", content: null });
+  // 刚发出、还能撤回的一条回复
+  const ask = say(broker, "q8Fs", 0, 0, "测试环境替换许可证后，要重启哪些服务？");
+  ask.sent_at = ask.received_at = new Date(Date.now() - 70_000).toISOString();
+  const reply = "替换许可证后，重启 web 服务和调度服务即可生效，数据不会受影响。";
+  suggest(broker, ask, "adopted", {
+    handled_by: ME.name, handled_at: new Date(Date.now() - 25_000).toISOString(), content: reply, final_content: reply,
+    adoption: "exact", delivery: "agent", send_status: "sent", can_answer: true, confidence: "high",
+  });
+  const fresh: SendTask = {
+    id: "t-demo-recall",
+    suggestion_id: `s-${ask.id}`,
+    content: `@券商_陈伟 ${reply}`,
+    mentions: [{ user_id: "wmDEMOq8Fs0000000000000000000000", name: "券商_陈伟", kind: "wechat" }],
+    attachments: [],
+    status: "sent",
+    error: null,
+    warning: null,
+    agent_id: "客服电脑2",
+    agent_label: "客服电脑2（中台技术支持）",
+    created_by: ME.name,
+    created_at: new Date(Date.now() - 20_000).toISOString(),
+    finished_at: new Date(Date.now() - 17_000).toISOString(),
+    recall_until: new Date(Date.now() - 17_000 + RECALL_MS).toISOString(),
+  };
   broker.outbox.push({
     id: "t-demo-failed",
     suggestion_id: null,
@@ -595,6 +624,12 @@ function build(): Room[] {
     created_at: at(8, 55),
     finished_at: at(8, 56),
   });
+  broker.outbox.push(fresh);
+  setTimeout(function settle() {
+    if (fresh.recall_status === "queued" || fresh.recall_status === "recalling" || Date.now() < new Date(fresh.recall_until!).getTime())
+      return void setTimeout(settle, 2000);
+    landInChat(broker, fresh);
+  }, 2000);
 
   const team = room("wecom", "g5", "售后内部协作群", false, 41);
   say(team, null, 8, 20, "今天值班：李四、王五");
@@ -670,28 +705,54 @@ function membersOf(r: Room): Member[] {
   return [...seen.values(), ...extra.filter((x) => !seen.has(x.id))];
 }
 
-/** 模拟发送电脑：排队 → 发送中 → 已发出 → 出现在聊天记录里。 */
+/** 模拟发送电脑：排队 → 发送中 → 已发出 →（过了撤回时间）出现在聊天记录里。 */
 function deliver(r: Room, task: SendTask, warning: string | null = null) {
   const step = (ms: number, fn: () => void) => setTimeout(() => r.outbox.includes(task) && task.status !== "cancelled" && fn(), ms);
   step(1500, () => (task.status = "sending"));
   step(3500, () => {
     task.status = "sent";
     task.finished_at = new Date().toISOString();
+    task.recall_until = new Date(Date.now() + (r.group.is_external_group ? RECALL_MS : 24 * 3600_000)).toISOString();
     task.warning = warning;
   });
-  step(12000, () => {
-    r.outbox = r.outbox.filter((t) => t !== task);
-    const now = new Date().toISOString();
-    const who = { sender_name: task.created_by ?? "李四" };
-    for (const a of task.attachments) {
-      const m = say(r, null, 0, 0, a.mime.startsWith("image/") ? "[图片]" : "[文件]", { ...who, attachment: a });
-      m.sent_at = m.received_at = now;
+  const settle = () => {
+    if (!r.outbox.includes(task)) return;
+    const active = task.recall_status === "queued" || task.recall_status === "recalling";
+    if (active || (task.recall_until && Date.now() < new Date(task.recall_until).getTime())) return void setTimeout(settle, 2000);
+    landInChat(r, task);
+  };
+  step(12000, settle);
+}
+
+/** 发出的消息出现在聊天记录里（撤回了的带上撤回时间） */
+function landInChat(r: Room, task: SendTask) {
+  r.outbox = r.outbox.filter((t) => t !== task);
+  const now = new Date().toISOString();
+  const who = { sender_name: task.created_by ?? "李四", recalled_at: task.recall_status === "recalled" ? now : null };
+  for (const a of task.attachments) {
+    const m = say(r, null, 0, 0, a.mime.startsWith("image/") ? "[图片]" : "[文件]", { ...who, attachment: a });
+    m.sent_at = m.received_at = task.finished_at ?? now;
+  }
+  if (task.content) {
+    const m = say(r, null, 0, 0, task.content, who);
+    m.sent_at = m.received_at = task.finished_at ?? now;
+  }
+}
+
+/** 模拟发送电脑撤回：等发送电脑 → 撤回中 → 已撤回，回复的那条客户消息回到待回复。 */
+function recallIt(task: SendTask) {
+  task.recall_status = "queued";
+  task.recall_by = ME.name;
+  task.recall_error = null;
+  setTimeout(() => task.recall_status === "queued" && (task.recall_status = "recalling"), 1200);
+  setTimeout(() => {
+    if (task.recall_status !== "recalling") return;
+    task.recall_status = "recalled";
+    const s = task.suggestion_id ? findSuggestion(task.suggestion_id) : undefined;
+    if (s && (s.status === "adopted" || s.status === "edited")) {
+      Object.assign(s, { status: "ready", handled_by: null, handled_at: null, adoption: null, send_status: null, sent_at: null, delivery: null });
     }
-    if (task.content) {
-      const m = say(r, null, 0, 0, task.content, who);
-      m.sent_at = m.received_at = now;
-    }
-  });
+  }, 4200);
 }
 
 const handled = (s: Suggestion, status: Suggestion["status"]) => {
@@ -1132,6 +1193,13 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       setTimeout(() => s.status === "generating" && (s.status = "ready"), 2500);
     }
     return s;
+  }
+
+  hit = path.match(/^send-tasks\/([^/]+)\/recall$/);
+  if (hit) {
+    const { task } = findTask(hit[1])!;
+    recallIt(task);
+    return task;
   }
 
   hit = path.match(/^send-tasks\/([^/]+)\/(resend|cancel|mark-manual-sent)$/);

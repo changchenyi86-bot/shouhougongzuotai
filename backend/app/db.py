@@ -47,12 +47,17 @@ _NEW_COLUMNS = {
     "attachments": {"extracted_text": "TEXT", "extract_status": "VARCHAR(16)",
                     "extract_error": "TEXT", "extract_model": "VARCHAR(128)",
                     "extracted_at": "TIMESTAMP WITH TIME ZONE"},
-    "messages": {"attachment_id": "UUID REFERENCES attachments(id) ON DELETE SET NULL", "media_error": "TEXT"},
+    "messages": {"attachment_id": "UUID REFERENCES attachments(id) ON DELETE SET NULL", "media_error": "TEXT",
+                 "recalled_at": "TIMESTAMP WITH TIME ZONE"},
     "send_tasks": {"attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT", "assigned_agent": "VARCHAR(64)",
-                   "team_id": "UUID", "tried_agents": "JSON", "handoff": "TEXT"},
+                   "team_id": "UUID", "tried_agents": "JSON", "handoff": "TEXT",
+                   "recall_status": "VARCHAR(16)", "recall_by": "VARCHAR(64)", "recall_error": "TEXT",
+                   "recall_deadline": "TIMESTAMP WITH TIME ZONE", "recall_requested_at": "TIMESTAMP WITH TIME ZONE",
+                   "recall_claimed_at": "TIMESTAMP WITH TIME ZONE", "recall_finished_at": "TIMESTAMP WITH TIME ZONE"},
     "send_agents": {"account_id": "VARCHAR(128)", "account_name": "VARCHAR(128)",
                     "account_source": "VARCHAR(16)", "team_id": "UUID", "created_at": "TIMESTAMP WITH TIME ZONE",
-                    "unready_since": "TIMESTAMP WITH TIME ZONE", "retry_claimed_at": "TIMESTAMP WITH TIME ZONE"},
+                    "unready_since": "TIMESTAMP WITH TIME ZONE", "retry_claimed_at": "TIMESTAMP WITH TIME ZONE",
+                    "features": "JSON"},
 }
 # 早期版本的非空约束需要放开
 _DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"]}

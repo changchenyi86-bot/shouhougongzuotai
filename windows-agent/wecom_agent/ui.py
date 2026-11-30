@@ -17,9 +17,9 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import find_title, match_title, normalize
+from wecom_agent.matching import find_file_name, find_text_block, find_title, match_title, normalize
 from wecom_agent.mention import Mention
-from wecom_agent.runner import SendResult
+from wecom_agent.runner import RecallResult, SendResult
 
 log = logging.getLogger("wecom_agent")
 
@@ -44,6 +44,15 @@ RESULTS_STABLE = 0.5  # 搜索结果识字后，至少要这么久没有再变�
 AT_POPUP_WAIT = 0.8  # 打 @ 后最多等成员列表弹出多少秒
 AT_FILTER_WAIT = 1.0  # 输入名字后最多等成员列表筛选好多少秒
 AT_CLOSE_WAIT = 0.6  # 选中成员后最多等成员列表收起多少秒
+# 自己发的消息在右边：气泡靠右、文字在气泡里左对齐，所以每一行（包括多行消息最后那行短的）左边缘都离左边较远；
+# 别人的消息从左边头像旁开始（约消息区宽度的 5%~10%）。行（或图片）的左边缘在这个比例以右才算自己发的；真机可调
+OWN_LEFT = 0.15
+MENU_ANCHORS = {"复制", "转发", "多选", "收藏", "删除", "引用", "另存为", "翻译", "回复"}  # 右键菜单里常见的项
+RECALL_TOOLBAR_HEIGHT = 0.06  # 输入框上方工具栏占窗口高度的比例；真机可调
+RECALL_IMAGE_SCORE = 0.85  # 图片匹配阈值；真机可调
+WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
+RECALL_PAGE_NOTCHES = 5  # 找不到要撤回的消息时，每次往上翻几格滚轮（约大半屏，相邻两屏要有重叠）；真机可调
+RECALL_BOTTOM_NOTCHES = 20  # 每条开始找之前，先往下滚几格回到最新消息（要大于往上翻的总格数）
 
 
 class UIError(Exception):
@@ -902,6 +911,192 @@ class WeComDriver:
         time.sleep(0.1)  # 标题换过来了，稍等输入框也换好
         self._mark("打开群")
         return rect
+
+    # ---- 撤回 ----
+
+    def recall(self, group_name: str, content: str, files: list[Path] | None = None,
+               mentions: list[Mention] | None = None, sent_at: str | None = None) -> RecallResult:
+        """按发送顺序逐条撤回，并在每次操作前核对群名。"""
+        from wecom_agent.clipboard import is_image
+
+        items = [("图片" if is_image(p) else "文件", p, f"{'图片' if is_image(p) else '文件'}「{p.name}」")
+                 for p in files or []]
+        if content:
+            items.append(("文字", content, "文字"))
+        done, failures = [], []
+        box = None
+        current = 0
+        self._pressed = self._ever_pressed = False
+        self._marks, self._notes, self._warnings = [("开始", time.monotonic())], [], []
+        self.ocr.spent = 0.0
+        try:
+            rect = self.open_group(group_name)
+            box = rect.box(self.cfg.header_left, self.cfg.header_bottom, 1,
+                           self.cfg.input_y - RECALL_TOOLBAR_HEIGHT)
+            if self.cfg.recall_debug:
+                save_screen("recall-open")
+            for current, (kind, value, label) in enumerate(items):
+                # 每条从最新位置开始，避免上一次向上翻页后漏掉后发的消息。
+                self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+                self._wheel(-RECALL_BOTTOM_NOTCHES)
+                time.sleep(0.15)
+                location = None
+                for page in range(4):
+                    frame = self._grab(box)[0]
+                    location = self._locate_recall(box, frame, kind, value)
+                    if location:
+                        break
+                    if page < 3:
+                        self._wheel(RECALL_PAGE_NOTCHES)
+                        time.sleep(0.2)
+                self._mark(f"查找{label}")
+                if not location:
+                    failures.append((label, "聊天里没找到", "not_found"))
+                    continue
+                self.verify_header(rect, group_name)
+                before = self._popups()
+                x, y = (location[0] + location[2]) // 2, (location[1] + location[3]) // 2
+                self.gui.rightClick(x, y)
+                # 右键菜单一般是单独的小窗口；万一这个版本画在主窗口里，就只看点击点周围（下面要认出菜单项才会点）
+                popup = self._wait_popup(before, 1.0)
+                time.sleep(0.1)  # 菜单弹出后稍等它画完再识字
+                if self.cfg.recall_debug:
+                    save_screen("recall-menu")
+                windows = self._popups()
+                ranges = [windows[h][1] for h in popup[0] if h in windows] if popup else []
+                sx, sy = rect.width / DEFAULT_WINDOW_SIZE[0], rect.height / DEFAULT_WINDOW_SIZE[1]
+                # 多屏时坐标可以是负数，截屏超出屏幕的部分是黑的，不用裁。
+                ranges.append((int(x - 300 * sx), int(y - 450 * sy), int(x + 300 * sx), int(y + 450 * sy)))
+                area = (min(b[0] for b in ranges), min(b[1] for b in ranges),
+                        max(b[2] for b in ranges), max(b[3] for b in ranges))
+                menu = self.ocr.read(area)
+                log.info("右键菜单附近识别到：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in menu) or "没有文字")
+                anchors = [ln for ln in menu if normalize(ln.text) in MENU_ANCHORS]
+                if not anchors:
+                    self._keys("esc")
+                    raise UIError("右键后没认出菜单，没有撤回，请到群里看一下")
+                choices = [ln for ln in menu if normalize(ln.text) == "撤回"]
+                if not choices:
+                    self._keys("esc")
+                    failures.append((label, "撤回菜单中没有‘撤回’，可能已超过撤回时间", "expired"))
+                    continue
+                # 识字范围包含聊天画面：单独一行「撤回」也可能是聊天内容，只认旁边有其他菜单项的那个。
+                choices = [ln for ln in choices if any(abs(ln.center[0] - anchor.center[0]) <= 180 * sx
+                                                        and abs(ln.center[1] - anchor.center[1]) <= 300 * sy
+                                                        for anchor in anchors)]
+                if len(choices) != 1:
+                    raise UIError("无法确认右键菜单中的撤回选项，请到群里看一下")
+                self.verify_header(rect, group_name)
+                before_frame = self._grab(box)[0]
+                before_lines = self.ocr.read(box, image=before_frame)
+                self.gui.click(*choices[0].center)
+                self._mark(f"点击撤回{label}")
+                # 仅识别点击后新增窗口，不能把原来的右键菜单当确认框。
+                confirm = self._wait_popup(windows, 1.0)
+                if confirm:
+                    new_windows = self._popups()
+                    for handle in confirm[0]:
+                        if handle not in new_windows:
+                            continue
+                        buttons = self.ocr.read(new_windows[handle][1])
+                        button = next((ln for ln in buttons if ln.text.strip() in ("撤回", "确定")), None)
+                        if button:
+                            self.verify_header(rect, group_name)
+                            self.gui.click(*button.center)
+                            break
+                time.sleep(0.2)
+                self.verify_header(rect, group_name)
+                after = self._grab(box)[0]
+                after_lines = self.ocr.read(box, image=after)
+                margin = max(30, location[3] - location[1])
+                near = lambda ln: location[1] - margin <= ln.center[1] <= location[3] + margin
+                had_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in before_lines)
+                has_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in after_lines)
+                nearby_box = (box[0], max(box[1], location[1] - margin), box[2],
+                              min(box[3], location[3] + margin))
+                nearby_frame = self._grab(nearby_box)[0]
+                still_there = self._locate_recall(nearby_box, nearby_frame, kind, value)
+                if self.cfg.recall_debug:
+                    save_screen("recall-after")
+                if not ((has_notice and not had_notice) or (differs(before_frame, after) and not still_there)):
+                    raise UIError("点了撤回但没确认撤回成功，请到群里看一下")
+                done.append(label)
+                self._mark(f"确认撤回{label}")
+            if failures:
+                error = (f"已撤回：{'、'.join(done)}；" if done else "") + "未撤回：" + "；".join(
+                    f"{label}（{why}）" for label, why, _ in failures)
+                return RecallResult(False, error, done, failures[0][2])
+            return RecallResult(True, recalled=done)
+        except Exception as exc:  # noqa: BLE001  出错后不能继续操作其他消息
+            try:
+                self._keys("esc")
+            except Exception:  # noqa: BLE001
+                pass
+            shot = save_screen("recall-error")
+            try:
+                lines = self.ocr.read(box) if box else []
+                seen = "；".join(f"{ln.text}@({ln.x0},{ln.y0},{ln.x1},{ln.y1})" for ln in lines) or "没有识别到文字"
+            except Exception:  # noqa: BLE001
+                seen = "识字失败"
+            log.warning("撤回失败：%s；消息区：%s（截图 %s）", exc, seen, shot, exc_info=True)
+            remaining = [item[2] for item in items[current:]]
+            failed = [f"{label}（{why}）" for label, why, _ in failures]
+            if remaining:
+                failed.append("、".join(remaining))
+            detail = ("撤回被人工中止，请到群里确认撤回情况" if isinstance(exc, self.gui.FailSafeException)
+                      else str(exc).replace("未发送", "未撤回"))
+            error = (f"已撤回：{'、'.join(done)}；" if done else "") + \
+                    (f"未确认撤回：{'；'.join(failed)}；" if failed else "") + detail
+            return RecallResult(False, error, done, "group_not_found" if isinstance(exc, GroupNotFound) else None)
+        finally:
+            self._mark("结束")
+            if timing := self.timing():
+                log.info("撤回用时%s", timing)
+
+    def _wheel(self, notches: int) -> None:
+        """滚轮滚几格：正数往上（看更早的消息），负数往下。一格发一次，不依赖程序怎么处理一次滚多格。"""
+        for _ in range(abs(notches)):
+            self.gui.scroll(WHEEL_NOTCH if notches > 0 else -WHEEL_NOTCH)
+
+    def _locate_recall(self, box, frame, kind, value):
+        if kind == "图片":
+            return self._locate_image(box, frame, value)
+        lines = self.ocr.read(box, image=frame)
+        threshold = box[0] + OWN_LEFT * (box[2] - box[0])
+        own = [ln for ln in lines if ln.x0 >= threshold]
+        return find_text_block(own, value) if kind == "文字" else find_file_name(own, value.name)
+
+    def _locate_image(self, box, frame, path):
+        """仅在消息区右侧对图片缩略图做多尺度匹配。"""
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            return None
+        # cv2.imread 在 Windows 上打不开带中文的路径，先读成字节再解码。
+        try:
+            source = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        except OSError:
+            return None
+        if source is None or source.shape[0] < 2 or source.shape[1] < 2:
+            return None
+        screen = cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        best, result, width = RECALL_IMAGE_SCORE, None, 40
+        while width <= screen.shape[1] // 2:
+            height = round(width * source.shape[0] / source.shape[1])
+            if 1 < height <= screen.shape[0]:
+                template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)
+                if np.std(template) > 1:
+                    scores = cv2.matchTemplate(screen, template, cv2.TM_CCOEFF_NORMED)
+                    # 左边缘必须在自己这一侧，绝不选左边别人发的图。
+                    scores[:, :int(screen.shape[1] * OWN_LEFT)] = -1
+                    _, score, _, point = cv2.minMaxLoc(scores)
+                    if score >= best:
+                        best = score
+                        result = (box[0] + point[0], box[1] + point[1],
+                                  box[0] + point[0] + width, box[1] + point[1] + height)
+            width = max(width + 1, round(width * 1.08))
+        return result
 
     # ---- 发送 ----
 

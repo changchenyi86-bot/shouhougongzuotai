@@ -15,13 +15,15 @@ from app import auth, routing, send_queue
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
-from app.models import (Attachment, Channel, GroupSendAgent, Message, SendAgent, SendMembership, SendTask,
+from app.models import (Attachment, Channel, GroupSendAgent, Message, SendAgent, SendMembership, SendStatus, SendTask,
                         Staff, Suggestion, Team)
 from app.schemas import (
     AgentClaimIn,
     AgentClaimOut,
     AgentHeartbeatIn,
     AgentOut, AgentPatch, RouteIn, ResendIn,
+    AgentRecall,
+    AgentRecallResultIn,
     AgentResultIn,
     AgentTask,
     AttachmentOut,
@@ -220,6 +222,8 @@ def task_out(session: Session, task: SendTask) -> SendTaskOut:
         mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
         status=task.status, error=task.error, warning=task.warning, created_by=task.created_by,
         created_at=task.created_at, finished_at=task.finished_at,
+        recall_status=task.recall_status, recall_error=task.recall_error, recall_by=task.recall_by,
+        recall_until=send_queue.recall_until(session, task) if task.status == SendStatus.SENT else None,
     )
 
 
@@ -251,6 +255,23 @@ def cancel_task(task_id: uuid.UUID, staff: Staff = Depends(current_staff),
     try:
         send_queue.cancel_task(session, task)
     except send_queue.ReportConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    session.commit()
+    return task_out(session, task)
+
+
+@router.post("/send-tasks/{task_id}/recall", response_model=SendTaskOut)
+def recall_task(task_id: uuid.UUID, staff: Staff = Depends(current_staff),
+                session: Session = Depends(get_session)) -> SendTaskOut:
+    """撤回已发出的消息（已确认）：由发出它的发送电脑在企业微信里右键撤回。只有发这条的人和管理员能撤回。"""
+    task = _task(session, task_id, staff)
+    try:
+        send_queue.request_recall(session, task, staff)
+    except send_queue.SendRejected as exc:
+        session.rollback()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    except send_queue.ReportConflict as exc:
+        session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     session.commit()
     return task_out(session, task)
@@ -305,27 +326,36 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
     等待期间发送程序要是断开了（比如被关掉），就不再领任务，免得把任务交给一个已经不在的程序。
     """
 
-    def attempt() -> tuple[AgentTask | None, float]:
+    def attempt() -> tuple[AgentClaimOut | None, float]:
+        # 撤回有时限，先看有没有要撤回的（只交给发出那几条的这台、并且会撤回的新版发送程序）
+        if task := send_queue.claim_recall(session, body.agent_id, body.features):
+            return AgentClaimOut(task=None, retry_after=0, recall=AgentRecall(
+                id=task.id, group_name=task.group_name, content=task.content,
+                attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
+                mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
+                sent_at=task.finished_at, deadline=task.recall_deadline)), 0
         task, retry_after = send_queue.claim(session, body.agent_id, body.features)
         if task is None:
             session.rollback()  # 等待期间不占着数据库事务
             return None, retry_after
-        return AgentTask(id=task.id, channel=task.channel, group_id=task.group_id, group_name=task.group_name,
-                         content=task.content, created_at=task.created_at,
-                         attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
-                         mentions=[MentionIn.model_validate(m) for m in task.mentions or []]), 0
+        return AgentClaimOut(task=AgentTask(
+            id=task.id, channel=task.channel, group_id=task.group_id, group_name=task.group_name,
+            content=task.content, created_at=task.created_at,
+            attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
+            mentions=[MentionIn.model_validate(m) for m in task.mentions or []]), retry_after=0), 0
 
     def has_queued() -> bool:
-        found = send_queue.has_queued(session, body.agent_id)
+        found = send_queue.has_queued(session, body.agent_id) or send_queue.has_recall(session, body.agent_id)
         session.rollback()
         return found
 
+    await run_in_threadpool(send_queue.note_features, session, body.agent_id, body.features)
     deadline = time.monotonic() + body.wait
     swept = time.monotonic()
     while True:
         out, retry_after = await run_in_threadpool(attempt)
         if out is not None:
-            return AgentClaimOut(task=out, retry_after=0)
+            return out
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -349,3 +379,14 @@ def result(task_id: uuid.UUID, body: AgentResultIn, session: Session = Depends(g
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "任务不存在")
     return {"ok": True, "status": task.status.value}
+
+
+@agent_router.post("/tasks/{task_id}/recall-result")
+def recall_result(task_id: uuid.UUID, body: AgentRecallResultIn, session: Session = Depends(get_session)) -> dict:
+    try:
+        task = send_queue.report_recall(session, task_id, body.agent_id, body.ok, body.error, body.recalled)
+    except send_queue.ReportConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    if task is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "任务不存在")
+    return {"ok": True, "status": task.recall_status}

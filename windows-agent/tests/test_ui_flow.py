@@ -49,9 +49,23 @@ class FakeChat:
         self.at_insert = None  # 选中成员后插进输入框的名字（None = 和列表里的名字一样）
         self.at_box = (500, 500, 700, 700)
         self.picked: list[str] = []  # 在成员列表里点中过谁
+        self.messages = {group: [] for group in groups}
+        self.recall_menu = None
+        self.recall_clicks = []
+        self.recall_order = []
 
     # 鼠标键盘
     def click(self, x, y):
+        if self.recall_menu is not None:
+            for line in self.menu_lines():
+                if line.center == (x, y):
+                    self.recall_clicks.append(line.text)
+                    if line.text == "撤回":
+                        message = self.recall_menu
+                        self.recall_order.append(message["value"])
+                        message.update(kind="系统", value="你撤回了一条消息")
+                    self.recall_menu = None
+                    return
         if self.at_query is not None:
             for line in self.at_lines():
                 if line.center == (x, y):
@@ -76,6 +90,9 @@ class FakeChat:
         self.selected = False
 
     def press(self, key):
+        if key == "esc" and self.recall_menu is not None:
+            self.recall_menu = None
+            return
         if key == "esc" and self.at_query is not None:
             self.at_query = None
             self.selected = False
@@ -159,7 +176,39 @@ class FakeChat:
             return ("成员列表", self.at_query, tuple(line.text for line in self.at_lines()))
         if box == HEADER:
             return ("标题", self.current)
-        return (box, self.search, self.current, repr(self.inputs), len(self.sent))
+        return (box, self.search, self.current, repr(self.inputs), len(self.sent), repr(self.messages.get(self.current)))
+
+    def message_lines(self, box):
+        rows = []
+        for index, message in enumerate(self.messages.get(self.current, [])):
+            x = 770 if message.get("own", True) else 350
+            y = 150 + index * 70
+            if message["kind"] == "图片":
+                continue
+            for i, text in enumerate(message["value"].split("\n")):
+                line = OcrLine(text, x, y + i * 22, x + 120, y + i * 22 + 18)
+                if box[0] <= line.center[0] <= box[2] and box[1] <= line.center[1] <= box[3]:
+                    rows.append(line)
+        return rows
+
+    def menu_lines(self):
+        labels = ["复制", "转发", "多选"] + ([] if self.recall_menu.get("expired") else ["撤回"])
+        return [OcrLine(label, 600, 300 + i * 30, 660, 320 + i * 30) for i, label in enumerate(labels)]
+
+    def right_click(self, x, y):
+        for index, message in enumerate(self.messages.get(self.current, [])):
+            mx = 770 if message.get("own", True) else 350
+            if mx <= x <= mx + 120 and 150 + index * 70 <= y <= 200 + index * 70:
+                self.recall_menu = message
+                return
+
+    def locate_image(self, box, frame, path):
+        for index, message in reversed(list(enumerate(self.messages.get(self.current, [])))):
+            y = 150 + index * 70
+            if (message["kind"] == "图片" and message["value"] == path.name and message.get("own", True)
+                    and box[1] <= y + 10 <= box[3]):
+                return (770, y, 890, y + 20)
+        return None
 
     def copy(self, kind, value):
         self.clipboard = (kind, value)
@@ -172,6 +221,10 @@ class FakeChat:
             self.header_reads += 1
             count = self.groups.get(self.current)
             return [OcrLine(self.current + (f"({count})" if count else ""), 400, 20, 600, 40)]
+        if self.recall_menu is not None and box[0] >= 300 and box[1] != 80:
+            return self.menu_lines()
+        if box[0] == 300 and box[1] >= 80 and box[2] == 1000:
+            return self.message_lines(box)
         if box == self.popup:
             return self.result_lines()
         return self.result_lines() + self.list_rows  # 整列：搜索结果 + 露出来的会话列表
@@ -181,6 +234,7 @@ class FakeChat:
 def chat(monkeypatch, request):
     fake = FakeChat({"某客户-有数项目群": 23, "某客户-有数项目群二期": 8, "张三": None})
     gui = types.SimpleNamespace(click=fake.click, press=fake.press, hotkey=fake.hotkey,
+                                rightClick=fake.right_click, moveTo=lambda *args: None, scroll=lambda amount: None,
                                 FailSafeException=type("FailSafe", (Exception,), {}))
     clip = types.SimpleNamespace(
         set_text=lambda t: fake.copy("text", t),
@@ -197,7 +251,8 @@ def chat(monkeypatch, request):
     shadow = (fake.at_box[0] - 10, fake.at_box[3], fake.at_box[2] + 10, fake.at_box[3] + 10)
     monkeypatch.setattr(ui, "list_popups",
                         lambda pid, main: {98: ("PerryShadowWnd", shadow), 99: ("AtListWnd", fake.at_box)}
-                        if fake.at_query is not None else {})
+                        if fake.at_query is not None else ({88: ("Menu", (590, 290, 680, 440))}
+                                                           if fake.recall_menu is not None else {}))
     monkeypatch.setattr(ui, "popup_box", lambda hwnds: fake.at_box if fake.at_query is not None else None)
     monkeypatch.setattr(ui, "changed_box", lambda a, b: fake.changed)
     fake.changed = None  # 打 @ 前后聊天区画面变了的范围（相对聊天区）
@@ -228,6 +283,149 @@ def test_sends_to_exact_group_only(chat):
     r = chat.driver.send("某客户-有数项目群", "您好，\n请清理缓存")
     assert r.ok, r.error
     assert chat.sent == [("某客户-有数项目群", "您好，\n请清理缓存")]
+
+
+def recall_messages(chat, messages, content, files=None):
+    chat.messages["某客户-有数项目群"] = messages
+    chat.driver._locate_image = chat.locate_image
+    return chat.driver.recall("某客户-有数项目群", content, files)
+
+
+@pytest.mark.parametrize("content", ["请清理缓存", "@张三 您好", "第一行内容\n第二行内容"])
+def test_recall_text(chat, content):
+    result = recall_messages(chat, [{"kind": "文字", "value": content}], content)
+    assert result.ok and result.recalled == ["文字"]
+    assert chat.recall_clicks == ["撤回"]
+
+
+def test_recall_only_own_and_latest(chat):
+    messages = [{"kind": "文字", "value": "相同内容", "own": False},
+                {"kind": "文字", "value": "相同内容"},
+                {"kind": "文字", "value": "相同内容"}]
+    result = recall_messages(chat, messages, "相同内容")
+    assert result.ok and [m["kind"] for m in messages] == ["文字", "文字", "系统"]
+
+
+def test_recall_attachments_in_send_order(chat):
+    messages = [{"kind": "图片", "value": "a.png"}, {"kind": "文件", "value": "b.xlsx"},
+                {"kind": "文字", "value": "附件请查收"}]
+    result = recall_messages(chat, messages, "附件请查收", [Path("a.png"), Path("b.xlsx")])
+    assert result.ok and result.recalled == ["图片「a.png」", "文件「b.xlsx」", "文字"]
+    assert chat.recall_order == ["a.png", "b.xlsx", "附件请查收"]
+
+
+def test_recall_expired_closes_menu_without_click(chat):
+    result = recall_messages(chat, [{"kind": "文字", "value": "已经过期", "expired": True}], "已经过期")
+    assert not result.ok and result.reason == "expired" and not chat.recall_clicks and chat.recall_menu is None
+
+
+def test_recall_not_found_and_partial(chat):
+    result = recall_messages(chat, [], "找不到这条")
+    assert not result.ok and result.reason == "not_found" and not result.recalled
+    result = recall_messages(chat, [{"kind": "文件", "value": "b.xlsx"}], "找不到文字", [Path("b.xlsx")])
+    assert not result.ok and result.reason == "not_found" and result.recalled == ["文件「b.xlsx」"]
+    assert "已撤回" in result.error and "文字" in result.error and "没找到" in result.error
+
+
+def test_recall_group_changed_before_menu_click(chat, monkeypatch):
+    real = chat.driver.gui.rightClick
+    def switched(x, y):
+        real(x, y)
+        chat.current = "某客户-有数项目群二期"
+    monkeypatch.setattr(chat.driver.gui, "rightClick", switched)
+    result = recall_messages(chat, [{"kind": "文字", "value": "不能撤错"}], "不能撤错")
+    assert not result.ok and "当前打开的聊天不是" in result.error and not chat.recall_clicks
+    assert chat.recall_menu is None
+
+
+def test_recall_group_not_found(chat):
+    result = chat.driver.recall("不存在的群", "内容")
+    assert not result.ok and result.reason == "group_not_found" and not result.recalled
+
+
+def test_recall_click_without_change_is_not_success(chat, monkeypatch):
+    original = chat.driver.gui.click
+    def click(x, y):
+        if chat.recall_menu and any(line.center == (x, y) and line.text == "撤回" for line in chat.menu_lines()):
+            chat.recall_menu = None  # 点击没有实际生效
+        else:
+            original(x, y)
+    monkeypatch.setattr(chat.driver.gui, "click", click)
+    result = recall_messages(chat, [{"kind": "文字", "value": "点后没变"}], "点后没变")
+    assert not result.ok and not result.recalled and "没确认撤回成功" in result.error
+
+
+def test_recall_does_not_click_unidentified_text(chat, monkeypatch):
+    # OCR 范围也包含聊天画面；只有单独的「撤回」时不能当菜单项点。
+    monkeypatch.setattr(chat, "menu_lines", lambda: [OcrLine("撤回", 600, 300, 660, 320)])
+    result = recall_messages(chat, [{"kind": "文字", "value": "不要误点"}], "不要误点")
+    assert not result.ok and "没认出菜单" in result.error
+    assert not chat.recall_clicks and chat.recall_menu is None
+    # 旁边有别的菜单项、但离得远的「撤回」（聊天里的文字）也不点
+    monkeypatch.setattr(chat, "menu_lines", lambda: [OcrLine("复制", 600, 300, 660, 320),
+                                                     OcrLine("撤回", 100, 900, 160, 920)])
+    result = recall_messages(chat, [{"kind": "文字", "value": "不要误点"}], "不要误点")
+    assert not result.ok and "无法确认右键菜单" in result.error and not chat.recall_clicks
+
+
+def test_recall_menu_drawn_inside_main_window(chat, monkeypatch):
+    # 右键菜单不是单独的小窗口时，按点击点周围识字照样能认出来
+    monkeypatch.setattr(ui, "list_popups", lambda pid, main: {})
+    result = recall_messages(chat, [{"kind": "文字", "value": "菜单在主窗口里"}], "菜单在主窗口里")
+    assert result.ok and chat.recall_clicks == ["撤回"]
+
+
+def test_long_own_message_last_short_line_counts(chat):
+    # 多行消息最后一行很短，左边缘和上面几行对齐，也算自己这边的
+    content = "这是一段比较长的回复第一行\n短"
+    result = recall_messages(chat, [{"kind": "文字", "value": content}], content)
+    assert result.ok
+
+
+def test_recall_search_scrolls_at_most_three_pages(chat, monkeypatch):
+    scrolls = []
+    monkeypatch.setattr(chat.driver.gui, "scroll", scrolls.append)
+    result = recall_messages(chat, [], "找不到这条")
+    assert not result.ok and result.reason == "not_found"
+    # 先回到最新消息，再往上翻 3 次；每次一格一格地滚（Windows 上一格 = 120）
+    assert scrolls == [-ui.WHEEL_NOTCH] * ui.RECALL_BOTTOM_NOTCHES + [ui.WHEEL_NOTCH] * ui.RECALL_PAGE_NOTCHES * 3
+
+
+def test_recall_confirmation_only_clicks_new_window(chat, monkeypatch):
+    confirm_box = (450, 200, 600, 300)
+    confirmation = {"open": False, "message": None}
+    original_click, original_ocr, original_popups = chat.driver.gui.click, chat.driver.ocr.read, chat.driver._popups
+    def click(x, y):
+        if chat.recall_menu and any(line.center == (x, y) and line.text == "撤回" for line in chat.menu_lines()):
+            confirmation.update(open=True, message=chat.recall_menu)
+            chat.recall_menu = None
+        elif confirmation["open"] and (x, y) == (500, 250):
+            confirmation["message"].update(kind="系统", value="你撤回了一条消息")
+            confirmation["open"] = False
+            chat.recall_clicks.append("确定")
+        else:
+            original_click(x, y)
+    def ocr(box, image=None, like=None):
+        if box == confirm_box and confirmation["open"]:
+            return [OcrLine("确定", 480, 240, 520, 260)]
+        return original_ocr(box, image, like)
+    monkeypatch.setattr(chat.driver.gui, "click", click)
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+    monkeypatch.setattr(chat.driver, "_popups", lambda: {77: ("Confirm", confirm_box)}
+                        if confirmation["open"] else original_popups())
+    result = recall_messages(chat, [{"kind": "文字", "value": "需要确认"}], "需要确认")
+    assert result.ok and chat.recall_clicks == ["确定"]
+
+
+def test_recall_debug_and_timing(chat, monkeypatch, caplog):
+    import logging
+    tags = []
+    monkeypatch.setattr(ui, "save_screen", tags.append)
+    monkeypatch.setattr(chat.driver.cfg, "recall_debug", True)
+    with caplog.at_level(logging.INFO, logger="wecom_agent"):
+        assert recall_messages(chat, [{"kind": "文字", "value": "记录步骤"}], "记录步骤").ok
+    assert tags == ["recall-open", "recall-menu", "recall-after"]
+    assert any("撤回用时" in record.getMessage() and "确认撤回" in record.getMessage() for record in caplog.records)
 
 
 def test_clears_old_draft(chat):

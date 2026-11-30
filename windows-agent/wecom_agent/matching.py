@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from dataclasses import dataclass
 
 # 群名后面的人数，如「某客户项目群(23)」
@@ -63,3 +64,49 @@ def find_title(
         if m and (m.member_count is not None or not require_count):
             return m
     return None
+
+
+def _message_text(text: str) -> str:
+    # 表情等符号在截图识字中通常不存在，两边按同一口径去掉。
+    return "".join(c for c in normalize(text) if not unicodedata.category(c).startswith(("S", "C")))
+
+
+def find_text_block(lines, content: str):
+    """找相邻识字行组成的消息，返回最下面匹配块的屏幕范围。"""
+    target = _message_text(content)
+    if not target:
+        return None
+    rows = sorted(lines, key=lambda line: (line.y0, line.x0))
+    candidates = []
+    for start in range(len(rows)):
+        block = []
+        for line in rows[start:]:
+            if block:
+                previous = block[-1]
+                height = max(previous.y1 - previous.y0, line.y1 - line.y0, 1)
+                if line.y0 - previous.y1 >= 1.6 * height:
+                    break
+            block.append(line)
+            text = _message_text("".join(item.text for item in block))
+            if (text == target if len(target) <= 3 else SequenceMatcher(None, text, target).ratio() >= 0.8):
+                candidates.append((min(x.x0 for x in block), min(x.y0 for x in block),
+                                   max(x.x1 for x in block), max(x.y1 for x in block)))
+    return max(candidates, key=lambda box: (box[3], box[1])) if candidates else None
+
+
+def find_file_name(lines, name: str):
+    """文件名可完整显示，也可在中间用省略号截断；取最下面的匹配。"""
+    target = normalize(name)
+    matches = []
+    for line in lines:
+        text = normalize(line.text)
+        parts = re.split(r"(?:…|\.{2,})", text, maxsplit=1)
+        if len(parts) == 1:
+            matched = text == target
+        else:
+            head, tail = parts
+            matched = bool(len(head) >= 2 and len(tail) >= 2 and len(head) + len(tail) <= len(target)
+                           and target.startswith(head) and target.endswith(tail))
+        if matched:
+            matches.append((line.x0, line.y0, line.x1, line.y1))
+    return max(matches, key=lambda box: (box[3], box[1])) if matches else None

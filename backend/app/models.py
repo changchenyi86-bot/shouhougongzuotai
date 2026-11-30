@@ -86,6 +86,7 @@ class Message(Base):
         ForeignKey("attachments.id", ondelete="SET NULL"), comment="图片、文件等的本地副本"
     )
     media_error: Mapped[str | None] = mapped_column(Text, comment="图片、文件下载失败的原因")
+    recalled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="发的人在群里撤回了这条（会话存档里的撤回记录）")
     attachment: Mapped[Attachment | None] = relationship(lazy="selectin")
 
 
@@ -214,6 +215,15 @@ class SendTask(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 撤回：发出后发错了，由发出它的发送程序在企业微信里撤回。queued 等发送程序来领 / recalling 撤回中 /
+    # recalled 已撤回 / partial 撤回了一部分（如文字撤了、图片没找到）/ failed 没撤回
+    recall_status: Mapped[str | None] = mapped_column(String(16), index=True)
+    recall_by: Mapped[str | None] = mapped_column(String(64))
+    recall_error: Mapped[str | None] = mapped_column(Text)
+    recall_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="企业微信最晚能撤回到什么时候（估的）")
+    recall_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recall_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recall_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SendAgent(Base):
@@ -226,6 +236,7 @@ class SendAgent(Base):
     wecom_ready: Mapped[bool] = mapped_column(Boolean, default=False, comment="企业微信已登录且窗口可用")
     detail: Mapped[str | None] = mapped_column(Text)
     version: Mapped[str | None] = mapped_column(String(32))
+    features: Mapped[list | None] = mapped_column(JSON, comment="发送程序会做的事（领任务时报上来的），如 mentions、recall")
     unready_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     account_id: Mapped[str | None] = mapped_column(String(128))

@@ -328,12 +328,17 @@ def _ends(session: Session, channel: Channel, group_id: str, limit: int = 100) -
 
 
 def _outbox(session: Session, channel: Channel, group_id: str) -> list[SendTaskOut]:
-    recent = datetime.now(timezone.utc) - timedelta(minutes=3)
+    now = datetime.now(timezone.utc)
+    recent = now - timedelta(minutes=3)
     tasks = session.scalars(
         select(SendTask)
         .where(SendTask.channel == channel, SendTask.group_id == group_id, SendTask.replaced_by.is_(None),
                or_(SendTask.status.in_(send_queue.PENDING),
-                   and_(SendTask.status == SendStatus.SENT, SendTask.finished_at >= recent)))
+                   and_(SendTask.status == SendStatus.SENT, SendTask.finished_at >= recent),
+                   # 撤回中的、10 分钟内撤回过的也留着，能看到结果、能「重新编辑」
+                   and_(SendTask.status == SendStatus.SENT,
+                        or_(SendTask.recall_status.in_(send_queue.RECALL_ACTIVE),
+                            SendTask.recall_finished_at >= now - timedelta(minutes=10)))))
         .order_by(SendTask.created_at)
     )
     return [task_out(session, t) for t in tasks]
