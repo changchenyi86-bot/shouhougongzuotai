@@ -16,7 +16,7 @@ from app.channels.wecom.archive import get_syncer
 from app.config import settings
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
-from app.api import repurchase, popo_relay
+from app.api import repurchase, popo_relay, internal_ops
 from app.db import init_db
 
 log = logging.getLogger(__name__)
@@ -135,6 +135,7 @@ app.include_router(customers_api.router)
 app.include_router(ops.router)
 app.include_router(repurchase.router)
 app.include_router(popo_relay.router)
+app.include_router(internal_ops.router)
 app.include_router(sending.agent_router)
 
 
