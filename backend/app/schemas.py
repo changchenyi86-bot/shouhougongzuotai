@@ -275,6 +275,8 @@ class GroupOut(BaseModel):
     message_count: int
     pending_count: int = Field(description="待处理数：待回复的客户消息、还没发出或发送失败的回复")
     owner: StaffBrief | None = Field(default=None, description="群负责人")
+    mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
+    line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
     assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
 
@@ -309,8 +311,17 @@ class ConversationOut(BaseModel):
     outbox: list[SendTaskOut] = Field(default=[], description="工作台发出、还没出现在聊天记录里的消息（排队、发送中、失败，及刚发出的）")
     ends: list[ConversationEndOut] = Field(default=[], description="这个群最近的会话结束记录，按时间从早到晚")
     owner: StaffBrief | None = Field(default=None, description="群负责人")
+    mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
+    line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
     assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
+
+
+class LineOwnerIn(BaseModel):
+    channel: Channel
+    group_id: str = Field(max_length=128)
+    line: Literal["bi", "ed"]
+    owner_id: uuid.UUID | None = Field(default=None, description="为空表示取消，回到用群负责人")
 
 
 class OwnerIn(BaseModel):
@@ -398,6 +409,9 @@ class SendIn(BaseModel):
 
 class AuthState(BaseModel):
     needs_setup: bool = Field(description="还没有任何账号，要先设管理员")
+    sso_enabled: bool = Field(default=False, description="配好了公司单点登录，登录页显示「用网易账号登录」")
+    sso_login_url: str | None = Field(default=None, description="「用网易账号登录」按钮的地址（和登记的回调地址同一个网址）")
+    sso_logout_url: str | None = Field(default=None, description="退出工作台后要跳去退出公司登录的地址")
 
 
 class LoginIn(BaseModel):
@@ -455,6 +469,7 @@ class StaffOut(BaseModel):
     last_seen: datetime | None
     open_count: int = Field(default=0, description="手上进行中的会话数")
     has_password: bool = Field(default=True, description="设过密码；批量导入的成员要管理员设了密码才能登录")
+    sso_subject: str | None = Field(default=None, description="绑定的公司账号（邮箱前缀），绑定后能用网易账号登录")
 
 
 class StaffIn(BaseModel):
@@ -587,6 +602,7 @@ class CandidateOut(BaseModel):
     auto_note: str | None = None
     auto_related: dict | None = Field(default=None, description="冲突或重复的已有知识 {kind, id, title, answer, relation}")
     auto_due_at: datetime | None = None
+    assignee: str | None = Field(default=None, description="分给谁审核：来源群（按产品线）的负责人")
     # 回到会话里的那条消息
     channel: Channel | None = None
     group_id: str | None = None
@@ -955,3 +971,20 @@ class ColleagueCandidate(BaseModel):
     messages: int
     last_at: datetime | None
     reason: str
+
+
+# ---------- 公司单点登录 ----------
+
+
+class SsoAccountOut(BaseModel):
+    subject: str = Field(description="公司账号（邮箱前缀）")
+    fullname: str | None
+    email: str | None
+    staff_id: uuid.UUID | None = Field(description="绑定的成员；为空表示登录过、还没绑定")
+    staff_name: str | None
+    suggested_staff_id: uuid.UUID | None = Field(default=None, description="没绑定时，姓名一样、还没绑定公司账号的成员")
+    last_login_at: datetime | None
+
+
+class SsoBindIn(BaseModel):
+    staff_id: uuid.UUID | None = Field(description="绑定到哪个成员；null 表示解除绑定")

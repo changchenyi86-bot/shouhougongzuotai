@@ -121,22 +121,28 @@ def can_transfer(session: Session, ticket: Ticket, staff: Staff) -> bool:
 
 
 def pick_assignee(session: Session, channel, group_id: str) -> Staff | None:
+    """和会话分流同一套规则：群负责人在线给负责人，否则给同组在线、手上未结工单最少的；永远不分给管理员。"""
     from sqlalchemy import func, select
     from app import auth, routing
+    from app.models import Role
 
     owner = routing.owner_of(session, channel, group_id)
     if owner is None:
         return None
-    if auth.is_online(owner):
+    owner_takes = owner.role != Role.ADMIN
+    if owner_takes and auth.is_online(owner):
         return owner
     if owner.team_id:
-        mates = [s for s in session.scalars(select(Staff).where(
-            Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id)) if auth.is_online(s)]
-        if mates:
+        mates = list(session.scalars(select(Staff).where(
+            Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id, Staff.role != Role.ADMIN)))
+        online = [s for s in mates if auth.is_online(s)]
+        # 负责人是管理员时，同组都不在线也照样给同组的人，不留给管理员
+        pool = online or ([] if owner_takes else mates)
+        if pool:
             counts = dict(session.execute(select(Ticket.assignee_id, func.count(Ticket.id)).where(
                 Ticket.status.in_(OPEN), Ticket.assignee_id.is_not(None)).group_by(Ticket.assignee_id)).all())
-            return min(mates, key=lambda s: (counts.get(s.id, 0), s.name))
-    return owner
+            return min(pool, key=lambda s: (counts.get(s.id, 0), s.name))
+    return owner if owner_takes else None
 
 
 def release_assigned(session: Session, staff: Staff) -> None:

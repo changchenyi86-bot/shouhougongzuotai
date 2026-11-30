@@ -73,7 +73,11 @@ def chosen_assignee(session, staff, source, channel, group_id, explicit=False, a
         # 首问负责：会话有人处理就给处理人；没人接的会话，谁转的单谁负责
         if conv and conv.assignee_id:
             return active_staff(session, conv.assignee_id), conv, "当前会话处理人"
-        return staff, conv, "建单人"
+        if staff.role != Role.ADMIN:
+            return staff, conv, "建单人"
+        # 管理员不接单（和会话分流一致）：按群负责人规则分，没人就待分配
+        member = service.pick_assignee(session, channel, group_id) if channel and group_id else None
+        return member, conv, "群负责人分派规则" if member else "待分配"
     if channel and group_id:
         return service.pick_assignee(session, channel, group_id), conv, "群负责人分派规则"
     return None, None, "待分配"

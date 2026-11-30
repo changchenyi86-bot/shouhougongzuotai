@@ -527,17 +527,29 @@ def test_unassigned_conversation_ticket_goes_to_creator(client):
     from app import db
     from app.models import Conversation
     from sqlalchemy import select
-    _, sug_id, actor_id = seed_conversation('wr-unassigned')
+    teams = client.get('/api/teams').json()
+    member_id, member = make_user(client, '转单人', 'converter', teams[0]['id'])
+    _, sug_id, _ = seed_conversation('wr-unassigned', assignee=__import__('uuid').UUID(member_id))
+    # 群分给了这个人（他才看得到），但这次会话还没人接
+    assert client.put('/api/groups/owner', json={'channel': 'wecom', 'group_id': 'wr-unassigned',
+                                                 'owner_id': member_id}).status_code == 204
     with db.SessionLocal() as session:
         conv = session.scalar(select(Conversation).where(Conversation.group_id == 'wr-unassigned'))
         conv.assignee_id = None
         session.commit()
-    draft = client.post('/api/tickets/prefill', json={'suggestion_id': sug_id}).json()
-    assert draft['assignee']['id'] == actor_id and draft['assignee_reason'] == '建单人'
-    created = client.post('/api/tickets', json={'title': '没人接的会话转工单', 'source': 'suggestion', 'channel': 'wecom',
-                                                 'group_id': 'wr-unassigned', 'source_suggestion_id': sug_id}).json()
-    assert created['assignee']['id'] == actor_id and created['status'] == 'doing'
+    body = {'title': '没人接的会话转工单', 'source': 'suggestion', 'channel': 'wecom',
+            'group_id': 'wr-unassigned', 'source_suggestion_id': sug_id}
+    # 技术支持转的：谁转谁负责，直接算接单
+    draft = member.post('/api/tickets/prefill', json={'suggestion_id': sug_id, 'source': 'suggestion'}).json()
+    assert draft['assignee']['id'] == member_id and draft['assignee_reason'] == '建单人'
+    created = member.post('/api/tickets', json=body).json()
+    assert created['assignee']['id'] == member_id and created['status'] == 'doing'
     assert created['conversation_id'] is not None
+    # 管理员转的：管理员不接单，按群负责人规则分
+    draft = client.post('/api/tickets/prefill', json={'suggestion_id': sug_id, 'source': 'suggestion'}).json()
+    assert draft['assignee']['id'] == member_id and draft['assignee_reason'] == '群负责人分派规则'
+    by_admin = client.post('/api/tickets', json={**body, 'title': '管理员转的'}).json()
+    assert by_admin['assignee']['id'] == member_id and by_admin['status'] == 'new'
 
 
 def test_events_in_one_action_keep_their_order(client):

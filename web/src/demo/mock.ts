@@ -15,6 +15,7 @@ import type {
   Message,
   SenderKind,
   SendTask,
+  SsoAccount,
   Staff,
   Suggestion,
   Team,
@@ -40,16 +41,21 @@ const TEAMS: Team[] = [
 ];
 const seen = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 function member(name: string, username: string, role: Staff["role"], team: Team | null, online: boolean, extra: Partial<Staff> = {}): Staff {
-  return { id: `u-${username}`, name, username, role, team, active: true, status: "online", online, last_seen: seen(online ? 0 : 300), open_count: 0, has_password: true, ...extra };
+  return { id: `u-${username}`, name, username, role, team, active: true, status: "online", online, last_seen: seen(online ? 0 : 300), open_count: 0, has_password: true, sso_subject: null, ...extra };
 }
 const STAFF: Staff[] = [
   member("李四", "lisi", "admin", null, true, { email: "lisi@example.com" }),
-  member("姜瑜", "jiangyu", "support", TEAMS[0], true, { email: "jiangyu@example.com" }),
+  member("姜瑜", "jiangyu", "support", TEAMS[0], true, { sso_subject: "jiangyu", email: "jiangyu@example.com" }),
   member("宋奔", "songben", "support", TEAMS[0], false, { status: "away" }),
   member("唐已杰", "tangyijie", "support", TEAMS[1], true),
   member("陆宣任", "luxuanren", "support", TEAMS[1], false),
 ];
 const ME = STAFF[0];
+// 用网易账号登录过的公司账号：宋奔的公司账号和工作台账号不一样，等管理员绑定
+const SSO_ACCOUNTS: SsoAccount[] = [
+  { subject: "jiangyu", fullname: "姜瑜", email: "jiangyu@corp.netease.com", staff_id: "u-jiangyu", staff_name: "姜瑜", suggested_staff_id: null, last_login_at: seen(30) },
+  { subject: "songben01", fullname: "宋奔", email: "songben01@corp.netease.com", staff_id: null, staff_name: null, suggested_staff_id: "u-songben", last_login_at: seen(8) },
+];
 const brief = (name: string) => {
   const s = STAFF.find((x) => x.name === name)!;
   return { id: s.id, name: s.name };
@@ -217,6 +223,7 @@ function demoCandidate(r: Room, m: Message) {
     auto_note: "续期做法是产品通用操作，不涉及这个客户的环境",
     auto_related: null,
     auto_due_at: at(10, 41),
+    assignee: "姜瑜",
     channel: r.group.channel,
     group_id: r.group.group_id,
     message_id: m.id,
@@ -246,7 +253,7 @@ function otherCandidates(base: Candidate): Candidate[] {
       answer: "在数据集设置里打开「跳过异常分区」，再重新同步一次即可。", branch: "有数", kind: "troubleshoot", module: "数据集",
       reason: "同步卡住是常见问题", customer_question: "我们的数据集同步一直卡在 99%，昨天到现在都没好",
       customer_reply: "我们给您环境打了个补丁，数据集设置里多了「跳过异常分区」，打开后重新同步就行。",
-      ai_suggestion: "您好，请提供一下数据集名称，我们查一下同步日志。", group_name: "能源客户-有数项目群", author: "姜瑜",
+      ai_suggestion: "您好，请提供一下数据集名称，我们查一下同步日志。", group_name: "能源客户-有数项目群", author: "姜瑜", assignee: "姜瑜",
       created_at: day(0, 9, 20),
     }),
     mk("c-flag2", {
@@ -258,8 +265,38 @@ function otherCandidates(base: Candidate): Candidate[] {
       answer: "8.3 版本起大数据量导出统一放到「任务中心」：在报表页点导出后到任务中心查看进度并下载。", branch: "有数",
       kind: "how_to", module: "报表导出", reason: "导出问题很多客户都会遇到",
       customer_question: "导出报表一直转圈，十几万行", customer_reply: "8.3 之后大数据量导出都在任务中心了，您点完导出到任务中心下载就行。",
-      ai_suggestion: "您好，请在报表页右上角选择后台导出，完成后在消息中心下载。", group_name: "零售客户-有数项目群", author: "宋奔",
+      ai_suggestion: "您好，请在报表页右上角选择后台导出，完成后在消息中心下载。", group_name: "零售客户-有数运维群", author: "宋奔", assignee: "宋奔",
       created_at: day(0, 8, 5),
+    }),
+    mk("c-flag3", {
+      status: "pending", auto_state: "manual", auto_flags: ["still_asking"],
+      auto_note: "客户后续还在追问：客户说按步骤重跑后任务还是卡在「等待资源」",
+      title: "离线任务一直等待资源", question: "离线任务一直显示「等待资源」怎么办？",
+      answer: "到「运维中心 → 资源组」看任务所在资源组的队列，排队多时可以临时调高任务优先级，或换到空闲的资源组。",
+      branch: "数据中台", kind: "troubleshoot", module: "离线开发", reason: "排查思路是通用的",
+      customer_question: "我们的离线任务从早上起一直等待资源", customer_reply: "到运维中心-资源组看下队列，排队多的话先把任务优先级调高。",
+      ai_suggestion: null, group_name: "券商客户-BI+BD 支持群", author: "唐已杰", assignee: "唐已杰",
+      created_at: day(0, 10, 12),
+    }),
+    mk("c-flag4", {
+      status: "pending", auto_state: "manual", auto_flags: ["sensitive"],
+      auto_note: "答案里带了客户的内网地址；敏感信息：IP 地址",
+      title: "看板加载慢", question: "大屏看板加载很慢怎么排查？",
+      answer: "先打开 http://10.20.3.15:8080/monitor 看查询耗时，再检查数据集是否开启了缓存。",
+      branch: "有数", kind: "troubleshoot", module: "大屏", reason: "加载慢很多客户会遇到",
+      customer_question: "大屏打开要一分钟", customer_reply: "您先打开 10.20.3.15:8080/monitor 看下查询耗时，我们一起排查。",
+      ai_suggestion: null, group_name: "券商客户-BI+BD 支持群", author: "姜瑜", assignee: "姜瑜",
+      created_at: day(0, 9, 48),
+    }),
+    mk("c-flag5", {
+      status: "pending", auto_state: "manual", auto_flags: ["messy", "unsure"],
+      auto_note: "技术支持前面先说不支持，后来又改口说可以用定时推送实现",
+      title: "报表定时发邮件", question: "报表能定时发到邮箱吗？",
+      answer: "可以，在报表的「订阅」里设置推送时间和收件人。",
+      branch: "有数", kind: "how_to", module: "订阅推送", reason: "通用功能",
+      customer_question: "报表能每天早上自动发到我邮箱吗", customer_reply: "可以的，报表右上角订阅里设推送时间和收件人。",
+      ai_suggestion: null, group_name: "制造客户-知数交付群", author: "唐已杰", assignee: "唐已杰",
+      created_at: day(1, 16, 20),
     }),
     mk("c-auto1", {
       status: "approved", auto_state: "auto", reviewer: "AI 自动收录", reviewed_at: day(0, 11, 2),
@@ -485,7 +522,7 @@ function build(): Room[] {
     ],
   });
 
-  const broker = room("wecom", "g4", "券商客户-知数实施群", true, 340);
+  const broker = room("wecom", "g4", "券商客户-BI+BD 支持群", true, 340);
   m = say(broker, "q8Fs", 8, 40, "测试环境的许可证快到期了，能帮忙续一下吗？");
   suggest(broker, m, "edited", {
     handled_by: "李四",
@@ -530,7 +567,8 @@ function build(): Room[] {
   who(bank, "姜瑜", "姜瑜", true);
   who(factory, "唐已杰", "唐已杰", true);
   who(retail, "宋奔", "姜瑜", true);
-  who(broker, "唐已杰", null, false);
+  who(broker, "姜瑜", null, false);
+  broker.group.line_owners = { bi: brief("姜瑜"), ed: brief("唐已杰") };
   who(unnamed, null, null, true);
 
   return [bank, factory, retail, broker, team, unnamed];
@@ -540,10 +578,15 @@ const rooms = build();
 const PENDING: Suggestion["status"][] = ["generating", "ready", "failed"];
 const OPEN: Suggestion["status"][] = PENDING;
 
+const MIXED_BI = /BI|有数|知数/i;
+const MIXED_ED = /BD|中台/i;
 function summary(r: Room): Group {
   const last = r.items[r.items.length - 1]?.message;
+  const name = r.group.group_name ?? "";
   return {
     ...r.group,
+    mixed: MIXED_BI.test(name) && MIXED_ED.test(name),
+    line_owners: r.group.line_owners ?? {},
     last_message_at: last?.sent_at ?? r.group.last_message_at,
     last_content: last?.content ?? "",
     pending_count: r.items.filter((i) => i.suggestion && PENDING.includes(i.suggestion.status)).length,
@@ -613,7 +656,46 @@ const handled = (s: Suggestion, status: Suggestion["status"]) => {
 async function handle(path: string, query: URLSearchParams, method: string, body: unknown): Promise<unknown> {
   const data = (body && typeof body === "object" && !(body instanceof FormData) ? body : {}) as Record<string, unknown>;
 
-  if (path === "auth/state") return { needs_setup: false };
+  if (path === "auth/state") return { needs_setup: false, sso_enabled: true, sso_login_url: "/api/auth/sso/login", sso_logout_url: null };
+  if (path === "sso/accounts") return SSO_ACCOUNTS;
+  const ssoNew = path.match(/^sso\/accounts\/([^/]+)\/staff$/);
+  if (ssoNew) {
+    const a = SSO_ACCOUNTS.find((x) => x.subject === decodeURIComponent(ssoNew[1]).toLowerCase());
+    if (!a) return null;
+    const s = member(a.fullname ?? a.subject, a.subject, "support", null, false, { has_password: false, sso_subject: a.subject });
+    STAFF.push(s);
+    a.staff_id = s.id;
+    a.staff_name = s.name;
+    return a;
+  }
+  const ssoHit = path.match(/^sso\/accounts\/([^/]+)$/);
+  if (ssoHit) {
+    const subject = decodeURIComponent(ssoHit[1]).toLowerCase();
+    let a = SSO_ACCOUNTS.find((x) => x.subject === subject);
+    const unbind = (x: SsoAccount) => {
+      const s = STAFF.find((m) => m.id === x.staff_id);
+      if (s) s.sso_subject = null;
+      x.staff_id = x.staff_name = null;
+    };
+    if (method === "DELETE") {
+      if (a) SSO_ACCOUNTS.splice(SSO_ACCOUNTS.indexOf(a), 1);
+      return null;
+    }
+    if (!a) {
+      a = { subject, fullname: null, email: null, staff_id: null, staff_name: null, suggested_staff_id: null, last_login_at: null };
+      SSO_ACCOUNTS.push(a);
+    }
+    if (a.staff_id) unbind(a);
+    const s = STAFF.find((m) => m.id === data.staff_id);
+    if (s) {
+      const old = SSO_ACCOUNTS.find((x) => x.staff_id === s.id);
+      if (old) unbind(old);
+      a.staff_id = s.id;
+      a.staff_name = s.name;
+      s.sso_subject = subject;
+    }
+    return a;
+  }
   if (path === "auth/me" || path === "auth/login" || path === "auth/setup") return ME;
   if (path === "auth/me/status") {
     ME.status = data.status as Staff["status"];
@@ -701,6 +783,13 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   if (path === "conversation/members") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(query.get("channel") ?? "", query.get("group_id") ?? ""));
     return r ? membersOf(r) : [];
+  }
+
+  if (path === "groups/line-owner") {
+    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
+    const owner = STAFF.find((x) => x.id === data.owner_id);
+    r.group.line_owners = { ...(r.group.line_owners ?? {}), [String(data.line)]: owner ? { id: owner.id, name: owner.name } : null };
+    return {};
   }
 
   if (path === "groups/owner") {

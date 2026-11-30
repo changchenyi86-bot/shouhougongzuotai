@@ -10,13 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import auth, customers, db, routing
 from app.ai import auto_review, evaluate, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
-                     evaluation, group_products, messages, sending, staff, stats, suggestions, usage, ops)
+                     evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
 from app.channels.wecom.archive import get_syncer
 from app.config import settings
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
-from app.api import repurchase, popo_relay, tickets
+from app.api import repurchase, popo_relay, internal_ops, tickets
 from app.db import init_db
 from app.tickets import sweep as ticket_sweep
 
@@ -135,6 +135,7 @@ app.include_router(group_products.router)
 app.include_router(attachments.router)
 app.include_router(staff.router)
 app.include_router(colleague_accounts.router)
+app.include_router(sso.router)
 app.include_router(assist.router)
 app.include_router(tickets.router)
 app.include_router(candidates.router)
@@ -146,6 +147,7 @@ app.include_router(customers_api.router)
 app.include_router(ops.router)
 app.include_router(repurchase.router)
 app.include_router(popo_relay.router)
+app.include_router(internal_ops.router)
 app.include_router(sending.agent_router)
 
 
