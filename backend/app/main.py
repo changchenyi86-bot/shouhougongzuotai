@@ -9,10 +9,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import auth, customers, db, routing
 from app.ai import auto_review, evaluate, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
-                     evaluation, group_products, messages, sending, staff, stats, suggestions, usage)
+                     evaluation, group_products, messages, sending, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
 from app.channels.wecom.archive import get_syncer
 from app.config import settings
+from app.ops_support import scheduler as ops_scheduler
 from app.db import init_db
 
 log = logging.getLogger(__name__)
@@ -72,11 +73,14 @@ async def lifespan(_: FastAPI):
         tasks.append(asyncio.create_task(_auto_review()))
     if settings.customer_db_config_file:
         tasks.append(asyncio.create_task(_sync_customers()))
+    if settings.ops_support_db_config_file:
+        tasks.append(asyncio.create_task(ops_scheduler.run_interval_loop()))
     yield
     for task in tasks:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+    await ops_scheduler.shutdown()
     worker.shutdown()
     evaluate.shutdown()
 
@@ -105,6 +109,7 @@ app.include_router(stats.router)
 app.include_router(evaluation.router)
 app.include_router(usage.router)
 app.include_router(customers_api.router)
+app.include_router(ops.router)
 app.include_router(sending.agent_router)
 
 
