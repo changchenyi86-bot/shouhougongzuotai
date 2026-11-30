@@ -619,6 +619,16 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "auth/state") return { needs_setup: false, sso_enabled: true, sso_login_url: "/api/auth/sso/login", sso_logout_url: null };
   if (path === "sso/accounts") return SSO_ACCOUNTS;
+  const ssoNew = path.match(/^sso\/accounts\/([^/]+)\/staff$/);
+  if (ssoNew) {
+    const a = SSO_ACCOUNTS.find((x) => x.subject === decodeURIComponent(ssoNew[1]).toLowerCase());
+    if (!a) return null;
+    const s = member(a.fullname ?? a.subject, a.subject, "support", null, false, { has_password: false, sso_subject: a.subject });
+    STAFF.push(s);
+    a.staff_id = s.id;
+    a.staff_name = s.name;
+    return a;
+  }
   const ssoHit = path.match(/^sso\/accounts\/([^/]+)$/);
   if (ssoHit) {
     const subject = decodeURIComponent(ssoHit[1]).toLowerCase();

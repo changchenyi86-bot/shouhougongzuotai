@@ -443,6 +443,8 @@ export const fetchSsoAccounts = () => call<SsoAccount[]>("/api/sso/accounts");
 /** 把公司账号绑定到成员；staffId 为 null 表示解除绑定 */
 export const bindSsoAccount = (subject: string, staffId: string | null) =>
   put<SsoAccount>(`/api/sso/accounts/${encodeURIComponent(subject)}`, { staff_id: staffId });
+export const createStaffForSsoAccount = (subject: string) =>
+  post<SsoAccount>(`/api/sso/accounts/${encodeURIComponent(subject)}/staff`);
 export const dismissSsoAccount = (subject: string) =>
   call<void>(`/api/sso/accounts/${encodeURIComponent(subject)}`, { method: "DELETE" });
 
