@@ -7,7 +7,7 @@ import pytest
 
 from app import db, sensitive
 from app.ai import auto_review, reflow
-from app.ai.auto_review import Assessment, Correction, Followup
+from app.ai.auto_review import Assessment, Correction, Duplicate, Followup
 from app.ai.llm import LLMError
 from app.config import settings
 from app.models import CandidateStatus, KnowledgeCandidate, Suggestion
@@ -25,6 +25,7 @@ def auto(client, fake_llm, monkeypatch):
     fake_llm.results[Assessment] = CLEAN
     fake_llm.results[Followup] = Followup(verdict="resolved", reason="客户说好了")
     fake_llm.results[Correction] = Correction(contradicts=True, reason="后台导出已经改到了任务中心")
+    fake_llm.results[Duplicate] = Duplicate(duplicate="", reason="")
     return fake_llm
 
 
@@ -242,3 +243,31 @@ def test_backfill_old_candidates(client, auto, monkeypatch):
     assert auto_review.backfill() == {"auto": 2}
     assert {_cand(a["id"]).status, _cand(b["id"]).status} == {CandidateStatus.APPROVED}
     assert auto_review.backfill() == {}  # 跑过的不重跑
+
+
+def test_two_observing_same_question_only_one_kept(client, auto, fake_embedding):
+    """两条同样的问题同时在观察，彼此看不到：后到期的那条收录前再查一次，重复的不收。"""
+    _, _, a = _reply(client)
+    _, _, b = _reply(client, "报表导出一直在转圈")
+    assert _cand(a["id"]).auto_state == _cand(b["id"]).auto_state == "observing"
+    _expire(a["id"])
+    assert auto_review.sweep() == {"auto": 1}
+    auto.results[Duplicate] = Duplicate(duplicate="E1", reason="同一个问题，答案一样")
+    _expire(b["id"])
+    assert auto_review.sweep() == {"duplicate": 1}
+    cand = _cand(b["id"])
+    assert cand.status == CandidateStatus.NOT_GENERAL and cand.auto_related["id"] == a["id"]
+    assert "同一个问题" in cand.auto_note
+
+
+def test_dedupe_existing(client, auto, fake_embedding):
+    # 早期补跑时两条意思一样的都收录了（当时模型判断不重复）
+    first = _approved_knowledge(client, auto)
+    second = _approved_knowledge(client, auto)
+    auto.results[Duplicate] = Duplicate(duplicate="E1", reason="同一个问题")
+    assert len(auto_review.dedupe(dry_run=True)) == 2  # 只看结果时两条互相算重复
+    assert _cand(first).status == _cand(second).status == CandidateStatus.APPROVED
+    done = auto_review.dedupe()
+    assert len(done) == 1
+    states = {_cand(first).status, _cand(second).status}
+    assert states == {CandidateStatus.APPROVED, CandidateStatus.RETIRED}
