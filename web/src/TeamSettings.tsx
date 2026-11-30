@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   addStaff,
   bindSsoAccount,
+  createStaffForSsoAccount,
   dismissSsoAccount,
   editStaff,
   fetchAuthState,
@@ -307,7 +308,7 @@ function PendingAccounts({ accounts, freeStaff, busy, run }: {
       <div className="card-head">
         <div>
           <h3>等待绑定的公司账号 {accounts.length} 个</h3>
-          <p className="sub">这些人用网易账号登录过，但没对上工作台成员。选好是哪位成员点「绑定」，对方再点一次「用网易账号登录」就能进来。</p>
+          <p className="sub">这些人用网易账号登录过，但没对上工作台成员。是已有成员就选好点「绑定」；是新同事就点「新建成员」，会用公司登记的姓名建一个普通技术支持账号（不分组、不分群）。之后对方再点一次「用网易账号登录」就能进来。</p>
         </div>
       </div>
       <div className="table-wrap">
@@ -346,6 +347,9 @@ function PendingAccounts({ accounts, freeStaff, busy, run }: {
                   <td className="row-actions">
                     <button className="primary" disabled={busy || !staffId} onClick={() => run(() => bindSsoAccount(a.subject, staffId), `已把 ${a.subject} 绑定给${name ?? "这位成员"}`)}>
                       绑定
+                    </button>
+                    <button disabled={busy || !!staffId} title={staffId ? "已选了成员，点「绑定」" : undefined} onClick={() => run(() => createStaffForSsoAccount(a.subject), `已新建成员「${a.fullname ?? a.subject}」，记得在成员列表里给他分组`)}>
+                      新建成员
                     </button>
                     <button className="link" disabled={busy} onClick={() => run(() => dismissSsoAccount(a.subject), `已忽略 ${a.subject}`)}>
                       忽略

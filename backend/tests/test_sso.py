@@ -284,3 +284,32 @@ def test_validate_rejects_other_algorithms(op):
     # 发起登录之前签发的 token（被拿来重放）不认
     with pytest.raises(sso.SsoError):
         sso.validate_id_token(good, "n", now + 3600)
+
+
+def test_admin_creates_member_for_new_colleague(client, op):
+    op.sub, op.fullname = "lintao09", "林涛"
+    assert _error(_sso_login(op)[1])["sso_error"] == "unbound"
+    r = client.post("/api/sso/accounts/lintao09/staff")
+    assert r.status_code == 201 and r.json()["staff_name"] == "林涛"
+    staff = {s["name"]: s for s in client.get("/api/staff").json()}["林涛"]
+    assert staff["role"] == "support" and staff["team"] is None and staff["has_password"] is False
+    assert staff["username"] == "lintao09" and staff["sso_subject"] == "lintao09"
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == staff["id"]
+    assert client.post("/api/sso/accounts/lintao09/staff").status_code == 409  # 已经绑上了
+
+
+def test_create_member_refuses_duplicate_name(client, op):
+    _add(client, "林涛", "lintao_old")
+    op.sub, op.fullname = "lintao09", "林涛"
+    assert _sso_login(op)[1].headers["location"] == "/"  # 姓名一样直接认了
+    op.sub = "lintao10"
+    _sso_login(op)
+    r = client.post("/api/sso/accounts/lintao10/staff")
+    assert r.status_code == 409 and "林涛" in r.json()["detail"]
+
+
+def test_only_admin_creates_member(client, op):
+    op.sub, op.fullname = "lintao09", "林涛"
+    _sso_login(op)
+    assert TestClient(app).post("/api/sso/accounts/lintao09/staff").status_code == 401
