@@ -1,13 +1,17 @@
 """附件上传、下载。"""
 
+import posixpath
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
+import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app import attachments
+from app.ai.knowledge import PUBLIC_IMAGE_PREFIX
 from app.api.sending import require_agent
 from app.auth import current_staff
 from app.db import get_session
@@ -31,6 +35,39 @@ async def upload(
         att = attachments.save(session, data, file.filename or "", "upload", staff.name)
     except attachments.AttachmentTooLarge as exc:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
+    session.commit()
+    return att
+
+
+class FromUrlIn(BaseModel):
+    url: str
+
+
+@router.post("/attachments/from-url", response_model=AttachmentOut, status_code=status.HTTP_201_CREATED)
+def from_url(body: FromUrlIn, staff: Staff = Depends(current_staff),
+             session: Session = Depends(get_session)) -> Attachment:
+    """把建议卡上的文档截图存成附件，好随回复一起发。只收公开帮助文档上的图片。"""
+    url = body.url.strip()
+    if not url.startswith(PUBLIC_IMAGE_PREFIX) or ".." in urlparse(url).path:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "只能取公开帮助文档上的图片")
+    limit = attachments.max_bytes()
+    try:
+        with httpx.Client(timeout=20, follow_redirects=False) as client, client.stream("GET", url) as r:
+            r.raise_for_status()
+            data = b""
+            for chunk in r.iter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "图片太大")
+    except httpx.HTTPError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"下载图片失败：{exc}") from exc
+    if not data:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "下载到的图片是空的")
+    att = attachments.save(session, data, posixpath.basename(urlparse(url).path) or "文档截图.png", "doc", staff.name)
+    if not att.is_image:
+        session.rollback()
+        attachments.path_of(att.id).unlink(missing_ok=True)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "这个地址不是图片")
     session.commit()
     return att
 

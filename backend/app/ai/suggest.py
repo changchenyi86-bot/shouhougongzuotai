@@ -112,6 +112,7 @@ class Generated:
     question: str = ""
     media_checked_at: datetime | None = None  # 读取附件识别结果的时间，之后才识别完的要重新生成
     product: products.Decision | None = None  # 查的是哪个产品的知识、怎么定的
+    images: list[dict] = field(default_factory=list)  # 依据文档里的截图（公开帮助文档上的），可随回复一起发
 
 
 class SuggestionFailed(Exception):
@@ -442,6 +443,14 @@ def generate(session: Session, message: Message, history: list[Message] | None =
     for k in refs:
         k.cited = k.ref in cited
     draft.references = [k.ref for k in refs if k.cited]  # 去掉模型编造的、不存在的编号
+    # 和售后数字人一样带上依据：回复末尾附公开文档链接；文档里的截图放在建议卡上，技术支持选了才随回复发出
+    draft.reply = knowledge.append_links(draft.reply, refs)
+    images = []
+    if any(k.cited for k in refs):
+        try:
+            images = knowledge.pick_images(knowledge.get_client(), refs, f"{question}\n{draft.reply}")
+        except Exception:  # noqa: BLE001  截图是可选的，不影响建议
+            log.exception("挑文档截图出错 message=%s", message.id)
     return Generated(draft, model, refs, "；".join(errors) or None, note, profile=context[1] if context else None,
                      round_ids=[m.id for m in round], question=question, media_checked_at=media_checked_at,
-                     product=product)
+                     product=product, images=images)

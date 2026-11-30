@@ -136,6 +136,8 @@ export interface Suggestion {
   product_source?: ProductSource | null;
   product_reason?: string | null;
   product_corrected_by?: string | null;
+  /** 依据文档里的截图（公开帮助文档上的），可以加入回复一起发 */
+  images?: DocImage[] | null;
   /** 回复发出后 AI 判断要不要沉淀成知识 */
   candidate?: { id: string; status: CandidateStatus; question: string; auto_state?: AutoState | null; auto_due_at?: string | null } | null;
   final_content: string | null;
@@ -346,6 +348,19 @@ export interface GroupNameResult {
 /** 手动填写群名（企业微信查不到外部群群名时用），要和企业微信里显示的群名一致 */
 export const setGroupName = (channel: Channel, group_id: string, name: string) =>
   call<GroupNameResult>("/api/groups/name", { method: "PUT", body: JSON.stringify({ channel, group_id, name }) });
+
+export interface DocImage {
+  url: string;
+  /** 图所在的段落标题 */
+  section: string;
+  /** 对应参考知识的编号，如 K2 */
+  ref: string;
+  doc_title: string;
+  doc_url: string | null;
+}
+
+/** 把建议卡上的文档截图存成附件（后台去公开帮助文档下载），好随回复一起发 */
+export const attachFromUrl = (url: string) => post<Attachment>("/api/attachments/from-url", { url });
 
 export async function uploadAttachment(file: File): Promise<Attachment> {
   const form = new FormData();

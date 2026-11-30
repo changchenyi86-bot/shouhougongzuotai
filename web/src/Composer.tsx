@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   adopt,
+  attachFromUrl,
   attachmentUrl,
   dismiss,
   fetchMembers,
@@ -14,6 +15,7 @@ import {
   type Attachment,
   type InboxItem,
   type Member,
+  type DocImage,
   type ProductCode,
   type Suggestion,
 } from "./api";
@@ -67,8 +69,8 @@ function loadDetailOpen(): boolean {
 }
 const MAX_FILES = 9;
 
-/** 要一起发的图片、文件：preview 是图片还在上传时就能看的本地缩略图 */
-type Pending = { key: number; name: string; att?: Attachment; error?: string; preview?: string };
+/** 要一起发的图片、文件：preview 是图片还在上传时就能看的本地缩略图；from 是建议卡上文档截图的原地址 */
+type Pending = { key: number; name: string; att?: Attachment; error?: string; preview?: string; from?: string };
 type ChatMessage = InboxItem["message"];
 
 /** 「回复 谁：『说了什么』」：一条建议回同一轮好几条消息时，列出是谁、几条 */
@@ -319,6 +321,23 @@ export default function Composer(props: Props) {
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
   }, []);
+
+  // 建议卡上的文档截图加入回复：后台去公开帮助文档下载成附件，和手动加的图片一样随回复发出
+  const addDocImage = (url: string, name: string) => {
+    if (!canAutoSend) {
+      notify("发送电脑不在线，暂时发不了图片和文件，只能复制文字后到企业微信里手动发");
+      return;
+    }
+    if (files.length >= MAX_FILES) {
+      notify(`一次最多发 ${MAX_FILES} 个图片或文件`);
+      return;
+    }
+    const key = ++seq.current;
+    setFiles((prev) => [...prev, { key, name, from: url }]);
+    attachFromUrl(url)
+      .then((att) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, att } : f))))
+      .catch((e: Error) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, error: e.message } : f))));
+  };
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -684,6 +703,13 @@ export default function Composer(props: Props) {
                     ))}
                     {s.content}
                   </p>
+                  {s.images && s.images.length > 0 && (
+                    <DocImages
+                      images={s.images}
+                      added={new Set(files.filter((f) => f.from && !f.error).map((f) => f.from!))}
+                      onAdd={(img) => addDocImage(img.url, `${img.section || img.doc_title}.png`)}
+                    />
+                  )}
                 </div>
               ) : (
                 <p className="sug-question muted">AI 没有写回复</p>
@@ -989,5 +1015,33 @@ function ProductLine({ s, busy, onChange }: { s: Suggestion; busy: boolean; onCh
         </select>
       )}
     </p>
+  );
+}
+
+
+/** 建议卡：依据文档里的截图（和售后数字人一样配图），点“加入回复”随回复一起发。截图不会交给 AI。 */
+function DocImages({ images, added, onAdd }: { images: DocImage[]; added: Set<string>; onAdd: (img: DocImage) => void }) {
+  return (
+    <div className="doc-images">
+      <p className="doc-images-head">文档截图 · 选了才会随回复发出</p>
+      <div className="doc-images-row">
+        {images.map((img) => {
+          const isAdded = added.has(img.url);
+          return (
+            <figure key={img.url} className="doc-image">
+              <a href={img.url} target="_blank" rel="noreferrer" title="打开原图">
+                <img src={img.url} alt={img.section || img.doc_title} loading="lazy" referrerPolicy="no-referrer" />
+              </a>
+              <figcaption title={`${img.ref} ${img.doc_title}${img.section ? ` · ${img.section}` : ""}`}>
+                {img.section || img.doc_title}
+              </figcaption>
+              <button type="button" className="link" disabled={isAdded} onClick={() => onAdd(img)}>
+                {isAdded ? "已加入回复" : "加入回复"}
+              </button>
+            </figure>
+          );
+        })}
+      </div>
+    </div>
   );
 }
