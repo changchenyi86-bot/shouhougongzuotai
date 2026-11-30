@@ -9,16 +9,22 @@ interface Props {
   /** 当前填在输入框里的那条（显示「已填入」） */
   filledId: string | null;
   onFilled: (id: string) => void;
+  /** 不填要求直接点：整条建议重新生成（原来的「重新生成」），没有建议可换时不传 */
+  onRegenerate?: () => void;
   notify: (text: string) => void;
 }
 
-/** AI 建议下方的小窗：技术支持说自己的方案或要点，AI 写成可以发给客户的回复，可以多轮修改。只给技术支持看。 */
-export default function AiChat({ suggestion, onFill, filledId, onFilled, notify }: Props) {
+/**
+ * 建议卡「修改」打开的小窗：技术支持说怎么改（或自己的方案、要点），AI 写成可以发给客户的回复，可以多轮修改。
+ * 什么都不填直接点按钮就是「换一版」：整条建议重新生成。只给技术支持看。
+ */
+export default function AiChat({ suggestion, onFill, filledId, onFilled, onRegenerate, notify }: Props) {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState<string | null>(null); // 刚发给 AI、还在等回复的话
   const busy = sending !== null;
   const listRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -29,7 +35,8 @@ export default function AiChat({ suggestion, onFill, filledId, onFilled, notify 
       .catch(() => {
         /* 读不到历史对话时从头开始 */
       });
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
+    boxRef.current?.scrollIntoView({ block: "nearest" }); // 建议卡内容长时，小窗打开后整个露出来
     return () => {
       alive = false;
     };
@@ -60,13 +67,16 @@ export default function AiChat({ suggestion, onFill, filledId, onFilled, notify 
     if (e.key !== "Enter" || e.shiftKey || e.altKey) return;
     if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 输入法选字
     e.preventDefault();
-    submit();
+    submit(); // 空着按回车不换一版，免得误按把整条建议换掉
   };
+
+  const typed = !!input.trim();
+  const redo = !typed && !busy && !!onRegenerate;
 
   const lastAi = [...turns].reverse().find((t) => t.role === "ai");
 
   return (
-    <div className="ai-chat">
+    <div className="ai-chat" ref={boxRef}>
       {(turns.length > 0 || busy) && (
         <div className="ai-chat-list" ref={listRef}>
           {turns.map((t) =>
@@ -114,14 +124,26 @@ export default function AiChat({ suggestion, onFill, filledId, onFilled, notify 
           placeholder={
             turns.length
               ? "还要怎么改？比如：语气再委婉些、加上让客户发日志"
-              : "说说你的处理方案或要点，AI 帮你写成发给客户的回复"
+              : onRegenerate
+                ? "说说要怎么改，比如语气委婉些、让客户发日志；不填直接点「换一版」"
+                : "说说你的处理方案或要点，AI 帮你写成发给客户的回复"
           }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        <button className="primary" disabled={busy || !input.trim()} onClick={submit}>
-          {busy ? "写作中…" : "发给 AI"}
-        </button>
+        {redo ? (
+          <button
+            className="primary redo"
+            title="不提要求，AI 重新查知识、重新写一条建议，替换上面这条"
+            onClick={onRegenerate}
+          >
+            换一版
+          </button>
+        ) : (
+          <button className="primary" disabled={busy || !typed} onClick={submit}>
+            {busy ? "写作中…" : "发给 AI"}
+          </button>
+        )}
       </div>
     </div>
   );

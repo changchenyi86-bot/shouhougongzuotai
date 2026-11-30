@@ -554,14 +554,68 @@ def dedupe(dry_run: bool = False) -> list[tuple[str, str]]:
     return done
 
 
+LEGACY_SOURCE = "旧纠错卡导入"
+LEGACY_ARCHIVER = "旧纠错卡归档"
+
+
+def archive_legacy(dry_run: bool = False) -> Counter:
+    """旧纠错卡导入、还在待人工审核的，直接收录（用户 2026-11-30 定：先归档，以后遇到新问题再改）。
+
+    仍然查敏感信息和重复：含手机号、密码等的留在待人工审核；和已收录的重复的记为重复、不收录。
+    收录的按自动收录对待：之后同事回复同类问题时对不上，会自动下架。"""
+    from app import db
+
+    done: Counter = Counter()
+    with db.SessionLocal() as session:
+        ids = session.scalars(select(KnowledgeCandidate.id).where(
+            KnowledgeCandidate.status == C.PENDING, KnowledgeCandidate.suggestion_id.is_(None),
+            KnowledgeCandidate.confirmed_by == LEGACY_SOURCE).order_by(KnowledgeCandidate.created_at)).all()
+        for cid in ids:
+            cand = session.get(KnowledgeCandidate, cid)
+            found = sensitive.hits(f"{cand.question}\n{cand.answer}")
+            if found:
+                done["sensitive"] += 1
+                print(f"留待人工（含{'、'.join(found)}）：{cand.question[:60]}")
+                continue
+            try:
+                dup = find_duplicate(session, cand)
+            except LLMError as exc:
+                done["failed"] += 1
+                print(f"查重失败，留待人工：{cand.question[:60]}：{exc}")
+                continue
+            if dup is not None:
+                done["duplicate"] += 1
+                print(f"重复，不收录：「{cand.question[:60]}」和已收录的「{dup['title'][:60]}」")
+                if not dry_run:
+                    _mark_duplicate(cand, dup)
+                    session.commit()
+                continue
+            done["archived"] += 1
+            print(f"收录：{cand.question[:60]}")
+            if dry_run:
+                continue
+            cand.status, cand.auto_state, cand.auto_due_at = C.APPROVED, "auto", None
+            cand.reviewer, cand.reviewed_at = LEGACY_ARCHIVER, _now()
+            cand.card_id = cards.card_id_for(cand)
+            cand.auto_note = "旧纠错卡直接归档收录（以后遇到新问题再改）"
+            session.commit()
+            reindex(session, cand)
+    print(f"旧纠错卡：{'将' if dry_run else '已'}收录 {done['archived']} 条，重复 {done['duplicate']} 条，"
+          f"含敏感信息留待人工 {done['sensitive']} 条，查重失败 {done['failed']} 条")
+    return done
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="早期候选知识按分级审核规则补跑一遍；--dedupe 给已自动收录的查重")
     parser.add_argument("--dry-run", action="store_true", help="只看结果，不改数据")
     parser.add_argument("--report", help="每条的结果写到这个 .jsonl 文件")
     parser.add_argument("--dedupe", action="store_true", help="已自动收录的知识查重，停用重复的")
+    parser.add_argument("--archive-legacy", action="store_true", help="旧纠错卡导入的待审核知识直接收录")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
-    if args.dedupe:
+    if args.archive_legacy:
+        archive_legacy(args.dry_run)
+    elif args.dedupe:
         dedupe(args.dry_run)
     else:
         backfill(args.dry_run, args.report)

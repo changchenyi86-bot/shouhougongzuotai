@@ -19,7 +19,7 @@ import {
 } from "./api";
 import AiChat from "./AiChat";
 import CopyButton, { copyText } from "./CopyButton";
-import Knowledge from "./Knowledge";
+import Knowledge, { knowledgeBasis } from "./Knowledge";
 import { useImageViewer } from "./ImageViewer";
 import { FileIcon, formatSize, isImage } from "./MessageBody";
 import { senderName } from "./Sender";
@@ -36,6 +36,34 @@ import {
 import { MOD, SEND_KEYS, loadSendKey, saveSendKey, type SendKey } from "./sendKey";
 
 const CONFIDENCE: Record<string, string> = { high: "把握高", medium: "把握一般", low: "把握低" };
+const LEVEL: Record<string, number> = { high: 3, medium: 2, low: 1 };
+
+type Verdict = { tone: "ok" | "mid" | "warn" | "idle"; label: string; title: string };
+
+/** 建议卡第二块：这条建议能不能直接用，一句话说清楚（AI 的理由收进「详情」） */
+function verdictOf(s: Suggestion, maybeNoReply: boolean, grounded: boolean): Verdict {
+  if (maybeNoReply)
+    return { tone: "idle", label: "可能不用回复", title: "AI 判断这一轮客户只是确认、致谢之类，可能不用回复；确认后点「无需回复」" };
+  if (!s.can_answer)
+    return { tone: "warn", label: "仅供参考", title: "AI 判断自己答不了，这条只是个开头，需要你补充或改写后再发" };
+  if (s.confidence === "high" && grounded)
+    return { tone: "ok", label: "可直接用", title: "AI 有把握，看一眼没问题就可以采纳发出" };
+  if (s.confidence === "high")
+    return { tone: "mid", label: "核对后可用", title: "AI 觉得有把握，但知识库里没有依据，发之前核对一下内容" };
+  if (s.confidence === "low")
+    return { tone: "warn", label: "仅供参考", title: "AI 把握低，发之前请核对内容，必要时点「修改」" };
+  return { tone: "mid", label: "核对后可用", title: "AI 觉得能答，但把握一般，发之前核对一下内容" };
+}
+
+// 「详情」展开还是收起，记在各人自己的浏览器里
+const DETAIL_KEY = "ai-detail-open";
+function loadDetailOpen(): boolean {
+  try {
+    return localStorage.getItem(DETAIL_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 const MAX_FILES = 9;
 
 type Pending = { key: number; name: string; att?: Attachment; error?: string };
@@ -87,6 +115,7 @@ export default function Composer(props: Props) {
   const [basis, setBasis] = useState<Basis>(null);
   const [unlinked, setUnlinked] = useState(false); // 点了 ×，自己打字时不再自动关联
   const [chatOpen, setChatOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
   const [filledChat, setFilledChat] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -401,12 +430,21 @@ export default function Composer(props: Props) {
     else setConfirming(true);
   };
 
+  /** 采纳：建议填进输入框（开头 @ 提问的客户），光标放到最后，可以再改，按发送键走原来的确认发送 */
   const applySuggestion = (item: InboxItem) => {
-    setText(withAt(item.suggestion?.content ?? "", item));
+    const content = withAt(item.suggestion?.content ?? "", item);
+    setText(content);
     setLinked(item);
     setBasis("suggestion");
     setFilledChat(null);
     setConfirming(false);
+    requestAnimationFrame(() => {
+      const el = textInput.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(content.length, content.length);
+      el.scrollTop = el.scrollHeight;
+    });
   };
 
   const fillFromChat = (content: string) => {
@@ -438,6 +476,36 @@ export default function Composer(props: Props) {
   const s = focus?.suggestion;
   const inUse = !!s && linked?.suggestion?.id === s.id && basis === "suggestion"; // 建议已填进输入框，面板收起
   const maybeNoReply = !!s && s.status === "ready" && s.needs_reply === false && !s.reopened_by;
+  const basisInfo = s ? knowledgeBasis(s) : null;
+  const verdict = s ? verdictOf(s, maybeNoReply, basisInfo!.tone !== "warn") : null;
+  const canAdopt = !!s && s.status === "ready" && !!s.content && !inUse;
+  const toggleDetail = () =>
+    setDetailOpen((v) => {
+      try {
+        localStorage.setItem(DETAIL_KEY, v ? "0" : "1");
+      } catch {
+        /* 记不住也不影响使用 */
+      }
+      return !v;
+    });
+  /** 换一版：整条建议重新生成（重新查知识、重新写），修改小窗收起 */
+  const redo = () => {
+    if (!s) return;
+    setChatOpen(false);
+    run(() => regenerate(s.id));
+  };
+  /** 无需回复：AI 判断可能不用回时是主按钮，平时做成不显眼的文字按钮 */
+  const dismissButton = (strong: boolean) =>
+    s && (
+      <button
+        className={strong ? "primary" : "ghost"}
+        disabled={busy}
+        title="客户只是确认、致谢之类，不用回复。这一轮不再生成建议，采纳统计记为无需回复"
+        onClick={() => run(() => dismiss(s.id))}
+      >
+        无需回复
+      </button>
+    );
   const atNames = [...new Set(spans.map((sp) => sp.member.name))];
   const atDup = [...new Set(spans.filter((sp) => sp.member.duplicate).map((sp) => sp.member.name))];
   const askersToAt = askersOf(linked).filter((who) => !spans.some((sp) => sp.member.name === who.name));
@@ -470,10 +538,11 @@ export default function Composer(props: Props) {
     >
       {focus && s && (
         <div className={`ai-panel ${s.status}`}>
+          {/* 第一块：这是 AI 写的建议，回的是谁 */}
           <div className="ai-head">
             <b>AI 建议</b>
             <span className="ai-for" title={roundOf(focus).map((m) => `${senderName(m)}：${m.content}`).join("\n")}>
-              回复 {focusLabel.who}：「{clip(focusLabel.text, 40)}」
+              回复 {focusLabel.who}
             </span>
             {props.openTotal > 1 && (
               <span className="ai-nav">
@@ -483,99 +552,146 @@ export default function Composer(props: Props) {
               </span>
             )}
           </div>
-          {s.status === "generating" && <p className="ai-text muted">正在生成回复建议…</p>}
-          {s.status === "failed" && <p className="ai-text err">生成失败：{s.error}</p>}
-          {inUse && <p className="ai-text muted">已填入下方输入框，可以修改后发送。</p>}
-          {!inUse && s.status === "ready" && (
-            <>
-              <div className="sug-head">
-                {maybeNoReply ? (
-                  <span className="badge">AI 觉得可能不用回复</span>
-                ) : s.can_answer ? (
-                  <span className="badge ok">可直接回复</span>
-                ) : (
-                  <span className="badge warn">AI 没把握</span>
-                )}
-                {s.confidence && <span className="conf">{CONFIDENCE[s.confidence]}</span>}
-                {s.reason && <span className="reason">{s.reason}</span>}
-              </div>
-              {s.ticket_hint && !s.ticket && props.onTicket && (
-                <p className="ticket-hint">
-                  <b>建议建工单</b>
-                  <span>{s.ticket_hint}</span>
-                  <button disabled={busy} onClick={() => props.onTicket!("suggestion")}>转工单</button>
-                </p>
-              )}
-              {question && (
-                <p className="ai-question" title="AI 结合前面的聊天，把这一轮客户要解决的问题补全成一句话，再拿这句去查知识">
-                  <b>AI 理解的问题</b>
-                  <span>{question}</span>
-                </p>
-              )}
-              {s.products && s.products.length > 0 && (
-                <ProductLine s={s} busy={busy} onChange={(code) => run(() => setSuggestionProduct(s.id, [code]))} />
-              )}
-              {s.note && <p className="note">备注：{s.note}</p>}
-              {s.content && (
-                <p className="ai-text">
-                  {focusAskers.map((who) => (
-                    <span key={who.name}>
-                      <mark className="mention" title="用这条建议时会在开头 @ 这位客户，发出后对方会收到 @ 提醒">
-                        @{who.name}
-                      </mark>{" "}
-                    </span>
-                  ))}
-                  {s.content}
-                </p>
-              )}
-              <Knowledge s={s} />
-              {props.alerts && props.alerts.length > 0 && (
-                <p className="inner-warn">
-                  <b>仅内部</b>
-                  <span>
-                    客户档案：{props.alerts.join("；")}。回复前确认是否继续支持。这句不会写进回复。
-                  </span>
-                </p>
-              )}
-            </>
+
+          {s.status === "generating" && (
+            <div className="sug-state-row">
+              <p className="sug-state pending">正在生成回复建议</p>
+              <div className="actions">{dismissButton(false)}</div>
+            </div>
           )}
-          <div className="actions">
-            {s.content && s.status !== "generating" && !inUse && (
-              <button className="primary" disabled={busy} onClick={() => applySuggestion(focus)}>用这条建议</button>
-            )}
-            <button
-              className={`ai-chat-toggle ${chatOpen ? "on" : ""}`}
-              aria-expanded={chatOpen}
-              title="说说你的方案或要点，AI 帮你写成发给客户的回复"
-              onClick={() => setChatOpen((v) => !v)}
-            >
-              和 AI 对话
-            </button>
-            <button disabled={busy} onClick={() => run(() => dismiss(s.id))}>无需回复</button>
-            {s.ticket ? (
-              <button title="这一轮已经转成工单，点开看进度" onClick={() => props.onOpenTicket?.(s.ticket!.id)}>
-                已转工单 {s.ticket.number}
-              </button>
-            ) : (
-              props.onTicket && (
-                <button disabled={busy} title="当场解决不了：AI 把这一轮整理成工单，有人负责、有时限跟进" onClick={() => props.onTicket!("conversation")}>
-                  转工单
+          {s.status === "failed" && <p className="sug-state err">生成失败：{s.error}</p>}
+          {inUse && <p className="sug-state ok">已采纳，填进了下方输入框，可以再改改，确认后发送。</p>}
+
+          {!inUse && s.status === "ready" && (
+            <div className="sug-grid">
+              {/* 第二块：能不能直接用 */}
+              <span className="sug-label">能否直接用</span>
+              <div className="sug-cell">
+                <div className="sug-verdict">
+                  <span className={`verdict ${verdict!.tone}`} title={verdict!.title}>
+                    {verdict!.label}
+                  </span>
+                  {s.confidence && !maybeNoReply && (
+                    <span className={`meter lv${LEVEL[s.confidence]}`} title="AI 自己估计的把握">
+                      <i />
+                      <i />
+                      <i />
+                      {CONFIDENCE[s.confidence]}
+                    </span>
+                  )}
+                  <span className={`basis ${basisInfo!.tone}`} title={basisInfo!.title}>{basisInfo!.text}</span>
+                  <button
+                    className={`link sug-more ${detailOpen ? "on" : ""}`}
+                    aria-expanded={detailOpen}
+                    title="AI 的理由、查的哪个产品的知识、依据了哪些资料"
+                    onClick={toggleDetail}
+                  >
+                    详情
+                  </button>
+                </div>
+                {s.ticket_hint && !s.ticket && props.onTicket && (
+                  <p className="ticket-hint">
+                    <b>建议建工单</b>
+                    <span>{s.ticket_hint}</span>
+                    <button disabled={busy} onClick={() => props.onTicket!("suggestion")}>转工单</button>
+                  </p>
+                )}
+                {detailOpen && (
+                  <div className="sug-detail">
+                    {s.reason && (
+                      <p className="sug-reason">
+                        <b>AI 的理由</b>
+                        <span>{s.reason}</span>
+                      </p>
+                    )}
+                    {s.products && s.products.length > 0 && (
+                      <ProductLine s={s} busy={busy} onChange={(code) => run(() => setSuggestionProduct(s.id, [code]))} />
+                    )}
+                    <Knowledge s={s} />
+                  </div>
+                )}
+                {props.alerts && props.alerts.length > 0 && (
+                  <p className="inner-warn">
+                    <b>仅内部</b>
+                    <span>
+                      客户档案：{props.alerts.join("；")}。回复前确认是否继续支持。这句不会写进回复。
+                    </span>
+                  </p>
+                )}
+                {s.note && <p className="note">备注：{s.note}</p>}
+              </div>
+
+              {/* 第三块：AI 总结的客户问题 */}
+              <span className="sug-label">客户问题</span>
+              <p
+                className="sug-question"
+                title={question ? `AI 结合前面的聊天补全的问题，再拿这句去查知识。客户原话：${focusLabel.text}` : undefined}
+              >
+                {question ?? focusLabel.text}
+              </p>
+
+              {/* 第四块：建议的回复 */}
+              <span className={`sug-label ${s.content ? "at-box" : ""}`}>建议回复</span>
+              {s.content ? (
+                <div className="sug-reply">
+                  <CopyButton text={s.content} label="复制" title="复制 AI 建议的文字" />
+                  <p className="ai-text">
+                    {focusAskers.map((who) => (
+                      <span key={who.name}>
+                        <mark className="mention" title="采纳时会在开头 @ 这位客户，发出后对方会收到 @ 提醒">
+                          @{who.name}
+                        </mark>{" "}
+                      </span>
+                    ))}
+                    {s.content}
+                  </p>
+                </div>
+              ) : (
+                <p className="sug-question muted">AI 没有写回复</p>
+              )}
+            </div>
+          )}
+
+          {s.status !== "generating" && (
+            <div className="actions">
+              {s.status === "failed" && (
+                <button className="primary" disabled={busy} onClick={redo}>重新生成</button>
+              )}
+              {maybeNoReply && dismissButton(true)}
+              {canAdopt && (
+                <button className={maybeNoReply ? "" : "primary"} disabled={busy} onClick={() => applySuggestion(focus)}>
+                  采纳
                 </button>
-              )
-            )}
-            {s.status !== "generating" && (
-              <button disabled={busy} onClick={() => run(() => regenerate(s.id))}>重新生成</button>
-            )}
-            {s.content && !inUse && s.status === "ready" && (
-              <CopyButton text={s.content} label="复制" title="复制 AI 建议的文字" />
-            )}
-          </div>
-          {chatOpen && (
+              )}
+              <button
+                className={`ai-chat-toggle ${chatOpen ? "on" : ""}`}
+                aria-expanded={chatOpen}
+                title={s.content ? "说说要怎么改，AI 按你的意思改写；不填直接换一版" : "说说你的方案或要点，AI 帮你写成发给客户的回复"}
+                onClick={() => setChatOpen((v) => !v)}
+              >
+                {s.content ? "修改" : "告诉 AI 怎么写"}
+              </button>
+              {!maybeNoReply && dismissButton(false)}
+              {s.ticket ? (
+                <button title="这一轮已经转成工单，点开看进度" onClick={() => props.onOpenTicket?.(s.ticket!.id)}>
+                  已转工单 {s.ticket.number}
+                </button>
+              ) : (
+                props.onTicket && (
+                  <button disabled={busy} title="当场解决不了：AI 把这一轮整理成工单，有人负责、有时限跟进" onClick={() => props.onTicket!("conversation")}>
+                    转工单
+                  </button>
+                )
+              )}
+            </div>
+          )}
+          {chatOpen && s.status !== "generating" && (
             <AiChat
               suggestion={s}
               onFill={fillFromChat}
               filledId={basis === "chat" ? filledChat : null}
               onFilled={setFilledChat}
+              onRegenerate={s.status === "ready" && s.content ? redo : undefined}
               notify={notify}
             />
           )}

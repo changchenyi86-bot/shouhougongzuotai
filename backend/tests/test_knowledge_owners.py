@@ -1,5 +1,7 @@
 """知识库按群分给负责人；混合群（BI + 中台）按产品线分给 BI 负责人或中台负责人。"""
 
+import uuid
+
 from app import db, knowledge_owners
 from app.ai import reflow
 
@@ -71,7 +73,6 @@ def test_infer_line_owners(client, fake_llm):
     # 陈七在这个群回复过：推断为中台负责人
     mid = _msg(client, "离线任务失败了", group=MIXED[0], name=MIXED[1])
     from app.models import Suggestion
-    import uuid
 
     with db.SessionLocal() as session:
         session.get(Suggestion, uuid.UUID(_sug(client, mid, group=MIXED[0])["id"])).handled_by = "陈七"
@@ -85,6 +86,45 @@ def test_infer_line_owners(client, fake_llm):
     line = client.get("/api/groups").json()
     mixed = next(g for g in line if g["group_id"] == MIXED[0])
     assert mixed["line_owners"]["bi"]["name"] == "王五" and mixed["line_owners"]["ed"]["name"] == "陈七"
+
+
+def test_owners_from_task_table(client, fake_llm):
+    from app.models import Channel, CustomerGroupLink
+
+    bi = _member(client, "王五", "ww", "BI 组")
+    _member(client, "陈七", "cq", "中台组")
+    _member(client, "赵六", "zl", "BI 组")
+    _msg(client, "你好", group=MIXED[0], name="某证券-BD&BI-支持群")
+    _msg(client, "你好", group="wrBank", name="某银行-有数项目群")
+    _msg(client, "你好", group="wrFund", name="某基金-BD-支持群")
+    with db.SessionLocal() as session:
+        session.add(CustomerGroupLink(channel=Channel.WECOM, group_id=MIXED[0], customer="某证券", source="bind"))
+        # 之前按回复推断填的中台负责人：任务表有明确的人就换掉
+        session.add(knowledge_owners.GroupLineOwner(channel=Channel.WECOM, group_id=MIXED[0], line="ed",
+                                                    owner_id=uuid.UUID(bi.staff_id),
+                                                    updated_by="按现有数据推断"))
+        session.commit()
+    tasks = [{"team": "bi", "owner": "王五", "customer": "某证券"},
+             {"team": "platform", "owner": "陈七", "customer": "某证券"},
+             {"team": "bi", "owner": "王五", "customer": "某银行"}, {"team": "bi", "owner": "赵六", "customer": "某银行"},
+             {"team": "platform", "owner": "外部的人", "customer": "某基金"}]
+    groups = {"wrBank": {"某银行"}, "wrFund": {"某基金"}}
+    with db.SessionLocal() as session:
+        rows = {r["group_id"]: r for r in knowledge_owners.from_tasks(session, tasks, groups)}
+    knowledge_owners._print_tasks(list(rows.values()), False)
+    mixed = rows[MIXED[0]]
+    assert mixed["new_owner"] == "陈七"  # 群名先写 BD：群负责人取中台的人
+    assert (mixed["bi"], mixed["ed"], sorted(mixed["filled"])) == ("王五", "陈七", ["bi", "ed"])
+    assert rows["wrBank"]["new_owner"] is None and "王五、赵六" in rows["wrBank"]["notes"][0]
+    assert rows["wrFund"]["new_owner"] is None and "不是工作台成员" in rows["wrFund"]["notes"][0]
+    with db.SessionLocal() as session:
+        knowledge_owners.from_tasks(session, tasks, groups, apply=True)
+    g = next(g for g in client.get("/api/groups").json() if g["group_id"] == MIXED[0])
+    assert g["owner"]["name"] == "陈七"
+    assert g["line_owners"]["bi"]["name"] == "王五" and g["line_owners"]["ed"]["name"] == "陈七"
+    # 再跑一次：都设好了，不再列出
+    with db.SessionLocal() as session:
+        assert MIXED[0] not in {r["group_id"] for r in knowledge_owners.from_tasks(session, tasks, groups)}
 
 
 def test_ticket_knowledge_goes_to_ticket_group_owner(client, fake_llm):
