@@ -10,8 +10,9 @@ from wecom_agent import VERSION
 from wecom_agent.config import ServerConfig
 from wecom_agent.mention import Mention
 
-# 告诉工作台这个版本会做的事：mentions = 能在企业微信里真正 @ 人（旧版本只会把「@名字」当普通文字发）
-FEATURES = ["mentions"]
+# 告诉工作台这个版本会做的事：mentions = 能在企业微信里真正 @ 人（旧版本只会把「@名字」当普通文字发）；
+# recall = 能把已发出的消息在企业微信里撤回（旧版本领不到撤回任务）
+FEATURES = ["mentions", "recall"]
 
 
 class ServerError(Exception):
@@ -35,6 +36,10 @@ class Task:
     content: str
     attachments: list[Attachment] = field(default_factory=list)
     mentions: list[Mention] = field(default_factory=list)  # 文字里要真正 @ 的人，按出现的先后
+    # send：把这条发到群里；recall：把之前发出的这条撤回（内容、图片文件和发送时一样）
+    kind: str = "send"
+    sent_at: str | None = None  # recall：当初发出的时间（ISO 格式）
+    deadline: str | None = None  # recall：企业微信最晚能撤回到什么时候（ISO 格式，工作台估的，可能为空）
 
 
 class Server:
@@ -74,11 +79,14 @@ class Server:
         """领取下一条任务。wait > 0 时请工作台最多留着这次请求 wait 秒：一有任务马上返回。"""
         data = self._post("/api/agent/claim", {"agent_id": self.cfg.agent_id, "wait": wait, "features": FEATURES},
                           timeout=self.timeout + wait)
-        t = data.get("task")
-        task = Task(id=t["id"], group_name=t["group_name"], content=t["content"],
+        t, kind = data.get("task"), "send"
+        if not t and data.get("recall"):
+            t, kind = data["recall"], "recall"
+        task = Task(id=t["id"], group_name=t["group_name"], content=t.get("content") or "",
                     attachments=[Attachment(a["id"], a["filename"]) for a in t.get("attachments") or []],
                     mentions=[Mention(m["name"], m.get("kind") or "", m.get("user_id") or "")
-                              for m in t.get("mentions") or [] if m.get("name")]) if t else None
+                              for m in t.get("mentions") or [] if m.get("name")],
+                    kind=kind, sent_at=t.get("sent_at"), deadline=t.get("deadline")) if t else None
         return task, float(data.get("retry_after") or 0)
 
     def report(self, task_id: str, ok: bool, error: str | None, warning: str | None = None,
@@ -88,6 +96,14 @@ class Server:
                    {"agent_id": self.cfg.agent_id, "ok": ok, "error": (error or "")[:2000] or None,
                     "warning": (warning or "")[:2000] or None, "nothing_sent": bool(nothing_sent and not ok),
                     "reason": reason if not ok else None})
+
+    def report_recall(self, task_id: str, ok: bool, error: str | None, recalled: list[str] | None = None,
+                      reason: str | None = None) -> None:
+        """撤回的结果。ok：全部撤回了；recalled：撤回了的部分（如「文字」「图片「a.png」」）；
+        reason：没撤回的种类（expired 超过了企业微信的撤回时间，not_found 在聊天里没找到这条，group_not_found 搜不到群）。"""
+        self._post(f"/api/agent/tasks/{task_id}/recall-result",
+                   {"agent_id": self.cfg.agent_id, "ok": ok, "error": (error or "")[:2000] or None,
+                    "recalled": list(recalled or []), "reason": reason if not ok else None})
 
     def download(self, att: Attachment, folder: Path) -> Path:
         """下载要发出的图片、文件，按原文件名保存（企业微信里显示的就是这个名字）。"""

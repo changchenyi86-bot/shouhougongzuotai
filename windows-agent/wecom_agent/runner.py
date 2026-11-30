@@ -7,7 +7,7 @@ import logging
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -27,6 +27,14 @@ class SendResult:
     reason: str | None = None  # 失败的种类。group_not_found：这个号的企业微信里搜不到这个群
 
 
+@dataclass
+class RecallResult:
+    ok: bool  # 这次发出的几条（图片、文件、文字）都撤回了
+    error: str | None = None  # 没全撤回时的说明，直接显示给工作台的用户
+    recalled: list[str] = field(default_factory=list)  # 撤回了的部分，如「文字」「图片「a.png」」
+    reason: str | None = None  # expired：超过撤回时间；not_found：聊天里没找到；group_not_found：搜不到群
+
+
 class Driver(Protocol):
     def status(self) -> tuple[bool, str]:
         """(企业微信是否可用, 说明)。"""
@@ -36,12 +44,18 @@ class Driver(Protocol):
         """打开群、核对群名、先发图片和文件再发文字（文字里要 @ 的人在企业微信里真正 @）。
         任何一步不确定都要返回失败，不能发错群。"""
 
+    def recall(self, group_name: str, content: str, files: list[Path] | None = None,
+               mentions: list | None = None, sent_at: str | None = None) -> RecallResult:
+        """打开群、核对群名，在聊天里找到之前由本号发出的这几条（图片、文件、文字），右键「撤回」。
+        files 里图片已下载（用来认出是哪张），文件只有名字、没有下载。
+        找不准就不撤，返回失败；只撤自己发的，不能撤错别的消息。"""
+
 
 class Runner:
     def __init__(self, server: Server, driver: Driver, cfg: AgentConfig, sleep=time.sleep, clock=time.monotonic):
         self.server, self.driver, self.cfg = server, driver, cfg
         self.sleep, self.clock = sleep, clock
-        self.pending: tuple[str, SendResult] | None = None  # 已发送但还没成功回报的结果
+        self.pending: tuple[str, SendResult | RecallResult] | None = None  # 已发送（或撤回）但还没成功回报的结果
         self.last_send: float | None = None
         self.stop = threading.Event()
         self.ui_lock = threading.Lock()  # 发送时不做状态检查，避免抢窗口
@@ -71,8 +85,11 @@ class Runner:
         if self.pending:
             task_id, result = self.pending
             try:
-                self.server.report(task_id, result.ok, result.error, result.warning,
-                                   nothing_sent=result.nothing_sent, reason=result.reason)
+                if isinstance(result, RecallResult):
+                    self.server.report_recall(task_id, result.ok, result.error, result.recalled, result.reason)
+                else:
+                    self.server.report(task_id, result.ok, result.error, result.warning,
+                                       nothing_sent=result.nothing_sent, reason=result.reason)
             except ServerError as exc:
                 log.warning("回报结果失败，稍后重试：%s", exc)
                 return self.cfg.poll_seconds
@@ -98,10 +115,42 @@ class Runner:
             return max(self.cfg.poll_seconds, retry_after)
 
         started = self.clock()
+        if task.kind == "recall":
+            # 撤回不是发消息，不算进两次发送的间隔
+            self.pending = (task.id, self._recall(task))
+            log.info("从领到撤回任务到撤回完成用了 %.2f 秒", self.clock() - started)
+            return 0
         self.pending = (task.id, self._send(task))
         self.last_send = self.clock()
         log.info("从领到任务到发送完成用了 %.2f 秒", self.last_send - started)
         return 0
+
+    def _recall(self, task: Task) -> RecallResult:
+        from wecom_agent.clipboard import is_image
+
+        log.info("开始撤回 %s（「%s」）", task.id, task.group_name)
+        with tempfile.TemporaryDirectory(prefix="wecom-agent-") as tmp:
+            files: list[Path] = []
+            for a in task.attachments:
+                if is_image(Path(a.filename)):
+                    try:
+                        files.append(self.server.download(a, Path(tmp)))  # 图片要比对画面才认得出是哪张
+                        continue
+                    except Exception as exc:  # noqa: BLE001  下载不到就只按名字找，找不到会报出来
+                        log.warning("下载要撤回的图片失败：%s", exc)
+                # 文件在聊天里显示文件名，按名字找就行，不用下载
+                files.append(Path(tmp) / a.id / Path(a.filename.replace("\\", "/")).name)
+            with self.ui_lock:
+                try:
+                    result = self.driver.recall(task.group_name, task.content, files, task.mentions, task.sent_at)
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("撤回出错")
+                    result = RecallResult(False, f"发送程序撤回时出错，请到企业微信群里看一下撤回了没有：{exc}")
+        if result.ok:
+            log.info("已撤回 %s", task.id)
+        else:
+            log.warning("没有全部撤回 %s：%s", task.id, result.error)
+        return result
 
     def _send(self, task: Task) -> SendResult:
         log.info("开始发送 %s 到「%s」", task.id, task.group_name)

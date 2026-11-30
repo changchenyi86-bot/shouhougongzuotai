@@ -19,7 +19,7 @@ from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import find_title, match_title, normalize
 from wecom_agent.mention import Mention
-from wecom_agent.runner import SendResult
+from wecom_agent.runner import RecallResult, SendResult
 
 log = logging.getLogger("wecom_agent")
 
@@ -902,6 +902,13 @@ class WeComDriver:
         time.sleep(0.1)  # 标题换过来了，稍等输入框也换好
         self._mark("打开群")
         return rect
+
+    # ---- 撤回 ----
+
+    def recall(self, group_name: str, content: str, files: list[Path] | None = None,
+               mentions: list[Mention] | None = None, sent_at: str | None = None) -> RecallResult:
+        """在企业微信里撤回之前由本号发出的这几条（TODO：待实现）。"""
+        return RecallResult(False, "这个版本的发送程序还不会撤回，请到企业微信里手动撤回")
 
     # ---- 发送 ----
 
