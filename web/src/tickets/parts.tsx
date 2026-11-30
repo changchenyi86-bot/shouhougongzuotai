@@ -16,7 +16,7 @@ export function StatusChip({ status, epStatus }: { status: TicketStatus; epStatu
 const SLA_TIP: Record<Sla["kind"], string> = { first_response: "接单时限", resolve: "给客户答复的时限" };
 
 export function SlaChip({ sla }: { sla: Sla }) {
-  if (!sla.label) return null;
+  if (!sla.label || sla.state === "done") return null; // 已解决 / 已关闭，状态标签已经说明了
   const due = sla.due_at ? `，截止 ${fmtTime(sla.due_at)}` : "";
   return (
     <span className={`tk-sla ${sla.state}`} title={sla.state === "paused" ? "等客户、等研发时不算技术支持的时间" : `${SLA_TIP[sla.kind]}${due}`}>

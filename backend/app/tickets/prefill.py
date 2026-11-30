@@ -189,7 +189,8 @@ def build(session, staff, body):
     text = _body(draft.body, kind)
     summary = re.sub(r"^(?:【[^】]*】){1,2}", "", draft.title).strip() or "待补充：问题"
     title = f"【{customer or '待补充：客户'}】【{product or '待补充：产品'}/{module or '待补充：业务模块'}】{summary}"
-    source = "suggestion" if suggestion else "end" if channel and not body.message_ids and not body.text else "conversation" if channel else "manual"
+    source = body.source or ("suggestion" if suggestion else "end" if channel and not body.message_ids and not body.text
+                             else "conversation" if channel else "manual")
     assignee, _, reason = chosen_assignee(session, staff, source, channel, group_id)
     return {"title": title[:256], "kind": kind, "priority": draft.priority, "priority_reason": draft.priority_reason,
             "product": product, "module": module, "category": category, "customer": customer or "",

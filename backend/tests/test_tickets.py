@@ -521,3 +521,27 @@ def test_priority_patch_and_body_event(client):
     assert all('这段正文不能出现在事件里' not in str(event) for event in events)
     resumed = client.post(f'/api/tickets/{tid}/status', json={'to': 'doing'})
     assert resumed.status_code == 200 and resumed.json()['status'] == 'doing'
+
+
+def test_unassigned_conversation_ticket_goes_to_creator(client):
+    from app import db
+    from app.models import Conversation
+    from sqlalchemy import select
+    _, sug_id, actor_id = seed_conversation('wr-unassigned')
+    with db.SessionLocal() as session:
+        conv = session.scalar(select(Conversation).where(Conversation.group_id == 'wr-unassigned'))
+        conv.assignee_id = None
+        session.commit()
+    draft = client.post('/api/tickets/prefill', json={'suggestion_id': sug_id}).json()
+    assert draft['assignee']['id'] == actor_id and draft['assignee_reason'] == '建单人'
+    created = client.post('/api/tickets', json={'title': '没人接的会话转工单', 'source': 'suggestion', 'channel': 'wecom',
+                                                 'group_id': 'wr-unassigned', 'source_suggestion_id': sug_id}).json()
+    assert created['assignee']['id'] == actor_id and created['status'] == 'doing'
+    assert created['conversation_id'] is not None
+
+
+def test_events_in_one_action_keep_their_order(client):
+    created = client.post('/api/tickets', json={'title': '认领顺序'}).json()
+    detail = client.post(f"/api/tickets/{created['id']}/accept").json()
+    kinds = [e['kind'] for e in detail['events']]
+    assert kinds == ['created', 'assigned', 'status', 'accepted']

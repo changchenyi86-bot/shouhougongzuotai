@@ -75,14 +75,14 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
     fetchTicketOptions().then(setOptions).catch(() => {});
   }, []);
 
-  const run = async (fn: () => Promise<TicketDetail>, done?: string) => {
+  const run = async (fn: () => Promise<TicketDetail | void>, done?: string) => {
     setBusy(true);
     try {
       const d = await fn();
       if (done) notify(done);
       setAsk(null);
       setNote("");
-      onChanged(d);
+      onChanged(d || undefined);
       return true;
     } catch (e) {
       notify(`操作失败：${(e as Error).message}`);
@@ -238,7 +238,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
                 <span key={c.id} className="tk-person">
                   {c.name}
                   {can.can_edit && (
-                    <button className="link" title={`不再请${c.name}协作`} disabled={busy} onClick={() => run(() => removeCollaborator(t.id, c.id))}>×</button>
+                    <button className="link" title={`不再请${c.name}协作`} disabled={busy} onClick={() => run(async () => void (await removeCollaborator(t.id, c.id)))}>×</button>
                   )}
                 </span>
               ))}

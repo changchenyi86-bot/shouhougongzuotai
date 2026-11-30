@@ -262,6 +262,8 @@ export interface PrefillRequest {
   text?: string;
   attachment_ids?: string[];
   kind?: TicketKind | null;
+  /** 从哪建的单：后台按它算默认负责人，和保存时一致 */
+  source?: TicketSource;
 }
 export const prefillTicket = (body: PrefillRequest) => post<TicketDraft>("/api/tickets/prefill", body);
 
@@ -302,8 +304,9 @@ export const transferTicket = (id: string, to_staff_id: string, reason: string) 
   post<TicketDetail>(`/api/tickets/${id}/transfer`, { to_staff_id, reason });
 export const addCollaborator = (id: string, staff_id: string) =>
   post<TicketDetail>(`/api/tickets/${id}/collaborators`, { staff_id });
+/** 只回 {ok}：把自己移出协作后可能就看不到这张工单了，前端自己重新加载 */
 export const removeCollaborator = (id: string, staff_id: string) =>
-  call<TicketDetail>(`/api/tickets/${id}/collaborators/${staff_id}`, { method: "DELETE" });
+  call<{ ok: boolean }>(`/api/tickets/${id}/collaborators/${staff_id}`, { method: "DELETE" });
 export const commentTicket = (id: string, text: string, mention_ids: string[]) =>
   post<TicketDetail>(`/api/tickets/${id}/comments`, { text, mention_ids });
 export const fileEp = (id: string, ep_number: string, ep_status = "") =>
@@ -314,7 +317,7 @@ export const replyDraft = (id: string) => post<{ reply: string }>(`/api/tickets/
 export const solveTicket = (id: string, solution: string, replied_customer: boolean) =>
   post<TicketDetail>(`/api/tickets/${id}/solve`, { solution, replied_customer });
 export const batchTransfer = (ticket_ids: string[], to_staff_id: string, reason: string) =>
-  post<{ moved: number }>("/api/tickets/batch-transfer", { ticket_ids, to_staff_id, reason });
+  post<{ items: TicketBrief[] }>("/api/tickets/batch-transfer", { ticket_ids, to_staff_id, reason });
 
 /** 正文里的「【待补充：…】」：显示时标出来 */
 export const TODO_RE = /【待补充[^】]*】/g;

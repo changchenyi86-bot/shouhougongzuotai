@@ -70,9 +70,10 @@ def chosen_assignee(session, staff, source, channel, group_id, explicit=False, a
     if explicit:
         return active_staff(session, assignee_id), conv, "手工指定"
     if source in {"conversation", "suggestion", "end"}:
-        if conv:
+        # 首问负责：会话有人处理就给处理人；没人接的会话，谁转的单谁负责
+        if conv and conv.assignee_id:
             return active_staff(session, conv.assignee_id), conv, "当前会话处理人"
-        return staff, None, "建单人"
+        return staff, conv, "建单人"
     if channel and group_id:
         return service.pick_assignee(session, channel, group_id), conv, "群负责人分派规则"
     return None, None, "待分配"

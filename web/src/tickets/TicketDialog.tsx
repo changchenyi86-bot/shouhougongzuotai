@@ -98,7 +98,7 @@ export default function TicketDialog(props: Props) {
     setPhase("loading");
     setAiError(null);
     try {
-      const d = await prefillTicket(req);
+      const d = await prefillTicket({ ...req, source });
       setDraft({ ...EMPTY, ...d });
     } catch (e) {
       // 模型出错也能手填：带上群和消息，正文用模板
@@ -196,7 +196,8 @@ export default function TicketDialog(props: Props) {
     source_suggestion_id: props.suggestionId ?? null,
     source_message_ids: draft.source_message_ids,
     attachment_ids: draft.attachment_ids,
-    ...(assignee !== undefined ? { assignee_id: assignee } : {}),
+    // 弹窗里看到谁就是谁：没改过就用 AI 预填时按规则算出的负责人（没有就是待分配）
+    assignee_id: assignee === undefined ? draft.assignee?.id ?? null : assignee,
     link_to: linkTo,
   });
 

@@ -1,5 +1,5 @@
 """工单流转的公共规则，供接口和巡检复用。"""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -24,6 +24,11 @@ TRANSITIONS = {
 def add_event(session: Session, ticket: Ticket, actor: Staff | None, kind: str, text: str,
               data: dict | None = None, at: datetime | None = None) -> TicketEvent:
     now = utc(at or datetime.now(timezone.utc))
+    # 一个动作里连着记的几条（认领、状态、接单）时间相同，往后错开 1 微秒，处理记录按发生顺序排
+    last = getattr(ticket, "_last_event_at", None)
+    if last is not None and now <= last:
+        now = last + timedelta(microseconds=1)
+    ticket._last_event_at = now
     ticket.updated_at = now
     event = TicketEvent(ticket_id=ticket.id, actor=actor.name if actor else "系统",
                         actor_id=actor.id if actor else None, kind=kind, text=text, data=data, at=now)

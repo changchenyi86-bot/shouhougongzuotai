@@ -18,6 +18,7 @@ class PrefillIn(BaseModel):
     text: str = ""
     attachment_ids: list[uuid.UUID] = Field(default_factory=list)
     kind: Kind | None = None
+    source: Source | None = Field(default=None, description="从哪建的单；不传按带的内容推断。负责人按它算，和建单时一致")
 
 
 class TicketPrefill(BaseModel):

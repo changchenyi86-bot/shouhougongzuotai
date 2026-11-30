@@ -78,7 +78,8 @@ def describe(ticket, now=None):
     kind = "first_response" if ticket.accepted_at is None else "resolve"
     due = ticket.first_response_due if kind == "first_response" else ticket.resolve_due
     if ticket.status in DONE:
-        return {"state": "done", "kind": kind, "due_at": due, "remaining_seconds": 0, "label": "已解决"}
+        return {"state": "done", "kind": kind, "due_at": due, "remaining_seconds": 0,
+                "label": "已解决" if ticket.status == "solved" else "已关闭"}
     if ticket.status in PAUSED and kind == "resolve":
         return {"state": "paused", "kind": kind, "due_at": due, "remaining_seconds": None, "label": "暂停计时"}
     remaining = elapsed(now, due, ticket.priority) if due else 0
