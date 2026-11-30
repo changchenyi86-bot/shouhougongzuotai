@@ -19,6 +19,7 @@ import {
 } from "./api";
 import AiChat from "./AiChat";
 import CopyButton, { copyText } from "./CopyButton";
+import { clipboardFiles, isEditable } from "./clipboard";
 import Knowledge, { knowledgeBasis } from "./Knowledge";
 import { useImageViewer } from "./ImageViewer";
 import { FileIcon, formatSize, isImage } from "./MessageBody";
@@ -66,7 +67,8 @@ function loadDetailOpen(): boolean {
 }
 const MAX_FILES = 9;
 
-type Pending = { key: number; name: string; att?: Attachment; error?: string };
+/** 要一起发的图片、文件：preview 是图片还在上传时就能看的本地缩略图 */
+type Pending = { key: number; name: string; att?: Attachment; error?: string; preview?: string };
 type ChatMessage = InboxItem["message"];
 
 /** 「回复 谁：『说了什么』」：一条建议回同一轮好几条消息时，列出是谁、几条 */
@@ -275,13 +277,48 @@ export default function Composer(props: Props) {
     for (const file of picked) {
       const key = ++seq.current;
       const name = file.name || "粘贴的图片.png";
-      setFiles((prev) => [...prev, { key, name }]);
+      const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      setFiles((prev) => [...prev, { key, name, preview }]);
       uploadAttachment(file.name ? file : new File([file], name, { type: file.type }))
         .then((att) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, att } : f))))
         .catch((e: Error) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, error: e.message } : f))));
     }
     setConfirming(false);
   };
+
+  const removeFile = (f: Pending) => {
+    if (f.preview) URL.revokeObjectURL(f.preview);
+    setFiles((prev) => prev.filter((x) => x.key !== f.key));
+  };
+
+  /**
+   * 粘贴、拖进来的截图和文件：加到要发的内容里，和文字一起走确认发送。
+   * from：input 输入框里粘的；page 光标不在输入框时在会话页任意处粘的；chat「修改」小窗里粘的
+   */
+  const takeFiles = (list: File[], from: "input" | "page" | "chat") => {
+    if (!canAutoSend) {
+      notify("发送电脑不在线，暂时发不了图片和文件，只能复制文字后到企业微信里手动发");
+      return;
+    }
+    addFiles(list);
+    if (from === "chat") notify("图片已加到下方要发的内容里，会和回复一起发出");
+    if (from === "page") textInput.current?.focus();
+  };
+  const takeFilesRef = useRef(takeFiles);
+  takeFilesRef.current = takeFiles;
+
+  // 截完图回到工作台，光标不在任何输入框里时直接 Ctrl/Cmd+V 也能贴进来（开着弹窗时不管）
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || isEditable(e.target) || document.querySelector('[role="dialog"]')) return;
+      const list = clipboardFiles(e.clipboardData);
+      if (!list.length) return;
+      e.preventDefault();
+      takeFilesRef.current(list, "page");
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, []);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -299,6 +336,7 @@ export default function Composer(props: Props) {
     setText("");
     setPicked({});
     setDismissedAt(null);
+    files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
     setFiles([]);
     setLinked(null);
     setBasis(null);
@@ -524,16 +562,17 @@ export default function Composer(props: Props) {
     <div
       className={`composer ${dragging ? "dragging" : ""}`}
       onDragOver={(e) => {
-        if (!canAutoSend) return;
-        e.preventDefault();
-        setDragging(true);
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault(); // 拖文件进来不让浏览器直接打开它
+        if (canAutoSend) setDragging(true);
+        else e.dataTransfer.dropEffect = "none";
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => {
         setDragging(false);
-        if (!canAutoSend || !e.dataTransfer.files.length) return;
+        if (!e.dataTransfer.files.length) return;
         e.preventDefault();
-        addFiles(e.dataTransfer.files);
+        takeFiles(Array.from(e.dataTransfer.files), "input");
       }}
     >
       {focus && s && (
@@ -691,6 +730,7 @@ export default function Composer(props: Props) {
               onFill={fillFromChat}
               filledId={basis === "chat" ? filledChat : null}
               onFilled={setFilledChat}
+              onPasteFiles={(list) => takeFiles(list, "chat")}
               onRegenerate={s.status === "ready" && s.content ? redo : undefined}
               notify={notify}
             />
@@ -731,25 +771,45 @@ export default function Composer(props: Props) {
 
       {files.length > 0 && (
         <div className="chips">
-          {files.map((f) => (
-            <span key={f.key} className={`chip ${f.error ? "err" : ""}`} title={f.error}>
-              {f.att && isImage(f.att) ? (
-                <button type="button" className="chip-img" onClick={() => viewImage(f.att!, readyImages)} title="点击查看大图">
-                  <img src={attachmentUrl(f.att.id)} alt="" />
-                  {f.name}
+          {files.map((f) =>
+            f.preview ? (
+              // 图片：缩略图，点开看大图，右上角 × 删掉
+              <span key={f.key} className={`thumb ${f.error ? "err" : ""}`} title={f.error ? `上传失败：${f.error}` : f.name}>
+                <button
+                  type="button"
+                  className="thumb-img"
+                  disabled={!f.att}
+                  onClick={() => f.att && viewImage(f.att, readyImages)}
+                  aria-label={f.att ? "点击查看大图" : f.name}
+                >
+                  <img src={f.preview} alt="" />
                 </button>
-              ) : (
-                <>
-                  <FileIcon name={f.name} size={14} />
-                  {f.name}
-                </>
-              )}
-              {f.att && <small>{formatSize(f.att.size)}</small>}
-              {!f.att && !f.error && <small>上传中…</small>}
-              {f.error && <small>上传失败：{f.error}</small>}
-              <button className="link" onClick={() => setFiles((prev) => prev.filter((x) => x.key !== f.key))}>×</button>
-            </span>
-          ))}
+                {!f.att && !f.error && <small className="thumb-state">上传中…</small>}
+                {f.error && <small className="thumb-state err">上传失败</small>}
+                <button type="button" className="thumb-x" aria-label="不发这张图" title="不发这张图" onClick={() => removeFile(f)}>
+                  ×
+                </button>
+              </span>
+            ) : (
+              <span key={f.key} className={`chip ${f.error ? "err" : ""}`} title={f.error}>
+                {f.att && isImage(f.att) ? (
+                  <button type="button" className="chip-img" onClick={() => viewImage(f.att!, readyImages)} title="点击查看大图">
+                    <img src={attachmentUrl(f.att.id)} alt="" />
+                    {f.name}
+                  </button>
+                ) : (
+                  <>
+                    <FileIcon name={f.name} size={14} />
+                    {f.name}
+                  </>
+                )}
+                {f.att && <small>{formatSize(f.att.size)}</small>}
+                {!f.att && !f.error && <small>上传中…</small>}
+                {f.error && <small>上传失败：{f.error}</small>}
+                <button className="link" title="不发这个文件" onClick={() => removeFile(f)}>×</button>
+              </span>
+            ),
+          )}
         </div>
       )}
 
@@ -788,10 +848,10 @@ export default function Composer(props: Props) {
           if (backdrop.current) backdrop.current.scrollTop = e.currentTarget.scrollTop;
         }}
         onPaste={(e) => {
-          if (canAutoSend && e.clipboardData.files.length) {
-            e.preventDefault();
-            addFiles(e.clipboardData.files);
-          }
+          const list = clipboardFiles(e.clipboardData);
+          if (!list.length) return; // 文字照常粘
+          e.preventDefault();
+          takeFiles(list, "input");
         }}
         onKeyDown={onKeyDown}
       />
@@ -827,7 +887,7 @@ export default function Composer(props: Props) {
         <button
           className="tool"
           disabled={!canAutoSend || files.length >= MAX_FILES}
-          title={canAutoSend ? "添加图片或文件" : "发送电脑不在线，暂时不能发图片和文件"}
+          title={canAutoSend ? `添加图片或文件，也可以直接 ${MOD}+V 粘贴截图、拖进来` : "发送电脑不在线，暂时不能发图片和文件"}
           onClick={() => fileInput.current?.click()}
         >
           📎 图片 / 文件
