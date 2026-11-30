@@ -40,7 +40,7 @@ def to_card(cand: KnowledgeCandidate) -> dict | None:
         note = f"{where}里 {cand.author or '技术支持'} 的回复整理，检查无问题、客户没再追问，工作台自动收录"
     else:
         note = f"{where}里 {cand.author or '技术支持'} 的回复整理，{cand.reviewer} 在工作台审核通过"
-    return {
+    card = {
         "card_id": cand.card_id,
         "product": "bi",
         "module": cand.module or "",
@@ -69,6 +69,12 @@ def to_card(cand: KnowledgeCandidate) -> dict | None:
         "created": f"{reviewed:%Y-%m-%d}",
         "review_by": f"{reviewed + timedelta(days=180):%Y-%m-%d}",
     }
+    # Imported cards carry source restrictions and references for manual review.
+    if cand.suggestion_id is None and isinstance(cand.legacy_card, dict):
+        for key in ('internal_note', 'not_applicable', 'must_not', 'sources', 'versions', 'visibility', 'gaps', 'phrasings'):
+            if key in cand.legacy_card:
+                card[key] = cand.legacy_card[key]
+    return card
 
 
 def in_library(cand: KnowledgeCandidate) -> bool:

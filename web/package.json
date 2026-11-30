@@ -11,6 +11,7 @@
     "build:demo": "tsc -b && vite build --config vite.demo.config.ts"
   },
   "dependencies": {
+    "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",

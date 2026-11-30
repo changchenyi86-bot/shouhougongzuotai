@@ -2347,3 +2347,6 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
 .ops-md table { border-collapse: collapse; font-size: 12.5px; }
 .ops-md th, .ops-md td { border: 1px solid var(--border); padding: 4px 8px; }
 .ops-md a { color: var(--accent-text); }
+
+/* 运营看板顶部的两页切换 */
+.ops-hub-tabs { display: flex; margin: 0 0 12px; }
