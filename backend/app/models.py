@@ -366,8 +366,8 @@ class SuggestionChat(Base):
 
 
 class CandidateStatus(str, enum.Enum):
-    PROPOSED = "proposed"  # AI 判断是通用问题，等回复的人确认
-    PENDING = "pending"  # 已确认加入候选知识，等审核
+    PROPOSED = "proposed"  # AI 判断是通用问题：检查都没问题的在观察（客户没再追问就自动收录）；早期版本等回复的人确认
+    PENDING = "pending"  # 等同事审核：自动检查拿不准的（见 auto_flags），或有人手动改为收录的
     APPROVED = "approved"  # 审核通过：工作台生成建议时会用，并写入售后数字人
     REJECTED = "rejected"  # 审核不通过
     RETIRED = "retired"  # 通过后又停用
@@ -411,6 +411,14 @@ class KnowledgeCandidate(Base):
     synced_version: Mapped[str | None] = mapped_column(String(64), comment="已写入的卡库版本")
     synced_status: Mapped[str | None] = mapped_column(String(16), comment="写入时卡片的状态：confirmed / retired")
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 分级审核（app/ai/auto_review.py）：大部分自动收录，拿不准的才请同事看
+    auto_state: Mapped[str | None] = mapped_column(
+        String(16),
+        comment="unchecked 待检查 / observing 观察中 / auto 自动收录 / manual 转人工 / duplicate 和已有知识重复；空是早期版本的")
+    auto_flags: Mapped[list | None] = mapped_column(JSON, comment="转人工的原因代码，见 auto_review.FLAG_LABELS")
+    auto_note: Mapped[str | None] = mapped_column(Text, comment="自动审核的依据：AI 的理由、客户后续反应、下架原因")
+    auto_related: Mapped[dict | None] = mapped_column(JSON, comment="冲突或重复的已有知识 {kind, id, title, answer}")
+    auto_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="观察到什么时候")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

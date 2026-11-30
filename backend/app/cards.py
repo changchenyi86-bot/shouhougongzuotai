@@ -7,6 +7,7 @@
 
 from datetime import datetime, timedelta, timezone
 
+from app import sensitive
 from app.models import CandidateStatus, KnowledgeCandidate
 
 CARD_PREFIX = "bi-verified-wb-"
@@ -32,7 +33,13 @@ def to_card(cand: KnowledgeCandidate) -> dict | None:
         return None
     reviewed = _date(cand.reviewed_at)
     phrasings = [cand.customer_question.strip()] if cand.customer_question.strip() not in ("", cand.question.strip()) else []
+    if phrasings and sensitive.hits(phrasings[0]):  # 客户原话里有手机号、IP 等的不放进卡里
+        phrasings = []
     where = f"客户群「{cand.group_name}」" if cand.group_name else "客户群"
+    if cand.auto_state == "auto":
+        note = f"{where}里 {cand.author or '技术支持'} 的回复整理，检查无问题、客户没再追问，工作台自动收录"
+    else:
+        note = f"{where}里 {cand.author or '技术支持'} 的回复整理，{cand.reviewer} 在工作台审核通过"
     return {
         "card_id": cand.card_id,
         "product": "bi",
@@ -49,7 +56,7 @@ def to_card(cand: KnowledgeCandidate) -> dict | None:
             "type": "workbench",
             "ref": f"售后工作台候选知识 {cand.id}",
             "title": cand.title or cand.question[:80],
-            "note": f"{where}里 {cand.author or '技术支持'} 的回复整理，{cand.reviewer} 在工作台审核通过",
+            "note": note,
         }],
         "deprecate_docs": [],
         "versions": "",

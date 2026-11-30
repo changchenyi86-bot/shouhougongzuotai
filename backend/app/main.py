@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import auth, customers, db, routing
-from app.ai import evaluate, similar, worker
+from app.ai import auto_review, evaluate, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, staff, stats, suggestions, usage)
 from app.channels.wecom import router as wecom_router
@@ -35,6 +35,16 @@ async def _poll_wecom_archive() -> None:
         await asyncio.sleep(wait)
 
 
+async def _auto_review() -> None:
+    """定时处理候选知识分级审核：观察到期的定下自动收录还是转人工，检查失败的重试。"""
+    while True:
+        await asyncio.sleep(max(settings.auto_review_sweep_seconds, 30))
+        try:
+            await asyncio.to_thread(auto_review.sweep)
+        except Exception:  # noqa: BLE001  数据库连不上等，下一轮再试
+            log.exception("候选知识自动审核出错")
+
+
 async def _sync_customers() -> None:
     """定时从售后系统、运维门户只读同步客户档案。"""
     while True:
@@ -58,6 +68,8 @@ async def lifespan(_: FastAPI):
     tasks = []
     if settings.wecom_archive_enabled and settings.wecom_archive_poll_interval > 0:
         tasks.append(asyncio.create_task(_poll_wecom_archive()))
+    if settings.auto_review_enabled:
+        tasks.append(asyncio.create_task(_auto_review()))
     if settings.customer_db_config_file:
         tasks.append(asyncio.create_task(_sync_customers()))
     yield

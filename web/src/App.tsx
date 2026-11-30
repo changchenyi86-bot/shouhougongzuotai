@@ -119,7 +119,7 @@ export default function App() {
     return () => clearInterval(t);
   }, [auth]);
 
-  // 知识库角标：AI 建议沉淀、等我确认的 + 等我审核的
+  // 知识库角标：等我审核的（AI 拿不准、转人工的）+ 早期版本等我确认的
   const loadCounts = useCallback(() => {
     fetchCandidateCounts()
       .then((c) => setKnowledgeBadge(c.mine + c.pending))
@@ -179,7 +179,7 @@ export default function App() {
               <Icon d={ICONS[p]} />
               <span>{p}</span>
               {p === "知识库" && knowledgeBadge > 0 && (
-                <small className="nav-badge" title="等你确认或审核的候选知识">{knowledgeBadge}</small>
+                <small className="nav-badge" title="等你审核的知识（AI 拿不准的）">{knowledgeBadge}</small>
               )}
             </a>
           ))}

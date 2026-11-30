@@ -109,7 +109,9 @@ function shortTime(iso: string) {
     : d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
 }
 
-const CANDIDATE_TAG: Partial<Record<string, string>> = { pending: "已进候选知识", approved: "已沉淀为知识" };
+const CANDIDATE_TAG: Partial<Record<string, string>> = { pending: "等同事看一眼", approved: "已沉淀为知识" };
+const candidateTag = (c: NonNullable<Suggestion["candidate"]>) =>
+  c.status === "proposed" && c.auto_state === "observing" ? "将自动沉淀为知识" : CANDIDATE_TAG[c.status];
 
 /** 并入的建议可能又并进了更后面的一条：顺着找到最终那条（找不到就是没加载到） */
 function mergedTarget(s: Suggestion, byId: Map<string, Suggestion>): Suggestion | null {
@@ -139,7 +141,7 @@ function MergedChip({ target, focused, onFocus }: { target: Suggestion | null; f
 
 function SugChip({ s, focused, onFocus, onReopen }: { s: Suggestion; focused: boolean; onFocus: () => void; onReopen: () => void }) {
   if (s.status === "adopted" || s.status === "edited") {
-    const tag = s.candidate && CANDIDATE_TAG[s.candidate.status];
+    const tag = s.candidate && candidateTag(s.candidate);
     return (
       <span className="chip-line">
         <span className="chip-status ok" title={s.final_content ?? undefined}>已回复{s.handled_by ? ` · ${s.handled_by}` : ""}</span>

@@ -26,6 +26,7 @@ PURPOSES = {
     "vision": "识图",
     "refine": "和 AI 对话改写",
     "reflow": "知识回流判断",
+    "auto_review": "知识自动审核",
     "eval_judge": "评测打分",
     "eval_question": "评测补全打分",
     "embedding": "向量检索",
@@ -36,6 +37,9 @@ PURPOSE_BY_SCHEMA = {
     "RoundQuery": "round_query",
     "RefinedReply": "refine",
     "Judgement": "reflow",
+    "Assessment": "auto_review",
+    "Followup": "auto_review",
+    "Correction": "auto_review",
     "Verdict": "eval_judge",
     "QuestionVerdict": "eval_question",
 }

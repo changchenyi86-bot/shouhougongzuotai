@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     reflow_enabled: bool = True
     # 同步脚本（scripts/sync_digital_human_cards.py）取纠错卡用的口令，留空表示不能同步
     cards_sync_token: str = ""
+    # 分级审核：检查都没问题的，回复发出后观察这么久，客户没再追问（或确认解决了）就自动收录；关掉则全部人工确认、审核
+    auto_review_enabled: bool = True
+    auto_review_observe_minutes: int = 120
+    auto_review_sweep_seconds: int = 300  # 多久检查一次观察到期的
     # 自动判为「无需回复」的消息最长多少字（去掉标点、@ 后），更长的只提示、不自动标记，避免漏回客户
     auto_dismiss_max_chars: int = 40
 

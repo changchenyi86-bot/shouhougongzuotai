@@ -1,4 +1,5 @@
-"""候选知识：AI 建议沉淀 → 回复的人确认 → 其他技术支持审核通过 → 工作台生成建议时用，并写入售后数字人。
+"""候选知识：AI 建议沉淀 → 分级审核（检查没问题、客户没再追问的自动收录；拿不准的由其他技术支持审核）
+→ 工作台生成建议时用，并写入售后数字人。见 app/ai/auto_review.py。
 
 待补知识：AI 没答上的问题（客服大改或没用 AI 建议、转给同事求助），补知识、提高命中率时从这里看缺什么。
 """
@@ -14,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import cards
-from app.ai import similar, worker
+from app.ai import auto_review, similar, worker
 from app.ai.embedding import EmbeddingError
 from app.auth import current_staff
 from app.config import settings
@@ -97,23 +98,36 @@ def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get
     by_status = {s.value: n for s, n in session.execute(
         select(KnowledgeCandidate.status, func.count()).group_by(KnowledgeCandidate.status))}
     me = staff.name
+    # 早期版本等回复的人确认的；分级审核后观察中的不用谁确认
     mine = session.scalar(select(func.count()).where(
-        KnowledgeCandidate.status == C.PROPOSED, KnowledgeCandidate.author == me)) or 0
+        KnowledgeCandidate.status == C.PROPOSED, KnowledgeCandidate.author == me,
+        KnowledgeCandidate.auto_state.is_(None))) or 0
     pending = session.scalar(select(func.count()).where(
         KnowledgeCandidate.status == C.PENDING,
         func.coalesce(KnowledgeCandidate.author, "") != me,
         func.coalesce(KnowledgeCandidate.confirmed_by, "") != me)) or 0
-    return CandidateCounts(mine=mine, pending=pending, by_status=by_status)
+    auto = session.scalar(select(func.count()).where(
+        KnowledgeCandidate.status == C.APPROVED, KnowledgeCandidate.auto_state == "auto")) or 0
+    return CandidateCounts(mine=mine, pending=pending, by_status=by_status, observing=by_status.get("proposed", 0),
+                           auto=auto)
 
 
 @router.post("/candidates/{candidate_id}/confirm", response_model=CandidateOut)
 def confirm(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends(current_staff),
             session: Session = Depends(get_session)) -> CandidateOut:
-    """加入候选知识（可以先改问答内容），等其他技术支持审核。AI 判断不收录、或之前选了不用的，也可以改为收录。"""
+    """加入候选知识（可以先改问答内容），等其他技术支持审核。AI 判断不收录、或之前选了不用的，也可以改为收录。
+
+    观察中（等自动收录）的：只保存修改，照旧等客户反应后自动收录。"""
     cand = _get(session, candidate_id)
     _need(cand, C.PROPOSED, C.NOT_GENERAL, C.DECLINED)
     _edit(cand, body, staff.name)
-    cand.status, cand.confirmed_by, cand.confirmed_at = C.PENDING, staff.name, datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    if cand.status == C.PROPOSED and cand.auto_state in ("observing", "unchecked"):
+        cand.confirmed_by, cand.confirmed_at = staff.name, now
+    else:
+        cand.status, cand.confirmed_by, cand.confirmed_at = C.PENDING, staff.name, now
+        if settings.auto_review_enabled:
+            cand.auto_state, cand.auto_flags, cand.auto_due_at = "manual", None, None
     session.commit()
     return _out(session, cand)
 
@@ -121,10 +135,11 @@ def confirm(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends
 @router.post("/candidates/{candidate_id}/decline", response_model=CandidateOut)
 def decline(candidate_id: uuid.UUID, staff: Staff = Depends(current_staff),
             session: Session = Depends(get_session)) -> CandidateOut:
-    """回复的人觉得不用沉淀。"""
+    """不用沉淀：回复的人觉得不用，或观察中的（等自动收录）有同事觉得不该收。"""
     cand = _get(session, candidate_id)
     _need(cand, C.PROPOSED)
     cand.status, cand.confirmed_by, cand.confirmed_at = C.DECLINED, staff.name, datetime.now(timezone.utc)
+    cand.auto_due_at = None
     session.commit()
     return _out(session, cand)
 

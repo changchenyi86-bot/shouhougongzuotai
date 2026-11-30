@@ -74,6 +74,8 @@ def client(monkeypatch, fake_llm):
     monkeypatch.setattr(worker, "schedule", lambda delay, fn, *args: worker.submit(fn, *args))
     # 测试数据的时间是固定的，不受“只为近期消息生成建议”的限制
     monkeypatch.setattr(settings, "ai_suggest_max_age_minutes", 10**8)
+    # 分级审核默认关掉（老用例测人工确认、审核的流程），tests/test_auto_review.py 里单独打开
+    monkeypatch.setattr(settings, "auto_review_enabled", False)
     with TestClient(app) as c:
         # 工作台接口都要登录：先设一个管理员并登录，Cookie 留在 c 里
         r = c.post("/api/auth/setup", json={"name": "李四", "username": "lisi", "password": "password123"})

@@ -87,6 +87,8 @@ class CandidateBrief(BaseModel):
     id: uuid.UUID
     status: CandidateStatus
     question: str
+    auto_state: str | None = None
+    auto_due_at: datetime | None = None
 
 
 class SuggestionOut(BaseModel):
@@ -543,6 +545,12 @@ class CandidateOut(BaseModel):
     synced_status: str | None
     synced_at: datetime | None
     created_at: datetime
+    # 分级审核
+    auto_state: str | None = Field(default=None, description="unchecked / observing / auto / manual / duplicate")
+    auto_flags: list[str] | None = Field(default=None, description="转人工的原因代码")
+    auto_note: str | None = None
+    auto_related: dict | None = Field(default=None, description="冲突或重复的已有知识 {kind, id, title, answer, relation}")
+    auto_due_at: datetime | None = None
     # 回到会话里的那条消息
     channel: Channel | None = None
     group_id: str | None = None
@@ -598,6 +606,8 @@ class CandidateCounts(BaseModel):
     mine: int = Field(description="AI 建议沉淀、等我（当前登录的人）确认的")
     pending: int = Field(description="等审核的（不含我自己提交的）")
     by_status: dict[str, int]
+    observing: int = Field(default=0, description="观察中、等自动收录的")
+    auto: int = Field(default=0, description="AI 自动收录、在用的")
 
 
 class CardsOut(BaseModel):
