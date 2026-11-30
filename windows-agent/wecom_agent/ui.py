@@ -50,6 +50,10 @@ OWN_LEFT = 0.15
 MENU_ANCHORS = {"复制", "转发", "多选", "收藏", "删除", "引用", "另存为", "翻译", "回复"}  # 右键菜单里常见的项
 RECALL_TOOLBAR_HEIGHT = 0.06  # 输入框上方工具栏占窗口高度的比例；真机可调
 RECALL_IMAGE_SCORE = 0.85  # 图片匹配阈值；真机可调
+# 点了「撤回」后可能弹出的小窗里要点的按钮：二次确认，或第一次撤回时只出一次的说明
+# （「你可以撤回24小时内发送的消息（旧版本不支持此功能）」，点「我知道了」后才真正撤回）
+RECALL_CONFIRM_BUTTONS = ("撤回", "确定", "我知道了", "知道了")
+RECALL_VERIFY_SECONDS = 5.0  # 撤回要等服务器回应，最多看这么久「撤回了一条消息」出没出来
 WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
 RECALL_PAGE_NOTCHES = 5  # 找不到要撤回的消息时，每次往上翻几格滚轮（约大半屏，相邻两屏要有重叠）；真机可调
 RECALL_BOTTOM_NOTCHES = 20  # 每条开始找之前，先往下滚几格回到最新消息（要大于往上翻的总格数）
@@ -999,26 +1003,36 @@ class WeComDriver:
                         if handle not in new_windows:
                             continue
                         buttons = self.ocr.read(new_windows[handle][1])
-                        button = next((ln for ln in buttons if ln.text.strip() in ("撤回", "确定")), None)
+                        log.info("点撤回后弹出小窗：%s", "；".join(ln.text for ln in buttons) or "没有文字")
+                        button = next((ln for ln in buttons if normalize(ln.text) in RECALL_CONFIRM_BUTTONS), None)
                         if button:
                             self.verify_header(rect, group_name)
                             self.gui.click(*button.center)
                             break
-                time.sleep(0.2)
-                self.verify_header(rect, group_name)
-                after = self._grab(box)[0]
-                after_lines = self.ocr.read(box, image=after)
                 margin = max(30, location[3] - location[1])
                 near = lambda ln: location[1] - margin <= ln.center[1] <= location[3] + margin
                 had_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in before_lines)
-                has_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in after_lines)
+                notices_before = sum("撤回了一条消息" in ln.text for ln in before_lines)
                 nearby_box = (box[0], max(box[1], location[1] - margin), box[2],
                               min(box[3], location[3] + margin))
-                nearby_frame = self._grab(nearby_box)[0]
-                still_there = self._locate_recall(nearby_box, nearby_frame, kind, value)
+                # 撤回要等服务器回应，消息不一定马上消失：隔一会儿再看，最多看 RECALL_VERIFY_SECONDS 秒
+                ends = time.monotonic() + RECALL_VERIFY_SECONDS
+                while True:
+                    time.sleep(0.3)
+                    self.verify_header(rect, group_name)
+                    after = self._grab(box)[0]
+                    after_lines = self.ocr.read(box, image=after)
+                    has_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in after_lines)
+                    more_notices = sum("撤回了一条消息" in ln.text for ln in after_lines) > notices_before
+                    nearby_frame = self._grab(nearby_box)[0]
+                    still_there = self._locate_recall(nearby_box, nearby_frame, kind, value)
+                    recalled = ((has_notice and not had_notice) or more_notices
+                                or (differs(before_frame, after) and not still_there))
+                    if recalled or time.monotonic() >= ends:
+                        break
                 if self.cfg.recall_debug:
                     save_screen("recall-after")
-                if not ((has_notice and not had_notice) or (differs(before_frame, after) and not still_there)):
+                if not recalled:
                     raise UIError("点了撤回但没确认撤回成功，请到群里看一下")
                 done.append(label)
                 self._mark(f"确认撤回{label}")

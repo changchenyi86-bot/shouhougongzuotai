@@ -261,15 +261,139 @@ function left(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** 撤回按钮在时限内每秒走一次倒计时 */
-function useNow(active: boolean): number {
+/** 隔 every 毫秒刷新一次当前时间（0 = 不刷新） */
+function useNow(every: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    if (!every) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), every);
     return () => clearInterval(t);
-  }, [active]);
+  }, [every]);
   return now;
+}
+
+const RECALL_TIP = "企业微信的规定：只能撤回 24 小时内发出的消息";
+
+/** 撤回按钮能不能点、还剩多久。最后 10 分钟每秒走倒计时，之前半分钟看一次。 */
+function useRecall(task: SendTask, canRecall: boolean) {
+  const recall = task.recall_status ?? null;
+  const recalling = recall === "queued" || recall === "recalling";
+  const until = task.status === "sent" && task.recall_until ? new Date(task.recall_until).getTime() : null;
+  const watch = !!until && canRecall && !recalling && recall !== "recalled";
+  const [soon, setSoon] = useState(() => !!until && until - Date.now() < 10 * 60_000);
+  const now = useNow(!watch || until! < Date.now() - 60_000 ? 0 : soon ? 1000 : 30_000);
+  useEffect(() => {
+    if (until && !soon && until - now < 10 * 60_000) setSoon(true);
+  }, [until, now, soon]);
+  const open = watch && now < until!;
+  return {
+    recall,
+    recalling,
+    open,
+    over: watch && now >= until!,
+    /** 最后 10 分钟显示倒计时 */
+    countdown: open && until! - now < 10 * 60_000 ? left(until! - now) : null,
+  };
+}
+
+/** 撤回的进度和结果 */
+function RecallBadge({ task, hideRecalled }: { task: SendTask; hideRecalled?: boolean }) {
+  const by = task.agent_label;
+  if (task.status !== "sent" || !task.recall_status) return null;
+  if (task.recall_status === "recalled" && hideRecalled) return null;
+  return {
+    queued: <span className="badge send">等{by ? ` ${by} ` : "发送电脑"}撤回…</span>,
+    recalling: <span className="badge send">{by ? `${by} 正在撤回…` : "发送电脑正在撤回…"}</span>,
+    recalled: <span className="badge warn">已撤回{task.recall_by ? `（${task.recall_by}）` : ""}</span>,
+    partial: <span className="badge err">只撤回了一部分</span>,
+    failed: <span className="badge err">没撤回</span>,
+  }[task.recall_status];
+}
+
+/** 撤回前的确认 */
+function RecallConfirm({
+  busy,
+  open,
+  countdown,
+  onConfirm,
+  onCancel,
+}: {
+  busy: boolean;
+  open: boolean;
+  countdown: string | null;
+  onConfirm: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="confirm-send">
+      <span>
+        撤回这条消息？
+        <small className="confirm-note">
+          发送电脑会在企业微信群里把它撤回，群里会显示「撤回了一条消息」。
+          {countdown && `还剩 ${countdown}，超过就撤不回了。`}
+        </small>
+      </span>
+      <button className="primary" disabled={busy || !open} onClick={onConfirm}>
+        确认撤回
+      </button>
+      <button disabled={busy} onClick={onCancel}>取消</button>
+    </div>
+  );
+}
+
+/** 工作台发出、已在聊天记录里认出来的消息：显示在那条消息下面——谁发的、撤回 */
+function SentFooter({
+  task,
+  busy,
+  canRecall,
+  messageRecalled,
+  onAction,
+  onReedit,
+}: {
+  task: SendTask;
+  busy: boolean;
+  canRecall: boolean;
+  /** 聊天记录里那条已经标了「已撤回」 */
+  messageRecalled: boolean;
+  onAction: (kind: TaskAction) => Promise<ConfirmAgentError | void>;
+  onReedit: () => void;
+}) {
+  const [ask, setAsk] = useState(false);
+  const r = useRecall(task, canRecall);
+  return (
+    <>
+      <div className="outbox-status sent-footer">
+        <span className="sent-by">由 {task.created_by ?? "工作台"} 在工作台发出</span>
+        <RecallBadge task={task} hideRecalled={messageRecalled} />
+        {r.open && !ask && (
+          <button className="link" disabled={busy} onClick={() => setAsk(true)}>
+            撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
+          </button>
+        )}
+        {r.over && <span className="recall-over" title={RECALL_TIP}>已过撤回时间</span>}
+        {r.recall === "recalled" && canRecall && (task.content || task.attachments.length > 0) && (
+          <button className="link" disabled={busy} onClick={onReedit}>重新编辑</button>
+        )}
+        {(r.recall === "failed" || r.recall === "partial") && task.recall_error && (
+          <span className="send-error">{task.recall_error}</span>
+        )}
+        {task.warning && <span className="send-warn">{task.warning}</span>}
+      </div>
+      {ask && (
+        <RecallConfirm
+          busy={busy}
+          open={r.open}
+          countdown={r.countdown}
+          onConfirm={async () => {
+            await onAction("recall");
+            setAsk(false);
+          }}
+          onCancel={() => setAsk(false)}
+        />
+      )}
+    </>
+  );
 }
 
 function OutboxBubble({
@@ -292,11 +416,8 @@ function OutboxBubble({
   const [recallAsk, setRecallAsk] = useState(false);
   const [alt, setAlt] = useState<ConfirmAgentError | null>(null);
   const by = task.agent_label;
-  const recall = task.recall_status ?? null;
-  const recalling = recall === "queued" || recall === "recalling";
-  const until = task.status === "sent" && task.recall_until ? new Date(task.recall_until).getTime() : null;
-  const now = useNow(!!until && canRecall && !recalling && recall !== "recalled" && until > Date.now() - 60_000);
-  const recallOpen = !!until && now < until && canRecall && !recalling && recall !== "recalled";
+  const r = useRecall(task, canRecall);
+  const recall = r.recall;
   const status = {
     queued: <span className="badge send">{by ? `排队等 ${by} 发送` : "排队等待发送"}</span>,
     sending: <span className="badge send">{by ? `${by} 正在发送…` : "发送电脑正在发送…"}</span>,
@@ -305,16 +426,7 @@ function OutboxBubble({
     cancelled: <span className="badge warn">已取消</span>,
     manual: <span className="badge">已手动处理</span>,
   }[task.status];
-  const recallBadge =
-    task.status !== "sent" || !recall
-      ? null
-      : {
-          queued: <span className="badge send">等{by ? ` ${by} ` : "发送电脑"}撤回…</span>,
-          recalling: <span className="badge send">{by ? `${by} 正在撤回…` : "发送电脑正在撤回…"}</span>,
-          recalled: <span className="badge warn">已撤回{task.recall_by ? `（${task.recall_by}）` : ""}</span>,
-          partial: <span className="badge err">只撤回了一部分</span>,
-          failed: <span className="badge err">没撤回</span>,
-        }[recall];
+  const recallBadge = task.status === "sent" && recall ? <RecallBadge task={task} /> : null;
   const needsAction = task.status === "failed" || task.status === "cancelled";
   return (
     <div className={`bubble-row staff outbox ${task.status} ${recall === "recalled" ? "recalled" : ""}`}>
@@ -331,17 +443,13 @@ function OutboxBubble({
         )}
         <div className="outbox-status">
           {recallBadge ?? status}
-          {recallOpen && !recallAsk && (
+          {r.open && !recallAsk && (
             <button className="link" disabled={busy} onClick={() => setRecallAsk(true)}>
-              撤回<span className="recall-left">（还剩 {left(until! - now)}）</span>
+              撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
             </button>
           )}
-          {!!until && now >= until && canRecall && !recalling && recall !== "recalled" && (
-            <span className="recall-over" title="企业微信的规定：有微信用户的群只能撤回 2 分钟内发出的消息（文件 3 小时），只有同事的群 24 小时">
-              已过撤回时间
-            </span>
-          )}
-          {recall === "recalled" && (task.content || task.attachments.length > 0) && (
+          {r.over && <span className="recall-over" title={RECALL_TIP}>已过撤回时间</span>}
+          {recall === "recalled" && canRecall && (task.content || task.attachments.length > 0) && (
             <button className="link" disabled={busy} onClick={onReedit}>重新编辑</button>
           )}
           {(recall === "failed" || recall === "partial") && task.recall_error && (
@@ -363,26 +471,16 @@ function OutboxBubble({
           )}
         </div>
         {recallAsk && (
-          <div className="confirm-send">
-            <span>
-              撤回这条消息？
-              <small className="confirm-note">
-                发送电脑会在企业微信群里把它撤回，群里会显示「撤回了一条消息」。
-                {recallOpen && `还剩 ${left(until! - now)}，超过就撤不回了。`}
-              </small>
-            </span>
-            <button
-              className="primary"
-              disabled={busy || !recallOpen}
-              onClick={async () => {
-                await onAction("recall");
-                setRecallAsk(false);
-              }}
-            >
-              确认撤回
-            </button>
-            <button disabled={busy} onClick={() => setRecallAsk(false)}>取消</button>
-          </div>
+          <RecallConfirm
+            busy={busy}
+            open={r.open}
+            countdown={r.countdown}
+            onConfirm={async () => {
+              await onAction("recall");
+              setRecallAsk(false);
+            }}
+            onCancel={() => setRecallAsk(false)}
+          />
         )}
         {confirming && !alt && (
           <div className="confirm-send">
@@ -879,13 +977,29 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
 
   // 待回复的客户消息：默认处理最新的一条，点气泡上的标签可以换
   const open = useMemo(() => items.filter((i) => i.suggestion && OPEN.includes(i.suggestion.status)), [items]);
+  // 工作台发出的消息在聊天记录里认出来了：撤回等放在那条消息下面（under：消息 id → 任务），不再单独显示一份；
+  // 只认出一部分的（比如文字回来了、图片还没回来）先照旧单独显示，已回来的那几条先不显示（hidden）
+  const sentCopies = useMemo(() => {
+    const shown = new Set(items.map((i) => i.message.id));
+    const under = new Map<string, SendTask>();
+    const hidden = new Set<string>();
+    for (const t of outbox) {
+      const ids = t.message_ids ?? [];
+      if (t.landed) {
+        const last = [...ids].reverse().find((id) => shown.has(id));
+        if (last) under.set(last, t);
+      } else ids.forEach((id) => hidden.add(id));
+    }
+    return { under, hidden, bubbles: outbox.filter((t) => !t.landed) };
+  }, [items, outbox]);
   // 这个群聊天记录里的全部图片（含正在发的），看大图时可以左右切换
   const chatImages = useMemo(
     () =>
-      [...items.map((i) => i.message.attachment), ...(moreAfter ? [] : outbox.flatMap((t) => t.attachments))].filter(
-        (a): a is Attachment => !!a && isImage(a),
-      ),
-    [items, outbox, moreAfter],
+      [
+        ...items.filter((i) => !sentCopies.hidden.has(i.message.id)).map((i) => i.message.attachment),
+        ...(moreAfter ? [] : sentCopies.bubbles.flatMap((t) => t.attachments)),
+      ].filter((a): a is Attachment => !!a && isImage(a)),
+    [items, sentCopies, moreAfter],
   );
   const focus = open.find((i) => i.suggestion!.id === focusId) ?? open[open.length - 1] ?? null;
   const shownIndex = focus ? open.indexOf(focus) : 0;
@@ -1220,39 +1334,54 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     {(i === 0 || day(items[i - 1].message.sent_at) !== day(m.sent_at)) && (
                       <div className="day-sep">{day(m.sent_at)}</div>
                     )}
-                    <div
-                      id={`m-${m.id}`}
-                      className={`bubble-row ${m.from_customer ? "cust" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
-                    >
-                      <Avatar name={m.sender_name} customer={m.from_customer} />
-                      <div className="msg-col">
-                        <SenderLine name={senderName(m)} kind={m.sender_kind} time={hm(m.sent_at)} />
-                        {m.recalled_at && (
-                          <span className="recalled-tag" title={`${hm(m.recalled_at)} 在群里撤回了，群里已经看不到这条`}>
-                            已撤回
-                          </span>
-                        )}
-                        <MessageBody message={m} onChanged={() => refresh()} />
-                        {suggestion?.status === "merged" ? (
-                          <MergedChip
-                            target={mergedTarget(suggestion, sugById)}
-                            focused={!!focus && roundIds.has(m.id)}
-                            onFocus={() => {
-                              const t = mergedTarget(suggestion, sugById);
-                              if (t) setFocusId(t.id);
-                            }}
-                          />
-                        ) : suggestion && (
-                          <SugChip
-                            s={suggestion}
-                            focused={focus?.suggestion?.id === suggestion.id}
-                            onFocus={() => setFocusId(suggestion.id)}
-                            onReopen={() => !busy && reopenOne(suggestion)}
-                            onOpenTicket={onOpenTicket}
-                          />
-                        )}
+                    {!sentCopies.hidden.has(m.id) && (
+                      <div
+                        id={`m-${m.id}`}
+                        className={`bubble-row ${m.from_customer ? "cust" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
+                      >
+                        <Avatar name={m.sender_name} customer={m.from_customer} />
+                        <div className="msg-col">
+                          <SenderLine name={senderName(m)} kind={m.sender_kind} time={hm(m.sent_at)} />
+                          {m.recalled_at && (
+                            <span className="recalled-tag" title={`${hm(m.recalled_at)} 在群里撤回了，群里已经看不到这条`}>
+                              已撤回
+                            </span>
+                          )}
+                          <MessageBody message={m} onChanged={() => refresh()} />
+                          {suggestion?.status === "merged" ? (
+                            <MergedChip
+                              target={mergedTarget(suggestion, sugById)}
+                              focused={!!focus && roundIds.has(m.id)}
+                              onFocus={() => {
+                                const t = mergedTarget(suggestion, sugById);
+                                if (t) setFocusId(t.id);
+                              }}
+                            />
+                          ) : suggestion && (
+                            <SugChip
+                              s={suggestion}
+                              focused={focus?.suggestion?.id === suggestion.id}
+                              onFocus={() => setFocusId(suggestion.id)}
+                              onReopen={() => !busy && reopenOne(suggestion)}
+                              onOpenTicket={onOpenTicket}
+                            />
+                          )}
+                          {sentCopies.under.has(m.id) && (() => {
+                            const t = sentCopies.under.get(m.id)!;
+                            return (
+                              <SentFooter
+                                task={t}
+                                busy={busy}
+                                canRecall={admin || (!!t.created_by && t.created_by === me.name)}
+                                messageRecalled={!!m.recalled_at}
+                                onAction={(k) => taskAction(t, k)}
+                                onReedit={() => reedit(t)}
+                              />
+                            );
+                          })()}
+                        </div>
                       </div>
-                    </div>
+                    )}
                     {endsAt.after.get(i)?.map((e) => (
                       <EndSep key={e.id} end={e} />
                     ))}
@@ -1260,7 +1389,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 ))}
                 {moreAfter && <button className="load-more" onClick={loadNewer}>加载更新的消息</button>}
                 {!moreAfter &&
-                  outbox.map((t) => (
+                  sentCopies.bubbles.map((t) => (
                     <OutboxBubble
                       key={t.id}
                       task={t}

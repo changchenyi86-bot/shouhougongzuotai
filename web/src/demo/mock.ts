@@ -35,8 +35,8 @@ const at = (h: number, m: number) => {
 };
 
 let seq = 0;
-/** 有微信用户的群只能撤回 2 分钟内的消息，按钮比时限早几秒关 */
-const RECALL_MS = 112_000;
+/** 企业微信只能撤回 24 小时内的消息，按钮比时限早一点关 */
+const RECALL_MS = 24 * 3600_000 - 30_000;
 
 // 演示里登录的是管理员李四
 const TEAMS: Team[] = [
@@ -625,11 +625,7 @@ function build(): Room[] {
     finished_at: at(8, 56),
   });
   broker.outbox.push(fresh);
-  setTimeout(function settle() {
-    if (fresh.recall_status === "queued" || fresh.recall_status === "recalling" || Date.now() < new Date(fresh.recall_until!).getTime())
-      return void setTimeout(settle, 2000);
-    landInChat(broker, fresh);
-  }, 2000);
+  landInChat(broker, fresh);
 
   const team = room("wecom", "g5", "售后内部协作群", false, 41);
   say(team, null, 8, 20, "今天值班：李四、王五");
@@ -705,38 +701,37 @@ function membersOf(r: Room): Member[] {
   return [...seen.values(), ...extra.filter((x) => !seen.has(x.id))];
 }
 
-/** 模拟发送电脑：排队 → 发送中 → 已发出 →（过了撤回时间）出现在聊天记录里。 */
+/** 模拟发送电脑：排队 → 发送中 → 已发出 → 几秒后会话存档回来一份，出现在聊天记录里（撤回放到那条下面）。 */
 function deliver(r: Room, task: SendTask, warning: string | null = null) {
   const step = (ms: number, fn: () => void) => setTimeout(() => r.outbox.includes(task) && task.status !== "cancelled" && fn(), ms);
   step(1500, () => (task.status = "sending"));
   step(3500, () => {
     task.status = "sent";
     task.finished_at = new Date().toISOString();
-    task.recall_until = new Date(Date.now() + (r.group.is_external_group ? RECALL_MS : 24 * 3600_000)).toISOString();
+    task.recall_until = new Date(Date.now() + RECALL_MS).toISOString();
     task.warning = warning;
   });
-  const settle = () => {
-    if (!r.outbox.includes(task)) return;
-    const active = task.recall_status === "queued" || task.recall_status === "recalling";
-    if (active || (task.recall_until && Date.now() < new Date(task.recall_until).getTime())) return void setTimeout(settle, 2000);
-    landInChat(r, task);
-  };
-  step(12000, settle);
+  step(7000, () => task.status === "sent" && landInChat(r, task));
 }
 
-/** 发出的消息出现在聊天记录里（撤回了的带上撤回时间） */
+/** 发出的消息从会话存档回来：说话人是发送电脑登录的号 */
 function landInChat(r: Room, task: SendTask) {
-  r.outbox = r.outbox.filter((t) => t !== task);
   const now = new Date().toISOString();
-  const who = { sender_name: task.created_by ?? "李四", recalled_at: task.recall_status === "recalled" ? now : null };
+  const who: Partial<Message> = { sender_name: "数帆小易", sender_id: "xiaoyi", recalled_at: task.recall_status === "recalled" ? now : null };
+  const ids: string[] = [];
   for (const a of task.attachments) {
-    const m = say(r, null, 0, 0, a.mime.startsWith("image/") ? "[图片]" : "[文件]", { ...who, attachment: a });
+    const image = a.mime.startsWith("image/");
+    const m = say(r, null, 0, 0, image ? "[图片]" : "[文件]", { ...who, attachment: a, msg_type: image ? "image" : "file" });
     m.sent_at = m.received_at = task.finished_at ?? now;
+    ids.push(m.id);
   }
   if (task.content) {
     const m = say(r, null, 0, 0, task.content, who);
     m.sent_at = m.received_at = task.finished_at ?? now;
+    ids.push(m.id);
   }
+  task.message_ids = ids;
+  task.landed = true;
 }
 
 /** 模拟发送电脑撤回：等发送电脑 → 撤回中 → 已撤回，回复的那条客户消息回到待回复。 */
@@ -748,6 +743,8 @@ function recallIt(task: SendTask) {
   setTimeout(() => {
     if (task.recall_status !== "recalling") return;
     task.recall_status = "recalled";
+    // 会话存档里随后也有撤回记录：聊天记录里那几条标上已撤回
+    for (const r of rooms) for (const i of r.items) if (task.message_ids?.includes(i.message.id)) i.message.recalled_at = new Date().toISOString();
     const s = task.suggestion_id ? findSuggestion(task.suggestion_id) : undefined;
     if (s && (s.status === "adopted" || s.status === "edited")) {
       Object.assign(s, { status: "ready", handled_by: null, handled_at: null, adoption: null, send_status: null, sent_at: null, delivery: null });

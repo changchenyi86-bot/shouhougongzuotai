@@ -328,20 +328,29 @@ def _ends(session: Session, channel: Channel, group_id: str, limit: int = 100) -
 
 
 def _outbox(session: Session, channel: Channel, group_id: str) -> list[SendTaskOut]:
+    """工作台发出的消息。已发出的：刚发出 3 分钟内的、撤回中或 10 分钟内撤回过的，
+    以及撤回时限内已在聊天记录里认出来的（页面上显示在那条消息下面，不再单独显示一份）。"""
     now = datetime.now(timezone.utc)
     recent = now - timedelta(minutes=3)
-    tasks = session.scalars(
+    tasks = list(session.scalars(
         select(SendTask)
         .where(SendTask.channel == channel, SendTask.group_id == group_id, SendTask.replaced_by.is_(None),
                or_(SendTask.status.in_(send_queue.PENDING),
-                   and_(SendTask.status == SendStatus.SENT, SendTask.finished_at >= recent),
-                   # 撤回中的、10 分钟内撤回过的也留着，能看到结果、能「重新编辑」
                    and_(SendTask.status == SendStatus.SENT,
-                        or_(SendTask.recall_status.in_(send_queue.RECALL_ACTIVE),
-                            SendTask.recall_finished_at >= now - timedelta(minutes=10)))))
+                        SendTask.finished_at >= now - send_queue.RECALL_WINDOW - timedelta(minutes=10)),
+                   and_(SendTask.status == SendStatus.SENT, SendTask.recall_status.in_(send_queue.RECALL_ACTIVE))))
         .order_by(SendTask.created_at)
-    )
-    return [task_out(session, t) for t in tasks]
+    ))
+    landed = send_queue.landed(session, [t for t in tasks if t.status == SendStatus.SENT])
+
+    def keep(t: SendTask) -> bool:
+        if t.status != SendStatus.SENT:
+            return True
+        aware = send_queue._aware
+        return (t.id in landed or t.recall_status in send_queue.RECALL_ACTIVE
+                or (t.finished_at is not None and aware(t.finished_at) >= recent)
+                or (t.recall_finished_at is not None and aware(t.recall_finished_at) >= now - timedelta(minutes=10)))
+    return [task_out(session, t, landed.get(t.id)) for t in tasks if keep(t)]
 
 
 @router.get("/conversation/members", response_model=list[MemberOut])

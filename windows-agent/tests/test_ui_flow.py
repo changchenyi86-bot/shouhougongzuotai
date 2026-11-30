@@ -417,6 +417,56 @@ def test_recall_confirmation_only_clicks_new_window(chat, monkeypatch):
     assert result.ok and chat.recall_clicks == ["确定"]
 
 
+def test_recall_first_time_tip_is_acknowledged(chat, monkeypatch):
+    """第一次撤回时企业微信弹出只出一次的说明，点「我知道了」之后才真正撤回。"""
+    tip_box = (450, 200, 700, 300)
+    tip = {"open": False, "message": None}
+    original_click, original_ocr, original_popups = chat.driver.gui.click, chat.driver.ocr.read, chat.driver._popups
+    def click(x, y):
+        if chat.recall_menu and any(line.center == (x, y) and line.text == "撤回" for line in chat.menu_lines()):
+            tip.update(open=True, message=chat.recall_menu)
+            chat.recall_menu = None
+        elif tip["open"] and (x, y) == (580, 270):
+            tip["message"].update(kind="系统", value="你撤回了一条消息")
+            tip["open"] = False
+            chat.recall_clicks.append("我知道了")
+        else:
+            original_click(x, y)
+    def ocr(box, image=None, like=None):
+        if box == tip_box and tip["open"]:
+            return [OcrLine("你可以撤回24小时内发送的消息（旧版本不支持此功能）", 460, 220, 690, 240),
+                    OcrLine("我知道了", 550, 260, 610, 280)]
+        return original_ocr(box, image, like)
+    monkeypatch.setattr(chat.driver.gui, "click", click)
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+    monkeypatch.setattr(chat.driver, "_popups", lambda: {78: ("Tip", tip_box)} if tip["open"] else original_popups())
+    result = recall_messages(chat, [{"kind": "文字", "value": "123 测试"}], "123 测试")
+    assert result.ok and chat.recall_clicks == ["我知道了"]
+
+
+def test_recall_waits_for_server(chat, monkeypatch):
+    """点了撤回后过一两秒消息才消失，也算撤回成功。"""
+    original_click = chat.driver.gui.click
+    pending = {}
+    def click(x, y):
+        if chat.recall_menu and any(line.center == (x, y) and line.text == "撤回" for line in chat.menu_lines()):
+            pending.update(message=chat.recall_menu, at=ui.time.monotonic())
+            chat.recall_menu = None
+            chat.recall_clicks.append("撤回")
+        else:
+            original_click(x, y)
+    real_grab = chat.driver._grab
+    def grab(box):
+        if pending and ui.time.monotonic() - pending["at"] > 1.5:
+            pending.pop("message").update(kind="系统", value="你撤回了一条消息")
+            pending.clear()
+        return real_grab(box)
+    monkeypatch.setattr(chat.driver.gui, "click", click)
+    monkeypatch.setattr(chat.driver, "_grab", grab)
+    result = recall_messages(chat, [{"kind": "文字", "value": "慢一点"}], "慢一点")
+    assert result.ok and result.recalled == ["文字"]
+
+
 def test_recall_debug_and_timing(chat, monkeypatch, caplog):
     import logging
     tags = []

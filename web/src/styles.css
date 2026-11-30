@@ -2691,6 +2691,9 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
 .outbox.recalled .bubble { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text-3) 60%, transparent); }
 .outbox-status .recall-left { color: var(--text-3); }
 .outbox-status .recall-over { font-size: 12px; color: var(--text-3); cursor: help; }
+/* 工作台发出、已在聊天记录里的那条下面：谁发的、撤回 */
+.outbox-status.sent-footer { margin-top: 2px; gap: 8px; color: var(--text-3); }
+.outbox-status.sent-footer .sent-by { color: var(--text-3); }
 .confirm-send .confirm-note { display: block; margin-top: 2px; color: var(--text-2); font-size: 12px; }
 .recalled-tag {
   margin: 2px 0; padding: 0 6px; border-radius: 4px;
