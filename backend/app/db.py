@@ -38,6 +38,7 @@ _NEW_COLUMNS = {
                     "covers": "JSON", "merged_into": "UUID", "question": "TEXT",
                     "products": "JSON", "product_source": "VARCHAR(16)", "product_reason": "TEXT",
                     "product_override": "JSON", "product_original": "JSON", "product_corrected_by": "VARCHAR(64)",
+                    "images": "JSON",
                     "missed": "VARCHAR(16)", "missed_by": "VARCHAR(64)", "missed_at": "TIMESTAMP WITH TIME ZONE"},
     "eval_results": {"question": "TEXT"},
     "knowledge_candidates": {"ticket_id": "UUID", "legacy_card": "JSON", "auto_state": "VARCHAR(16)", "auto_flags": "JSON", "auto_note": "TEXT",

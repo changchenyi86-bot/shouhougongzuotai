@@ -74,6 +74,16 @@ class FakeMCP:
                 {"card_id": "bi-verified-unrelated", "title": "不相关", "candidate": False, "coverage": 0.1}]}
         elif name == "case_card":
             result = CARD
+        elif name == "image_caption":
+            result = {"file": args["file"], "images": [], "error": "资产中未找到"}
+            if args["file"] == "bi-manual-daochu.md":
+                result = {"images": [
+                    {"sec_title": "导出 Excel", "url": "https://study.sf.163.com/documents/uploads/projects/manual/202211/a.png",
+                     "ocr_text": "导出 | Excel | 当前sheet", "caption": ""},
+                    {"sec_title": "页面设置", "url": "https://study.sf.163.com/documents/uploads/projects/manual/202211/b.png",
+                     "ocr_text": "主题 | 背景色", "caption": "【装饰图】"}]}
+        elif name == "get_article_images":
+            result = {"images": [{"alt": "image", "url": "/documents/uploads/projects/FAQ/16778b3859c8af4b.png"}]}
         elif name == "read_article":
             text = ARTICLE if args["file"] == "bi-faq-cjwt14.md" else f"File not found: {args['file']}"
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1,
@@ -191,6 +201,31 @@ def test_documents_search_pool_and_rerank(mcp, monkeypatch):
     assert fake.calls == 1 and len([k for k in items if k.kind != "card"]) == 3
 
 
+def test_append_links_and_image_urls():
+    faq = knowledge.KnowledgeItem(kind="faq", branch="有数", title="Excel 损坏", source_id="bi-faq-cjwt14.md",
+                                  url="https://study.sf.163.com/documents/read/privatization/cjwt14", cited=True)
+    bug = knowledge.KnowledgeItem(kind="bug", branch="有数", title="内部缺陷", source_id="bi-bug-1.md",
+                                  url="https://overmind-project.netease.com/x", cited=True)
+    out = knowledge.append_links("您好，改名后重新导出即可。", [faq, bug])
+    assert out.endswith("参考文档：\n《Excel 损坏》https://study.sf.163.com/documents/read/privatization/cjwt14")
+    assert "overmind" not in out
+    assert knowledge.append_links(out, [faq]) == out  # 已经有的链接不重复加
+    assert knowledge._image_url("../attachments/202211/x.png", "https://study.sf.163.com/documents/read/manual/abc") == \
+        "https://study.sf.163.com/documents/uploads/projects/manual/202211/x.png"
+    assert knowledge._image_url("http://evil.example/x.png", "") is None
+
+
+def test_pick_images(mcp):
+    items = knowledge.retrieve(MSG["content"])
+    items[1].url = "https://study.sf.163.com/documents/read/manual/daochu"
+    for k in items:
+        k.cited = k.kind in ("manual", "faq")
+    imgs = knowledge.pick_images(knowledge.get_client(), items, "报表导出 Excel 文件损坏，导出当前sheet")
+    # 手册按段落和图里文字挑，装饰图不要；FAQ 没有识别资产时用原文里的图
+    assert [i["url"].rsplit("/", 1)[1] for i in imgs] == ["a.png", "16778b3859c8af4b.png"]
+    assert imgs[0]["doc_title"] == "导出" and imgs[1]["ref"] == "K3"
+
+
 def test_retrieve_skips_small_talk_and_unconfigured(mcp, monkeypatch):
     assert knowledge.retrieve("好的谢谢") == [] and mcp.calls == []
     monkeypatch.setattr(settings, "knowledge_mcp_url", "")
@@ -211,6 +246,34 @@ def test_suggestion_cites_knowledge(client, fake_llm, mcp):
     assert [(k["ref"], k["cited"]) for k in sug["knowledge"]] == [("K1", True), ("K3", True), ("K2", False), ("K4", False)]
     assert "content" not in sug["knowledge"][0]  # 全文不保存
     assert sug["knowledge"][1]["url"].startswith("https://study.sf.163.com/")
+    # 回复末尾附上引用的公开文档链接；引用的 FAQ 里的截图放在建议卡上
+    assert sug["content"].endswith("参考文档：\n《Excel导出后，打开提示Excel文件损坏》"
+                                   "https://study.sf.163.com/documents/read/privatization/cjwt14")
+    assert [i["url"].rsplit("/", 1)[1] for i in sug["images"]] == ["16778b3859c8af4b.png"]
+
+
+def test_doc_image_to_attachment(client, monkeypatch):
+    import httpx as real_httpx
+    from app.api import attachments as api
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return real_httpx.Response(200, content=png, headers={"content-type": "image/png"})
+
+    original = real_httpx.Client
+    monkeypatch.setattr(api.httpx, "Client", lambda **kw: original(transport=real_httpx.MockTransport(handler)))
+    url = "https://study.sf.163.com/documents/uploads/projects/FAQ/16778b3859c8af4b.png"
+    r = client.post("/api/attachments/from-url", json={"url": url})
+    assert r.status_code == 201, r.text
+    att = r.json()
+    assert att["mime"] == "image/png" and att["filename"] == "16778b3859c8af4b.png" and seen == [url]
+    # 只收公开帮助文档上的图片
+    for bad in ("http://169.254.169.254/latest", "https://study.sf.163.com/documents/read/x",
+                "https://study.sf.163.com/documents/uploads/../../etc/passwd"):
+        assert client.post("/api/attachments/from-url", json={"url": bad}).status_code == 422
 
 
 def test_knowledge_failure_still_suggests(client, fake_llm, mcp):

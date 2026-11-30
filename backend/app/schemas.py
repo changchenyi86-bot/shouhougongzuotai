@@ -129,6 +129,7 @@ class SuggestionOut(BaseModel):
         default=None, description="manual 管理员指定 / group 群名 / ai AI 判断 / all 几个都查 / override 技术支持改的")
     product_reason: str | None = None
     product_corrected_by: str | None = None
+    images: list[dict] | None = Field(default=None, description="依据文档里的截图 [{url, section, ref, doc_title, doc_url}]")
     candidate: CandidateBrief | None = None
     ticket_hint: str | None = None
     ticket: TicketReference | None = None

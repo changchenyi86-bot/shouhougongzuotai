@@ -155,6 +155,8 @@ class Suggestion(Base):
     product_original: Mapped[dict | None] = mapped_column(
         JSON, comment="客服改之前的判断 {products, source, reason}，留作评测")
     product_corrected_by: Mapped[str | None] = mapped_column(String(64))
+    images: Mapped[list | None] = mapped_column(
+        JSON, comment="依据文档里的截图 [{url, section, ref, doc_title, doc_url}]，公开帮助文档上的，可随回复发出")
     ticket_hint: Mapped[str | None] = mapped_column(Text)
     ticket_id: Mapped[uuid.UUID | None] = mapped_column()
     ticket: Mapped["Ticket | None"] = relationship(primaryjoin="foreign(Suggestion.ticket_id) == Ticket.id", viewonly=True)
