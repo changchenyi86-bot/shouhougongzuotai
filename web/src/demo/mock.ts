@@ -22,6 +22,7 @@ import type {
 import { handleCustomers } from "./customerMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
+import { handleRepurchase } from "./repurchaseMock";
 
 const at = (h: number, m: number) => {
   const d = new Date();
@@ -845,6 +846,11 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path.startsWith("customers/")) {
     const out = handleCustomers(path, query, method, data, (g) => rooms.find((r) => r.group.group_id === g)?.group.group_name ?? null);
+    if (out !== undefined) return out;
+  }
+
+  if (path.startsWith("ops/repurchase")) {
+    const out = handleRepurchase(path, query, method, data);
     if (out !== undefined) return out;
   }
 

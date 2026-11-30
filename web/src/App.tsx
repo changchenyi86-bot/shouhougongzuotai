@@ -7,7 +7,7 @@ import Login, { Logo } from "./Login";
 import StatsPage from "./StatsPage";
 import TeamSettings from "./TeamSettings";
 import UsagePage from "./UsagePage";
-import OpsDashboard from "./ops/OpsDashboard";
+import OpsHub from "./ops/OpsHub";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
 import UserMenu from "./UserMenu";
 
@@ -34,6 +34,7 @@ const SOON = ["工单", "积分排名"];
 const HASH: Record<Page, string> = { 会话: "", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
 
 function pageFromHash(): Page {
+  if (location.hash === "#repurchase") return "运营看板";
   return PAGES.find((p) => HASH[p] && HASH[p] === location.hash) ?? "会话";
 }
 
@@ -253,7 +254,7 @@ export default function App() {
         {current === "知识库" && <KnowledgePage me={me.name} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}
         {current === "评测" && <EvalPage me={me} notify={notify} />}
-        {current === "运营看板" && <OpsDashboard />}
+        {current === "运营看板" && <OpsHub />}
         {current === "模型用量" && <UsagePage notify={notify} />}
         {current === "团队设置" && <TeamSettings me={me} notify={notify} />}
       </main>
