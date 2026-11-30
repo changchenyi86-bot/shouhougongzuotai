@@ -511,7 +511,8 @@ export const KIND_LABEL: Record<KnowledgeKind, string> = {
 
 export interface Candidate {
   id: string;
-  suggestion_id: string;
+  /** 旧纠错卡导入的候选没有对应的建议，为 null */
+  suggestion_id: string | null;
   status: CandidateStatus;
   title: string;
   question: string;
