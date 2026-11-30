@@ -354,6 +354,9 @@ class SendTaskOut(BaseModel):
     recall_error: str | None = None
     recall_by: str | None = None
     recall_until: datetime | None = None
+    # 已发出的这条在聊天记录（会话存档）里对应的消息；landed=文字和每张图、每个文件都对上了
+    message_ids: list[uuid.UUID] = []
+    landed: bool = False
 
 
 class ConversationEndOut(BaseModel):
@@ -369,7 +372,7 @@ class ConversationOut(BaseModel):
     items: list[InboxItem] = Field(description="按时间从早到晚")
     has_more_before: bool
     has_more_after: bool
-    outbox: list[SendTaskOut] = Field(default=[], description="工作台发出、还没出现在聊天记录里的消息（排队、发送中、失败，及刚发出的）")
+    outbox: list[SendTaskOut] = Field(default=[], description="工作台发出的消息：排队、发送中、失败的，刚发出的，及 24 小时内发出、已在聊天记录里认出来的（landed，显示在那条消息下，能撤回）")
     ends: list[ConversationEndOut] = Field(default=[], description="这个群最近的会话结束记录，按时间从早到晚")
     owner: StaffBrief | None = Field(default=None, description="群负责人")
     mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")

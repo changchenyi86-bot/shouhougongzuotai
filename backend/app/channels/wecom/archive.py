@@ -243,7 +243,11 @@ class ArchiveSyncer:
                                           item.get("seq"), item.get("msgid"), exc)
                             record = None
                     if record is not None and record.get("action") == "recall":
-                        mark_recalled(session, record)
+                        recalled = mark_recalled(session, record)
+                        if recalled is not None:
+                            from app import send_queue  # 避免循环导入
+
+                            send_queue.note_archive_recall(session, recalled)
                     elif record is not None:
                         data = (to_message_in(record, self._group(record["roomid"], record.get("from")))
                                 if record.get("roomid") else None)

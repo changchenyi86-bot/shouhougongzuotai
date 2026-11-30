@@ -11,6 +11,7 @@
 - 发送中太久没回报的任务标记为「结果未知」，不自动重发，由人到群里确认，避免重复发送。
 """
 
+import re
 import uuid
 import time
 from collections import Counter
@@ -22,8 +23,8 @@ from sqlalchemy import and_, delete, distinct, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import (CandidateStatus, Channel, GroupSendAgent, KnowledgeCandidate, Message, QaEntry, Role,
-                        SendAgent, SendMembership, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team)
+from app.models import (Attachment, CandidateStatus, Channel, GroupSendAgent, KnowledgeCandidate, Message,
+                        MessageType, QaEntry, Role, SendAgent, SendMembership, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team)
 
 S = SendStatus
 # 发送还没有结果、需要人跟进的状态：这些建议留在「待处理」里
@@ -577,48 +578,28 @@ def mark_manual(session: Session, sug: Suggestion) -> None:
 # ---------- 撤回已发出的消息 ----------
 #
 # 由发出它的那台发送程序操作企业微信客户端：打开群、找到这几条、右键「撤回」。只有那个号能撤回自己发的消息。
-# 企业微信的规定：含微信用户的群只能撤回 2 分钟内的消息（文件 3 小时），只有企业微信用户的群 24 小时。
-# 工作台分不清外部群里有没有微信用户，外部群一律按 2 分钟算；超时后企业微信的菜单里就没有「撤回」，发送程序会如实报回来。
+# 时限：发送电脑上的企业微信第一次撤回时提示「你可以撤回24小时内发送的消息（旧版本不支持此功能）」，
+# 客户群里也一样（2026-11-30 测试1群实测）。超时后菜单里就没有「撤回」，发送程序会如实报回来。
 
-RECALL_EXTERNAL = timedelta(minutes=2)
-RECALL_FILE = timedelta(hours=3)
-RECALL_INTERNAL = timedelta(hours=24)
-RECALL_MARGIN = timedelta(seconds=8)  # 发送程序打开群、找到消息要几秒，留点余量
+RECALL_WINDOW = timedelta(hours=24)
+RECALL_MARGIN = timedelta(seconds=30)  # 发送程序打开群、找到消息要十几秒，留点余量
 RECALL_CLAIM_TIMEOUT = timedelta(seconds=60)  # 这么久没被领走：发送程序大概离线了
 RECALL_RESULT_TIMEOUT = timedelta(seconds=120)  # 领走后这么久没回报：结果未知
 RECALL_ACTIVE = ("queued", "recalling")
 RECALL_FEATURE = "recall"
 
 
-def _is_external_group(session: Session, channel: Channel, group_id: str) -> bool:
-    flag = session.scalar(select(Message.is_external_group).where(Message.channel == channel, Message.group_id == group_id)
-                          .order_by(Message.sent_at.desc()).limit(1))
-    return True if flag is None else bool(flag)  # 不知道时按外部群（时限最短）算
-
-
 def recall_deadline(session: Session, task: SendTask) -> datetime | None:
     """企业微信最晚能撤回到什么时候。从发送程序开始发的那一刻算（比真正发出早一点，宁可早不可晚）。"""
     if task.status != S.SENT or task.channel not in SUPPORTED_CHANNELS:
         return None
-    start = _aware(task.claimed_at or task.finished_at or task.created_at)
-    if not _is_external_group(session, task.channel, task.group_id):
-        return start + RECALL_INTERNAL
-    only_files = not task.content.strip() and bool(task.attachment_ids) and not any(
-        m.startswith("image/") for m in _attachment_mimes(session, task))
-    return start + (RECALL_FILE if only_files else RECALL_EXTERNAL)
+    return _aware(task.claimed_at or task.finished_at or task.created_at) + RECALL_WINDOW
 
 
 def recall_until(session: Session, task: SendTask) -> datetime | None:
     """工作台上「撤回」按钮能点到什么时候（比企业微信的时限早几秒）。"""
     deadline = _aware(task.recall_deadline) if task.recall_deadline else recall_deadline(session, task)
     return deadline - RECALL_MARGIN if deadline else None
-
-
-def _attachment_mimes(session: Session, task: SendTask) -> list[str]:
-    from app.models import Attachment
-
-    ids = [uuid.UUID(a) for a in task.attachment_ids or []]
-    return list(session.scalars(select(Attachment.mime).where(Attachment.id.in_(ids)))) if ids else []
 
 
 def can_recall(staff: Staff, task: SendTask) -> bool:
@@ -642,7 +623,7 @@ def request_recall(session: Session, task: SendTask, staff: Staff) -> None:
         raise ReportConflict("已经撤回了")
     deadline = recall_deadline(session, task)
     if deadline is None or _now() > deadline - RECALL_MARGIN:
-        raise ReportConflict("已超过企业微信的撤回时间（有微信用户的群只能撤回 2 分钟内发出的消息），撤不回了")
+        raise ReportConflict("已超过企业微信的撤回时间（只能撤回 24 小时内发出的消息），撤不回了")
     agent = session.get(SendAgent, task.agent_id) if task.agent_id else None
     if agent is None or not is_online(agent):
         raise ReportConflict(f"发这条的发送电脑（{label(agent) if agent else task.agent_id or '未知'}）不在线，"
@@ -724,6 +705,8 @@ def report_recall(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool,
         raise ReportConflict("这条不是由该发送程序发出的")
     recalled = list(recalled or [])
     status = "recalled" if ok else ("partial" if recalled else "failed")
+    if task.recall_status == "recalled":
+        return task  # 会话存档里已经看到撤回了（发送程序没认出来时也以它为准），迟到的回报不再改
     if task.recall_status == "recalling" or (task.recall_status == "failed" and status != "failed"):
         task.recall_status, task.recall_finished_at = status, _now()
         task.recall_error = None if ok else (error or "没有撤回")
@@ -758,3 +741,127 @@ def _after_recall(session: Session, task: SendTask) -> None:
     session.execute(delete(KnowledgeCandidate).where(KnowledgeCandidate.suggestion_id == sug.id,
                                                      KnowledgeCandidate.status.in_(UNREVIEWED)))
 
+
+
+# ---------- 发出的消息在聊天记录（会话存档）里是哪几条 ----------
+#
+# 工作台发出的消息过几秒会从会话存档回来一份，说话人是发送电脑登录的号。认出来以后：
+# - 会话页不再把「刚发出」的那条和存档回来的那条各显示一次；
+# - 存档里有这几条的撤回记录时，以它为准标成已撤回（发送程序没认出撤回成功、或有人直接在企业微信里撤回的）。
+
+LAND_BEFORE = timedelta(seconds=30)  # 两边时钟可能差一点
+LAND_AFTER = timedelta(minutes=10)
+
+
+def _squash(text: str | None) -> str:
+    """比较内容时去掉所有空白（@ 人后面企业微信会加特殊空格）。"""
+    return re.sub(r"\s+", "", text or "")
+
+
+@dataclass
+class Landed:
+    messages: list[Message]
+    complete: bool  # 文字、每张图、每个文件都找到了
+
+
+def _land_window(task: SendTask) -> tuple[datetime, datetime]:
+    start = _aware(task.claimed_at or task.created_at)
+    return start - LAND_BEFORE, _aware(task.finished_at or task.claimed_at or task.created_at) + LAND_AFTER
+
+
+def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
+    """这些已发出的任务在会话存档里各对应哪几条消息。同一条消息只认给一个任务（按发出先后）。"""
+    from app.channels.wecom.archive import sender_kind
+
+    sent = sorted((t for t in tasks if t.status == S.SENT and t.channel == Channel.WECOM),
+                  key=lambda t: _aware(t.claimed_at or t.created_at))
+    if not sent:
+        return {}
+    out: dict[uuid.UUID, Landed] = {}
+    groups: dict[tuple[Channel, str], list[SendTask]] = {}
+    for t in sent:
+        groups.setdefault((t.channel, t.group_id), []).append(t)
+    agents = {a.agent_id: a for a in session.scalars(
+        select(SendAgent).where(SendAgent.agent_id.in_({t.agent_id for t in sent if t.agent_id})))}
+    att_ids = {uuid.UUID(a) for t in sent for a in t.attachment_ids or []}
+    atts = {a.id: a for a in session.scalars(select(Attachment).where(Attachment.id.in_(att_ids)))} if att_ids else {}
+    for (channel, group_id), group_tasks in groups.items():
+        lo = min(_land_window(t)[0] for t in group_tasks)
+        hi = max(_land_window(t)[1] for t in group_tasks)
+        msgs = list(session.scalars(
+            select(Message).where(Message.channel == channel, Message.group_id == group_id,
+                                  Message.sent_at >= lo, Message.sent_at <= hi)
+            .order_by(Message.sent_at, Message.received_at)))
+        used: set[uuid.UUID] = set()
+        for t in group_tasks:
+            start, end = _land_window(t)
+            account = agents[t.agent_id].account_id if t.agent_id in agents else None
+            pool = [m for m in msgs if start <= _aware(m.sent_at) <= end and m.id not in used
+                    and (m.sender_id == account if account else sender_kind(m.sender_id) == "internal")]
+            found: list[Message] = []
+            complete = True
+            parts: list[tuple[str, object]] = [("att", atts.get(uuid.UUID(a))) for a in t.attachment_ids or []]
+            if t.content.strip():
+                parts.append(("text", _squash(t.content)))
+            for kind, value in parts:
+                hit = _pick(pool, kind, value, found)
+                if hit is None:
+                    complete = False
+                else:
+                    found.append(hit)
+            used.update(m.id for m in found)
+            if found:
+                found.sort(key=lambda m: (_aware(m.sent_at), m.received_at))
+                out[t.id] = Landed(found, complete)
+    return out
+
+
+def _pick(pool: list[Message], kind: str, value, taken: list[Message]) -> Message | None:
+    free = [m for m in pool if m not in taken]
+    if kind == "text":
+        return next((m for m in free if m.msg_type == MessageType.TEXT and _squash(m.content) == value), None)
+    att: Attachment | None = value  # type: ignore[assignment]
+    if att is None:
+        return None
+    is_image = att.mime.startswith("image/")
+    types = (MessageType.IMAGE,) if is_image else (MessageType.FILE, MessageType.VIDEO)
+    same = [m for m in free if m.msg_type in types]
+    exact = next((m for m in same if m.attachment is not None and (
+        m.attachment.sha256 == att.sha256 or (not is_image and m.attachment.filename == att.filename))), None)
+    if exact is not None or not is_image:
+        return exact or next((m for m in same if not is_image and att.filename and att.filename in (m.content or "")), None)
+    # 图片在企业微信里可能被重新压缩、存档回来的图片也要过一会儿才下载完：按先后认还没下载或对不上的那张
+    return next((m for m in same if m.attachment is None or m.attachment.sha256 != att.sha256), None)
+
+
+def note_archive_recall(session: Session, msg: Message) -> SendTask | None:
+    """会话存档里看到我们发的某条被撤回了：对应的发送任务以此为准（不提交）。
+
+    发送程序点了撤回但没认出成功、或同事直接在企业微信里撤回的，工作台都能显示成已撤回，
+    这条回复的客户消息也回到待回复。
+    """
+    if msg.channel != Channel.WECOM:
+        return None
+    at = _aware(msg.sent_at)
+    tasks = list(session.scalars(
+        select(SendTask).where(SendTask.channel == msg.channel, SendTask.group_id == msg.group_id,
+                               SendTask.status == S.SENT,
+                               SendTask.created_at >= at - LAND_AFTER - timedelta(minutes=10),
+                               SendTask.created_at <= at + LAND_BEFORE)))
+    match = landed(session, tasks)
+    task = next((t for t in tasks if t.id in match and msg in match[t.id].messages), None)
+    if task is None or task.recall_status == "recalled":
+        return task
+    parts = match[task.id]
+    gone = [m for m in parts.messages if m.recalled_at is not None]
+    text_gone = any(m.msg_type == MessageType.TEXT for m in gone)
+    status = "recalled" if parts.complete and len(gone) == len(parts.messages) else "partial"
+    if task.recall_status in RECALL_ACTIVE and status == "partial":
+        return task  # 发送程序还在一条条撤，等它回报
+    if task.recall_status == "partial" and status == "partial":
+        return task
+    task.recall_status, task.recall_finished_at = status, _now()
+    task.recall_error = None if status == "recalled" else "只撤回了一部分，请到群里看一下"
+    if text_gone or (not task.content.strip() and gone):
+        _after_recall(session, task)
+    return task
