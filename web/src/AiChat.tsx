@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { fetchChat, sendChat, type ChatTurn, type Suggestion } from "./api";
 import CopyButton from "./CopyButton";
+import { clipboardFiles } from "./clipboard";
 
 interface Props {
   suggestion: Suggestion;
@@ -11,6 +12,8 @@ interface Props {
   onFilled: (id: string) => void;
   /** 不填要求直接点：整条建议重新生成（原来的「重新生成」），没有建议可换时不传 */
   onRegenerate?: () => void;
+  /** 在小窗里粘的截图、文件：交给下方输入框，和回复一起发 */
+  onPasteFiles?: (files: File[]) => void;
   notify: (text: string) => void;
 }
 
@@ -18,7 +21,7 @@ interface Props {
  * 建议卡「修改」打开的小窗：技术支持说怎么改（或自己的方案、要点），AI 写成可以发给客户的回复，可以多轮修改。
  * 什么都不填直接点按钮就是「换一版」：整条建议重新生成。只给技术支持看。
  */
-export default function AiChat({ suggestion, onFill, filledId, onFilled, onRegenerate, notify }: Props) {
+export default function AiChat({ suggestion, onFill, filledId, onFilled, onRegenerate, onPasteFiles, notify }: Props) {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState<string | null>(null); // 刚发给 AI、还在等回复的话
@@ -130,6 +133,12 @@ export default function AiChat({ suggestion, onFill, filledId, onFilled, onRegen
           }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={(e) => {
+            const list = clipboardFiles(e.clipboardData);
+            if (!list.length || !onPasteFiles) return; // 文字照常粘
+            e.preventDefault();
+            onPasteFiles(list);
+          }}
         />
         {redo ? (
           <button
