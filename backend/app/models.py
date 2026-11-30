@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
@@ -239,6 +239,7 @@ class SendAgent(Base):
     features: Mapped[list | None] = mapped_column(JSON, comment="发送程序会做的事（领任务时报上来的），如 mentions、recall")
     unready_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ep_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     account_id: Mapped[str | None] = mapped_column(String(128))
     account_name: Mapped[str | None] = mapped_column(String(128))
     account_source: Mapped[str | None] = mapped_column(String(16))
@@ -900,3 +901,28 @@ class TicketRead(Base):
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)
     staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class EpJob(Base):
+    __tablename__ = "ep_jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    method: Mapped[str] = mapped_column(String(8))
+    path: Mapped[str] = mapped_column(String(512))
+    params: Mapped[dict | None] = mapped_column(JSON)
+    json_body: Mapped[object | None] = mapped_column(JSON)
+    form: Mapped[dict | None] = mapped_column(JSON)
+    files: Mapped[list | None] = mapped_column(JSON)
+    email: Mapped[str | None] = mapped_column(String(128))
+    purpose: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(16), index=True, default="queued")
+    agent_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    response_type: Mapped[str | None] = mapped_column(String(128))
+    response_body: Mapped[str | None] = mapped_column(Text)
+    response_base64: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer)

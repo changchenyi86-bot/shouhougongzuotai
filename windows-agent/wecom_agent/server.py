@@ -43,8 +43,9 @@ class Task:
 
 
 class Server:
-    def __init__(self, cfg: ServerConfig, timeout: float = 15):
+    def __init__(self, cfg: ServerConfig, timeout: float = 15, ep_enabled: bool = False):
         self.cfg, self.timeout = cfg, timeout
+        self.features = FEATURES + (["ep"] if ep_enabled else [])
 
     def _post(self, path: str, body: dict, timeout: float | None = None) -> dict:
         raw = self._request(path, json.dumps(body, ensure_ascii=False).encode("utf-8"), timeout)
@@ -77,7 +78,7 @@ class Server:
 
     def claim(self, wait: float = 0) -> tuple[Task | None, float]:
         """领取下一条任务。wait > 0 时请工作台最多留着这次请求 wait 秒：一有任务马上返回。"""
-        data = self._post("/api/agent/claim", {"agent_id": self.cfg.agent_id, "wait": wait, "features": FEATURES},
+        data = self._post("/api/agent/claim", {"agent_id": self.cfg.agent_id, "wait": wait, "features": self.features},
                           timeout=self.timeout + wait)
         t, kind = data.get("task"), "send"
         if not t and data.get("recall"):
@@ -112,3 +113,13 @@ class Server:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self._request(f"/api/agent/attachments/{att.id}"))
         return path
+
+    def ep_claim(self, wait: float = 20) -> dict | None:
+        return self._post('/api/agent/ep/claim', {'agent_id': self.cfg.agent_id, 'wait': wait}, timeout=self.timeout + wait).get('job')
+
+    def ep_file(self, job_id: str, index: int) -> bytes:
+        from urllib.parse import quote
+        return self._request(f'/api/agent/ep/jobs/{job_id}/files/{index}?agent_id={quote(self.cfg.agent_id, safe="")}')
+
+    def ep_result(self, job_id: str, result: dict) -> None:
+        self._post(f'/api/agent/ep/jobs/{job_id}/result', {'agent_id': self.cfg.agent_id, **result})
