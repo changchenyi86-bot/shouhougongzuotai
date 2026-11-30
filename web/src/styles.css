@@ -2434,3 +2434,15 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
 
 /* 运营看板顶部的两页切换 */
 .ops-hub-tabs { display: flex; margin: 0 0 12px; }
+
+/* 撤回 */
+.outbox.recalled .bubble, .bubble-row.recalled .bubble { opacity: .5; }
+.outbox.recalled .bubble { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text-3) 60%, transparent); }
+.outbox-status .recall-left { color: var(--text-3); }
+.outbox-status .recall-over { font-size: 12px; color: var(--text-3); cursor: help; }
+.confirm-send .confirm-note { display: block; margin-top: 2px; color: var(--text-2); font-size: 12px; }
+.recalled-tag {
+  margin: 2px 0; padding: 0 6px; border-radius: 4px;
+  font-size: 11px; line-height: 18px; background: var(--warn-soft); color: var(--warn); cursor: help;
+}
+

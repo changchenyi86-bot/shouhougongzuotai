@@ -278,7 +278,7 @@ def test_claim_wait_gives_up_after_wait_seconds(sending, monkeypatch):
     monkeypatch.setattr(sending_api, "_nap", nap)
     _online(sending)
     r = sending.post("/api/agent/claim", headers=AUTH, json={"agent_id": "pc1", "wait": 2})
-    assert r.status_code == 200 and r.json() == {"task": None, "retry_after": 0}
+    assert r.status_code == 200 and r.json() == {"task": None, "recall": None, "retry_after": 0}
     assert 2 <= clock[0] < 2.2
     # 等待时间有上限，免得一个请求挂太久
     assert sending.post("/api/agent/claim", headers=AUTH, json={"agent_id": "pc1", "wait": 300}).status_code == 422

@@ -27,6 +27,8 @@ export interface Message {
   sender_kind: SenderKind;
   attachment: Attachment | null;
   media_error: string | null;
+  /** 发的人在群里撤回了这条 */
+  recalled_at?: string | null;
 }
 
 export type ExtractStatus = "pending" | "done" | "failed" | "skipped";
@@ -356,6 +358,12 @@ export interface SendTask {
   created_by: string | null;
   created_at: string;
   finished_at: string | null;
+  /** 撤回：等发送电脑来领 / 撤回中 / 已撤回 / 撤回了一部分 / 没撤回 */
+  recall_status?: "queued" | "recalling" | "recalled" | "partial" | "failed" | null;
+  recall_error?: string | null;
+  recall_by?: string | null;
+  /** 这之前能点撤回（企业微信的时限：有微信用户的群 2 分钟，只有同事的群 24 小时） */
+  recall_until?: string | null;
 }
 
 /** 一次结束会话的记录 */
@@ -441,6 +449,8 @@ export const resendTask = (id: string, agentId?: string) =>
   post<SendTask>(`/api/send-tasks/${id}/resend`, agentId ? { agent_id: agentId } : {});
 export const cancelTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/cancel`);
 export const dismissTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/mark-manual-sent`);
+/** 撤回已发出的消息（发这条的人和管理员才能点），由发出它的发送电脑在企业微信里右键撤回 */
+export const recallTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/recall`);
 export const fetchMedia = (messageId: string) => post<Message>(`/api/messages/${messageId}/fetch-media`);
 
 export function fetchConversation(

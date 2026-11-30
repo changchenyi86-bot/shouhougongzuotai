@@ -282,6 +282,29 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
 # ---------- 撤回 ----------
 
 
+def test_recall_matching_text_blocks():
+    from wecom_agent.matching import find_text_block
+    from wecom_agent.ui import OcrLine
+
+    lines = [OcrLine("第一行", 500, 10, 700, 30), OcrLine("第二行🙂", 500, 32, 700, 52),
+             OcrLine("第一行第二行", 500, 100, 700, 120)]
+    assert find_text_block(lines, "第一行\n第二行") == (500, 100, 700, 120)
+    assert find_text_block(lines[:2], "第一行\n第二行") == (500, 10, 700, 52)
+    assert find_text_block([OcrLine("你好啊", 1, 1, 20, 20)], "你好") is None
+    assert find_text_block([OcrLine("@张三你好", 1, 1, 20, 20)], "@张三 你好")
+
+
+def test_recall_matching_file_name():
+    from wecom_agent.matching import find_file_name
+    from wecom_agent.ui import OcrLine
+
+    lines = [OcrLine("年度...报告.xlsx", 500, 10, 700, 30),
+             OcrLine("年度…报告.xlsx", 500, 50, 700, 70),
+             OcrLine("年度…报告.xls", 500, 90, 700, 110)]
+    assert find_file_name(lines, "年度财务报告.xlsx") == (500, 50, 700, 70)
+    assert find_file_name(lines, "年度财务报告.pdf") is None
+
+
 def test_claim_reads_recall_and_reports_recall_result(monkeypatch):
     from wecom_agent.config import ServerConfig
     from wecom_agent.server import Server

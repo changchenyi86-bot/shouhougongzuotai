@@ -76,6 +76,8 @@ interface Props {
   alerts?: string[];
   /** 管理员可以改这个群的主发送号 */
   admin?: boolean;
+  /** 撤回后「重新编辑」：把撤回的内容放回输入框（seq 变了才放） */
+  refill?: { text: string; attachments: Attachment[]; suggestionId: string | null; seq: number } | null;
 }
 
 /** 本组的发送号发不了，问同事要不要改用别组在群里的号（不静默换组） */
@@ -115,6 +117,23 @@ export default function Composer(props: Props) {
   const backdrop = useRef<HTMLDivElement>(null);
   const caretMark = useRef<HTMLSpanElement>(null);
   const inputBox = useRef<HTMLDivElement>(null);
+
+  // 撤回后「重新编辑」：文字和图片、文件放回输入框，关联到正在处理的客户消息
+  const refill = props.refill;
+  useEffect(() => {
+    if (!refill) return;
+    setText(refill.text);
+    setFiles(refill.attachments.map((att) => ({ key: ++seq.current, name: att.filename, att })));
+    setBasis(refill.text ? "typed" : null);
+    setFilledChat(null);
+    setConfirming(false);
+    // 撤回的是回复某条客户消息的：那条已回到待回复，重新发出时仍记为回复它；直接在会话里发的不关联
+    const same = !!refill.suggestionId && focus?.suggestion?.id === refill.suggestionId;
+    setLinked(same ? focus : null);
+    setUnlinked(!refill.suggestionId);
+    textInput.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refill?.seq]);
 
   useEffect(() => {
     if (!canMention) return;

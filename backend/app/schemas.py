@@ -44,6 +44,7 @@ class MessageOut(MessageIn):
     raw: dict | None = Field(default=None, exclude=True)
     attachment: AttachmentOut | None = None
     media_error: str | None = None
+    recalled_at: datetime | None = Field(default=None, description="发的人在群里撤回了这条")
 
     @computed_field
     @property
@@ -261,9 +262,30 @@ class AgentTask(BaseModel):
     created_at: datetime
 
 
+class AgentRecall(BaseModel):
+    """撤回之前发出的这几条：内容、图片文件和发送时一样，按发送时的顺序（先附件后文字）。"""
+
+    id: uuid.UUID
+    group_name: str
+    content: str
+    attachments: list[AttachmentOut]
+    mentions: list[MentionIn] = []
+    sent_at: datetime | None = Field(description="当初发出的时间")
+    deadline: datetime | None = Field(description="企业微信最晚能撤回到什么时候（估的）")
+
+
 class AgentClaimOut(BaseModel):
     task: AgentTask | None
+    recall: AgentRecall | None = Field(default=None, description="要撤回的消息（只给会撤回的新版发送程序）")
     retry_after: float = Field(description="没有任务或需要限速时，建议多少秒后再领取")
+
+
+class AgentRecallResultIn(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=64)
+    ok: bool = Field(description="这次发出的几条都撤回了")
+    error: str | None = Field(default=None, max_length=2000)
+    recalled: list[str] = Field(default=[], max_length=50, description="撤回了的部分，如「文字」「图片「a.png」」")
+    reason: str | None = Field(default=None, max_length=32, description="expired / not_found / group_not_found")
 
 
 class AgentResultIn(BaseModel):
@@ -315,6 +337,11 @@ class SendTaskOut(BaseModel):
     created_by: str | None
     created_at: datetime
     finished_at: datetime | None
+    # 撤回：queued / recalling / recalled / partial / failed；recall_until 之前（发出后企业微信允许的时间内）能点撤回
+    recall_status: str | None = None
+    recall_error: str | None = None
+    recall_by: str | None = None
+    recall_until: datetime | None = None
 
 
 class ConversationEndOut(BaseModel):

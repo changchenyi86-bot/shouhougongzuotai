@@ -22,8 +22,8 @@ from sqlalchemy import and_, delete, distinct, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import (Channel, GroupSendAgent, Message, SendAgent, SendMembership, SendStatus, SendTask,
-                        Staff, Suggestion, Team)
+from app.models import (CandidateStatus, Channel, GroupSendAgent, KnowledgeCandidate, Message, QaEntry, Role,
+                        SendAgent, SendMembership, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team)
 
 S = SendStatus
 # 发送还没有结果、需要人跟进的状态：这些建议留在「待处理」里
@@ -386,6 +386,7 @@ def expire_stale(session: Session) -> None:
         task.status, task.finished_at, task.timed_out = S.FAILED, now, True
         task.error = "发送程序一直没有回报结果，可能发出了也可能没有。请先到企业微信群里看一下，确认没发出再重新发送，避免重复"
         _sync(session, task)
+    expire_recalls(session)
     session.commit()
 
 
@@ -571,3 +572,187 @@ def cancel(session: Session, sug: Suggestion) -> None:
 
 def mark_manual(session: Session, sug: Suggestion) -> None:
     dismiss_task(session, _latest_or_conflict(session, sug))
+
+
+# ---------- 撤回已发出的消息 ----------
+#
+# 由发出它的那台发送程序操作企业微信客户端：打开群、找到这几条、右键「撤回」。只有那个号能撤回自己发的消息。
+# 企业微信的规定：含微信用户的群只能撤回 2 分钟内的消息（文件 3 小时），只有企业微信用户的群 24 小时。
+# 工作台分不清外部群里有没有微信用户，外部群一律按 2 分钟算；超时后企业微信的菜单里就没有「撤回」，发送程序会如实报回来。
+
+RECALL_EXTERNAL = timedelta(minutes=2)
+RECALL_FILE = timedelta(hours=3)
+RECALL_INTERNAL = timedelta(hours=24)
+RECALL_MARGIN = timedelta(seconds=8)  # 发送程序打开群、找到消息要几秒，留点余量
+RECALL_CLAIM_TIMEOUT = timedelta(seconds=60)  # 这么久没被领走：发送程序大概离线了
+RECALL_RESULT_TIMEOUT = timedelta(seconds=120)  # 领走后这么久没回报：结果未知
+RECALL_ACTIVE = ("queued", "recalling")
+RECALL_FEATURE = "recall"
+
+
+def _is_external_group(session: Session, channel: Channel, group_id: str) -> bool:
+    flag = session.scalar(select(Message.is_external_group).where(Message.channel == channel, Message.group_id == group_id)
+                          .order_by(Message.sent_at.desc()).limit(1))
+    return True if flag is None else bool(flag)  # 不知道时按外部群（时限最短）算
+
+
+def recall_deadline(session: Session, task: SendTask) -> datetime | None:
+    """企业微信最晚能撤回到什么时候。从发送程序开始发的那一刻算（比真正发出早一点，宁可早不可晚）。"""
+    if task.status != S.SENT or task.channel not in SUPPORTED_CHANNELS:
+        return None
+    start = _aware(task.claimed_at or task.finished_at or task.created_at)
+    if not _is_external_group(session, task.channel, task.group_id):
+        return start + RECALL_INTERNAL
+    only_files = not task.content.strip() and bool(task.attachment_ids) and not any(
+        m.startswith("image/") for m in _attachment_mimes(session, task))
+    return start + (RECALL_FILE if only_files else RECALL_EXTERNAL)
+
+
+def recall_until(session: Session, task: SendTask) -> datetime | None:
+    """工作台上「撤回」按钮能点到什么时候（比企业微信的时限早几秒）。"""
+    deadline = _aware(task.recall_deadline) if task.recall_deadline else recall_deadline(session, task)
+    return deadline - RECALL_MARGIN if deadline else None
+
+
+def _attachment_mimes(session: Session, task: SendTask) -> list[str]:
+    from app.models import Attachment
+
+    ids = [uuid.UUID(a) for a in task.attachment_ids or []]
+    return list(session.scalars(select(Attachment.mime).where(Attachment.id.in_(ids)))) if ids else []
+
+
+def can_recall(staff: Staff, task: SendTask) -> bool:
+    """发这条的人和管理员能撤回。"""
+    return staff.role == Role.ADMIN or (task.created_by is not None and task.created_by == staff.name)
+
+
+def request_recall(session: Session, task: SendTask, staff: Staff) -> None:
+    """同事在工作台点了撤回（已确认）：排进发出它的那台发送程序的撤回任务里。调用方负责 commit。"""
+    if task.status in (S.QUEUED,):
+        raise ReportConflict("这条还在排队，没有发出，点「取消发送」就行")
+    if task.status == S.SENDING:
+        raise ReportConflict("这条正在发送，发完才能撤回")
+    if task.status != S.SENT:
+        raise ReportConflict("这条没有自动发出，不用撤回")
+    if not can_recall(staff, task):
+        raise SendRejected(f"只有发这条的人（{task.created_by or '未知'}）或管理员能撤回")
+    if task.recall_status in RECALL_ACTIVE:
+        raise ReportConflict("正在撤回，请稍等")
+    if task.recall_status == "recalled":
+        raise ReportConflict("已经撤回了")
+    deadline = recall_deadline(session, task)
+    if deadline is None or _now() > deadline - RECALL_MARGIN:
+        raise ReportConflict("已超过企业微信的撤回时间（有微信用户的群只能撤回 2 分钟内发出的消息），撤不回了")
+    agent = session.get(SendAgent, task.agent_id) if task.agent_id else None
+    if agent is None or not is_online(agent):
+        raise ReportConflict(f"发这条的发送电脑（{label(agent) if agent else task.agent_id or '未知'}）不在线，"
+                             "没法自动撤回，请到企业微信里手动撤回")
+    if RECALL_FEATURE not in (agent.features or []):
+        raise ReportConflict(f"发送电脑（{label(agent)}）上的发送程序是旧版本，还不会撤回，请到企业微信里手动撤回，"
+                             "并更新发送程序")
+    if not is_ready(agent):
+        raise ReportConflict(f"发送电脑（{label(agent)}）上的企业微信现在用不了（{agent.detail or '未就绪'}），"
+                             "请到企业微信里手动撤回")
+    task.recall_status, task.recall_by, task.recall_error = "queued", staff.name, None
+    task.recall_deadline, task.recall_requested_at = deadline, _now()
+    task.recall_claimed_at = task.recall_finished_at = None
+
+
+def note_features(session: Session, agent_id: str, features: list[str] | None) -> None:
+    """记下发送程序会做的事（领任务时报上来的），工作台据此判断它会不会撤回。"""
+    agent = session.get(SendAgent, agent_id)
+    if agent is not None and (agent.features or []) != list(features or []):
+        agent.features = list(features or [])
+        session.commit()
+
+
+def has_recall(session: Session, agent_id: str) -> bool:
+    return session.scalar(select(SendTask.id).where(SendTask.recall_status == "queued", SendTask.agent_id == agent_id)
+                          .limit(1)) is not None
+
+
+def claim_recall(session: Session, agent_id: str, features: list[str] | None) -> SendTask | None:
+    """发送程序领撤回任务（比发送任务优先，也不受两次发送的间隔限制：撤回有时限，而且不是在群里发消息）。"""
+    if RECALL_FEATURE not in (features or []):
+        return None
+    task = session.scalar(
+        select(SendTask).where(SendTask.recall_status == "queued", SendTask.agent_id == agent_id)
+        .order_by(SendTask.recall_requested_at).limit(1).with_for_update(skip_locked=True))
+    if task is None:
+        return None
+    claimed = session.execute(
+        update(SendTask).where(SendTask.id == task.id, SendTask.recall_status == "queued")
+        .values(recall_status="recalling", recall_claimed_at=_now())
+    ).rowcount
+    if not claimed:
+        session.rollback()
+        return None
+    session.commit()
+    session.refresh(task)
+    return task
+
+
+def expire_recalls(session: Session) -> None:
+    """一直没被领走、或领走后一直没回报的撤回任务，标记为没撤回（不提交）。"""
+    now = _now()
+    for task in session.scalars(select(SendTask).where(SendTask.recall_status.in_(RECALL_ACTIVE))
+                                .with_for_update(skip_locked=True)).all():
+        if task.recall_status == "queued":
+            deadline = _aware(task.recall_deadline) if task.recall_deadline else None
+            if deadline is not None and now > deadline:
+                error = "发送电脑没来得及撤回，已超过企业微信的撤回时间，没有撤回"
+            elif now - _aware(task.recall_requested_at) > RECALL_CLAIM_TIMEOUT:
+                error = "发送电脑一直没来领撤回任务（可能离线了），没有撤回。请到企业微信里看一下，需要的话手动撤回"
+            else:
+                continue
+        elif now - _aware(task.recall_claimed_at) > RECALL_RESULT_TIMEOUT:
+            error = "发送程序一直没有回报撤回结果，可能撤回了也可能没有，请到企业微信群里看一下"
+        else:
+            continue
+        task.recall_status, task.recall_error, task.recall_finished_at = "failed", error, now
+
+
+def report_recall(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error: str | None,
+                  recalled: list[str] | None = None) -> SendTask | None:
+    """发送程序回报撤回结果。重复回报是幂等的；超时被标成没撤回后，迟到的真实结果仍然接受。"""
+    task = session.get(SendTask, task_id, with_for_update=True)
+    if task is None:
+        return None
+    if task.agent_id != agent_id:
+        raise ReportConflict("这条不是由该发送程序发出的")
+    recalled = list(recalled or [])
+    status = "recalled" if ok else ("partial" if recalled else "failed")
+    if task.recall_status == "recalling" or (task.recall_status == "failed" and status != "failed"):
+        task.recall_status, task.recall_finished_at = status, _now()
+        task.recall_error = None if ok else (error or "没有撤回")
+        if ok or "文字" in recalled or (not task.content.strip() and recalled):
+            _after_recall(session, task)
+        session.commit()
+    elif task.recall_status != status:
+        raise ReportConflict(f"撤回任务当前状态为 {task.recall_status}，不能改为 {status}")
+    return task
+
+
+REPLIED = {SuggestionStatus.ADOPTED, SuggestionStatus.EDITED}
+UNREVIEWED = {CandidateStatus.PROPOSED, CandidateStatus.PENDING, CandidateStatus.NOT_GENERAL, CandidateStatus.DECLINED}
+
+
+def _after_recall(session: Session, task: SendTask) -> None:
+    """回复撤回了：这条客户消息回到待回复，不再算采纳；由它整理的相似问答、还没收录的候选知识都去掉。"""
+    if task.suggestion_id is None:
+        return
+    latest = latest_task(session, task.suggestion_id)
+    sug = session.get(Suggestion, task.suggestion_id, with_for_update=True)
+    if sug is None or (latest is not None and latest.id != task.id) or sug.status not in REPLIED:
+        return
+    sug.status = SuggestionStatus.READY if sug.content else SuggestionStatus.FAILED
+    if not sug.content:
+        sug.error = sug.error or "AI 没有写回复，可以重新生成"
+    sug.handled_by = sug.handled_at = None
+    sug.adoption = sug.adoption_score = None
+    sug.via_chat = False
+    sug.send_status = sug.send_error = sug.sent_at = sug.delivery = None
+    session.execute(delete(QaEntry).where(QaEntry.suggestion_id == sug.id, QaEntry.source == "reply"))
+    session.execute(delete(KnowledgeCandidate).where(KnowledgeCandidate.suggestion_id == sug.id,
+                                                     KnowledgeCandidate.status.in_(UNREVIEWED)))
+
