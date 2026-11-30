@@ -779,6 +779,12 @@ class EvalSetOut(BaseModel):
     kinds: dict[str, int]
     updated_at: datetime | None
     reviewing: int = 0  # 标了待复核、暂不参与评测的题
+    version: int | None = None
+    rolling: bool = False
+    caps: dict[str, int] | None = None
+    last_refresh_at: datetime | None = None
+    schedule: dict | None = None
+    sources: dict[str, int] = {}
 
 
 class EvalImportResult(BaseModel):
@@ -813,6 +819,7 @@ class EvalRunOut(BaseModel):
 
     id: uuid.UUID
     set_name: str
+    set_version: int | None = None
     areas: list[str] | None
     status: str
     total: int
@@ -842,6 +849,8 @@ class EvalResultOut(BaseModel):
     understood_question: str | None = None
     case_id: uuid.UUID
     code: str
+    source: str = "import"
+    added_at: datetime | None = None
     kind: str
     area: str
     branch: str

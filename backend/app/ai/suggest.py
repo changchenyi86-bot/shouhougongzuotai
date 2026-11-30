@@ -355,7 +355,8 @@ def _direct_images(message: Message, round: list[Message], history: list[Message
 
 def generate(session: Session, message: Message, history: list[Message] | None = None,
              evaluating: bool = False, round: list[Message] | None = None,
-             statuses: dict | None = None, product_override: list[str] | None = None) -> Generated:
+             statuses: dict | None = None, product_override: list[str] | None = None,
+             exclude: dict | None = None) -> Generated:
     """生成回复建议。
 
     评测时（evaluating）消息不入库：history 传题目自带的上下文，相似问答里去掉问题原文相同的那条（就是答案）。
@@ -410,14 +411,22 @@ def generate(session: Session, message: Message, history: list[Message] | None =
             errors.append(f"售后数字人知识库返回的内容无法处理，本条建议没有参考资料（{type(exc).__name__}）")
     if has_question:  # 只是确认、致谢、客户之间交流时，相似问答也不查，免得把草稿带偏
         try:
-            refs += similar.search(session, question, {m.id for m in history} | {m.id for m in round},
-                                   exclude_same_question=evaluating, products=product.codes)
+            ex = exclude or {}
+            ids = lambda values: {uuid.UUID(str(x)) for x in values if x}
+            kwargs = {}
+            if exclude:
+                kwargs = {"exclude_suggestions": ids([ex.get("src_suggestion")]),
+                          "exclude_candidates": ids([ex.get("src_candidate")])}
+            refs += similar.search(session, question, {m.id for m in history} | {m.id for m in round} | ids(ex.get("src_messages") or []),
+                                   exclude_same_question=evaluating, products=product.codes, **kwargs)
         except EmbeddingError as exc:
             log.warning("查相似历史问答失败 message=%s：%s", message.id, exc)
             errors.append(f"相似历史问答没查成（{exc}）")
         except Exception as exc:  # noqa: BLE001  相似问答是可选的，不影响生成建议
             log.exception("查相似历史问答出错 message=%s", message.id)
             errors.append(f"相似历史问答没查成（{type(exc).__name__}）")
+    if exclude and exclude.get("card_id"):
+        refs = [k for k in refs if k.source_id != exclude["card_id"]]
     # 工作台知识写入售后数字人后，同一条会作为纠错卡再查到一次，只留工作台这条
     from_workbench = {CARD_PREFIX + uuid.UUID(k.source_id).hex[:12] for k in refs if k.kind == "workbench"}
     refs = [k for k in refs if not (k.kind == "card" and k.source_id in from_workbench)]

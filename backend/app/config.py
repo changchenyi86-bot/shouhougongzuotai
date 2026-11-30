@@ -80,6 +80,20 @@ class Settings(BaseSettings):
 
     # ---- 回复建议评测（评测页一键跑题库，不发到群里）：一轮里同时跑几道题，每道题调两次模型（起草 + 打分） ----
     eval_workers: int = 2
+    eval_rolling_enabled: bool = True
+    eval_rolling_set: str = "滚动"
+    eval_rolling_cap_bi: int = 120
+    eval_rolling_cap_ed: int = 120
+    eval_rolling_cap_general: int = 60
+    eval_refresh_hour: int = 2
+    eval_daily_max_new: int = 20
+    eval_new_protect_days: int = 7
+    eval_easy_streak: int = 3
+    eval_dup_score: float = 0.92
+    eval_dup_check_score: float = 0.80
+    eval_weekly_enabled: bool = True
+    eval_weekly_weekday: int = 0
+    eval_weekly_hour: int = 3
 
     # ---- 客户档案：从售后系统、运维门户的数据库只读同步 ----
     # 数据库连接文件（JSON：host、port、username、password），留空表示不同步、档案卡只显示团队补充。

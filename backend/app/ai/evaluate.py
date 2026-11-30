@@ -18,14 +18,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app import db
 from app.ai import usage
 from app.ai.llm import LLMError, get_provider
 from app.config import settings
-from app.models import Channel, EvalCase, EvalResult, EvalRun, Message, MessageType
+from app.models import Channel, EvalCase, EvalResult, EvalRun, EvalSetVersion, Message, MessageType
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +51,13 @@ def _area(rec: dict) -> str:
     return "BI+知数" if branch in ("有数", "知数") else ("数据中台" if branch == "数据中台" else "通用")
 
 
-def import_cases(session: Session, set_name: str, records: list[dict]) -> dict[str, int]:
+def lock_set(session: Session, set_name: str) -> None:
+    """同一题库的补题、导入和开始评测按事务顺序执行。"""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "eval_set:" + set_name})
+
+
+def import_cases(session: Session, set_name: str, records: list[dict], by: str = "导入") -> dict[str, int]:
     """导入或更新一个题库（按编号覆盖）；文件里没有了的题停用。返回 新增 / 更新 / 停用 / 待复核 条数。
 
     标了 status「待复核」的题（题目缺截图、参考答案矛盾等，见 review_reason）照样导入，但不参与评测、不算分，
@@ -59,8 +65,11 @@ def import_cases(session: Session, set_name: str, records: list[dict]) -> dict[s
     """
     if not records:
         raise EvalError("文件里没有题目")
+    lock_set(session, set_name)
     existing = {c.code: c for c in session.scalars(select(EvalCase).where(EvalCase.set_name == set_name))}
     seen, added, updated = set(), 0, 0
+    added_cases, retired_cases = [], []
+    now = datetime.now(timezone.utc)
     for i, rec in enumerate(records):
         code = str(rec.get("id") or rec.get("code") or "").strip()
         question = str(rec.get("question") or "").strip()
@@ -83,20 +92,57 @@ def import_cases(session: Session, set_name: str, records: list[dict]) -> dict[s
         )
         case = existing.get(code)
         if case is None:
-            session.add(EvalCase(set_name=set_name, code=code, **values))
+            case = EvalCase(set_name=set_name, code=code, **values)
+            session.add(case)
+            if case.active:  # 待复核的题不参与评测，等改回「可用」重新导入时才算这一版新增
+                added_cases.append(case)
             added += 1
         else:
+            was_active = case.active
+            if case.question != question:
+                case.embedding = case.embedding_model = None
             for k, v in values.items():
                 setattr(case, k, v)
+            if was_active and not case.active:
+                case.retired_at, case.retire_reason = now, "导入时停用"
+                retired_cases.append(case)
+            elif not was_active and case.active:
+                case.retired_at = case.retired_version = case.retire_reason = None
+                added_cases.append(case)
             updated += 1
     retired = 0
     for code, case in existing.items():
         if code not in seen and case.active:
             case.active = False
+            case.retired_at, case.retire_reason = now, "导入时停用"
+            retired_cases.append(case)
             retired += 1
+    if added_cases or retired_cases:
+        record_version(session, set_name, by, added_cases, retired_cases)
     session.commit()
     reviewing = sum(1 for r in records if r.get("status") == REVIEWING)
     return {"added": added, "updated": updated, "retired": retired, "reviewing": reviewing}
+
+
+def current_version(session: Session, set_name: str) -> int | None:
+    return session.scalar(select(func.max(EvalSetVersion.version)).where(EvalSetVersion.set_name == set_name))
+
+
+def record_version(session: Session, set_name: str, by: str, added: list[EvalCase], retired: list[EvalCase],
+                   note: str | None = None) -> int:
+    session.flush()
+    version = (current_version(session, set_name) or 0) + 1
+    for c in added:
+        c.added_version = version
+    for c in retired:
+        c.retired_version = version
+    active = list(session.scalars(select(EvalCase).where(EvalCase.set_name == set_name, EvalCase.active.is_(True))))
+    changes = [{"code": c.code, "area": c.area, "action": action,
+                "reason": c.retire_reason if action == "retired" else by, "question": c.question[:80]}
+               for action, cases in (("added", added), ("retired", retired)) for c in cases]
+    session.add(EvalSetVersion(set_name=set_name, version=version, by=by, added=len(added), retired=len(retired),
+                               total=len(active), areas=dict(Counter(c.area for c in active)), note=note, changes=changes))
+    return version
 
 
 # ---------- 跑一道题 ----------
@@ -118,12 +164,13 @@ class CaseSpec:
     branch: str = ""
     round: list[str] | None = None
     expected_question: str | None = None
+    exclude: dict | None = None
 
     @classmethod
     def of(cls, c: EvalCase) -> "CaseSpec":
         return cls(c.id, c.kind, c.question, c.context, c.expected, c.must_not, c.reference,
                    list(c.expected_keys or []), c.expect_reply, c.branch or "", (c.data or {}).get("round"),
-                   (c.data or {}).get("expected_question"))
+                   (c.data or {}).get("expected_question"), c.data or None)
 
 
 # 评测题按分支给一个带产品标记的群名，查知识时和真实群一样按群名分产品（见 app.ai.products）
@@ -257,7 +304,8 @@ def run_case(case: CaseSpec) -> dict:
                                    now - timedelta(minutes=len(case.round or [])), statuses, case.branch)
             current = _parse_lines(case.round, now + timedelta(minutes=1), statuses, case.branch) if case.round else None
             message = current[-1] if current else _message(case.question, now, True, case.branch)
-            g = generate(session, message, history=history, evaluating=True, round=current, statuses=statuses)
+            kwargs = {"exclude": case.exclude} if case.exclude and any(case.exclude.get(k) for k in ("src_suggestion", "src_candidate", "src_messages", "card_id")) else {}
+            g = generate(session, message, history=history, evaluating=True, round=current, statuses=statuses, **kwargs)
         except SuggestionFailed as exc:
             return {"error": str(exc), "seconds": round(time.monotonic() - started, 1)}
         except Exception as exc:  # noqa: BLE001  一道题出错不影响整轮
@@ -321,13 +369,18 @@ def _map(fn, items):
 
 
 def selected_cases(session: Session, run: EvalRun) -> list[EvalCase]:
-    q = select(EvalCase).where(EvalCase.set_name == run.set_name, EvalCase.active.is_(True))
+    q = select(EvalCase).where(EvalCase.set_name == run.set_name)
+    if run.case_ids is not None:
+        q = q.where(EvalCase.id.in_([uuid.UUID(x) for x in run.case_ids]))
+    else:
+        q = q.where(EvalCase.active.is_(True))
     if run.areas:
         q = q.where(EvalCase.area.in_(run.areas))
     return list(session.scalars(q.order_by(EvalCase.sort)))
 
 
 def start(session: Session, set_name: str, areas: list[str] | None, by: str, note: str | None) -> EvalRun:
+    lock_set(session, set_name)
     if session.scalar(select(EvalRun.id).where(EvalRun.status.in_(ACTIVE)).limit(1)):
         raise EvalError("已经有一轮评测在跑，等它跑完或先停止")
     for a in areas or []:
@@ -335,7 +388,10 @@ def start(session: Session, set_name: str, areas: list[str] | None, by: str, not
             raise EvalError(f"分块「{a}」不认识")
     run = EvalRun(set_name=set_name, areas=areas or None, started_by=by, note=(note or "").strip() or None,
                   model=settings.llm_model if settings.llm_provider == "openai_compatible" else settings.claude_model)
-    total = len(selected_cases(session, run))
+    cases = selected_cases(session, run)
+    total = len(cases)
+    run.case_ids = [str(c.id) for c in cases]
+    run.set_version = current_version(session, set_name)
     if not total:
         raise EvalError("这个题库里没有要跑的题，先导入题目")
     run.total = total

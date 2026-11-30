@@ -96,7 +96,7 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 def _nearest(session: Session, vector: list[float], source: str, exclude: set[uuid.UUID], k: int,
              min_score: float, skip_suggestions: set[uuid.UUID] = frozenset(),
-             branches: set[str] | None = None) -> list[tuple[QaEntry, float]]:
+             branches: set[str] | None = None, skip_candidates: set[uuid.UUID] = frozenset()) -> list[tuple[QaEntry, float]]:
     if session.get_bind().dialect.name == "postgresql":
         rows = session.execute(
             text("SELECT id, 1 - (embedding <=> CAST(:q AS vector)) AS score FROM qa_entries "
@@ -104,7 +104,7 @@ def _nearest(session: Session, vector: list[float], source: str, exclude: set[uu
                  "ORDER BY embedding <=> CAST(:q AS vector) LIMIT :n"),
             {"q": "[" + ",".join(f"{x:.6f}" for x in vector) + "]", "source": source,
              "model": settings.embedding_model,
-             "n": (k * 4 if branches else k) + len(exclude) + len(skip_suggestions)},
+             "n": (k * 4 if branches else k) + len(exclude) + len(skip_suggestions) + len(skip_candidates)},
         ).all()
         scored = [(session.get(QaEntry, r.id), float(r.score)) for r in rows]
     else:  # 测试用的 SQLite：在内存里算
@@ -115,7 +115,7 @@ def _nearest(session: Session, vector: list[float], source: str, exclude: set[uu
         scored = sorted(((e, _cosine(vector, e.embedding)) for e in entries), key=lambda x: -x[1])
     out = []
     for entry, score in scored:
-        if entry is None or score < min_score or entry.message_id in exclude or entry.suggestion_id in skip_suggestions:
+        if entry is None or score < min_score or entry.message_id in exclude or entry.suggestion_id in skip_suggestions or entry.candidate_id in skip_candidates:
             continue
         if branches is not None and entry.branch not in (None, "", "通用") and entry.branch not in branches:
             continue
@@ -126,7 +126,8 @@ def _nearest(session: Session, vector: list[float], source: str, exclude: set[uu
 
 
 def search(session: Session, question: str, exclude_messages: set[uuid.UUID] | None = None,
-           exclude_same_question: bool = False, products: list[str] | None = None) -> list[KnowledgeItem]:
+           exclude_same_question: bool = False, products: list[str] | None = None,
+           exclude_suggestions: set[uuid.UUID] | None = None, exclude_candidates: set[uuid.UUID] | None = None) -> list[KnowledgeItem]:
     """按客户消息查相似的工作台知识和历史回复。没配置 embedding 或不需要查时返回空，失败抛 EmbeddingError。
 
     exclude_same_question：评测时用，题目取自真实群消息，问题原文一字不差的那条回复就是答案，不能给模型看。
@@ -140,11 +141,11 @@ def search(session: Session, question: str, exclude_messages: set[uuid.UUID] | N
     exclude = exclude_messages or set()
     top, floor = settings.similar_qa_top, settings.similar_qa_min_score
     branches = allowed_branches(products)
-    knowledge = _nearest(session, vectors[0], "knowledge", exclude, top, floor, branches=branches)
+    knowledge = _nearest(session, vectors[0], "knowledge", exclude, top, floor, skip_suggestions=exclude_suggestions or set(), branches=branches, skip_candidates=exclude_candidates or set())
     # 已经整理成工作台知识的那条回复，不再作为历史回复重复给模型
     distilled = {suggestion_id for suggestion_id in session.scalars(select(KnowledgeCandidate.suggestion_id).where(
         KnowledgeCandidate.id.in_([e.candidate_id for e, _ in knowledge]))) if suggestion_id is not None}
-    replies = _nearest(session, vectors[0], "reply", exclude, top, floor, distilled, branches)
+    replies = _nearest(session, vectors[0], "reply", exclude, top, floor, distilled | (exclude_suggestions or set()), branches, exclude_candidates or set())
     if exclude_same_question:
         same = question.strip()
         knowledge = [(e, x) for e, x in knowledge if e.question.strip() != same]
