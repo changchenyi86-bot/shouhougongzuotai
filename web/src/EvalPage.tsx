@@ -5,7 +5,10 @@ import {
   fetchEvalRun,
   fetchEvalRuns,
   fetchEvalSets,
+  fetchEvalTrend,
+  fetchEvalVersions,
   importEvalSet,
+  refreshEvalSet,
   startEval,
   stopEval,
   type EvalArea,
@@ -14,13 +17,24 @@ import {
   type EvalRun,
   type EvalRunDetail,
   type EvalSet,
+  type EvalSetVersion,
+  type EvalTrendPoint,
   type Staff,
 } from "./api";
 import { KIND as KNOWLEDGE_KIND } from "./Knowledge";
+import LineChart, { type Series } from "./ops/LineChart";
 
 const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : "—");
 const rate = (b?: EvalBucket) => (b && b.done ? b.passed / b.done : null);
-const AREA_LABEL: Record<EvalArea, string> = { "BI+知数": "有数 + 知数", 数据中台: "数据中台", 通用: "通用（是否需要回复）" };
+const AREA_LABEL: Record<EvalArea, string> = { "BI+知数": "有数 + 知数", 数据中台: "数据中台", 通用: "通用" };
+const WEEKDAY = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const RETIRE_LABEL: Record<string, string> = { 长期全对: "连续几轮都答对", 超出上限: "超出上限、题最旧", 知识已下架: "对应知识已下架", 导入时停用: "导入时停用" };
+/** 得分趋势三条线：颜色见 styles.css 的 --eval-bi / --eval-ed / --eval-gen（已过色盲区分校验） */
+const TREND_SERIES: (Series & { area: EvalArea })[] = [
+  { key: "bi", area: "BI+知数", label: "有数 + 知数", color: "var(--eval-bi)" },
+  { key: "ed", area: "数据中台", label: "数据中台", color: "var(--eval-ed)" },
+  { key: "gen", area: "通用", label: "通用", color: "var(--eval-gen)" },
+];
 const STATUS_LABEL: Record<string, string> = { running: "进行中", stopping: "正在停止", stopped: "已停止", done: "已完成" };
 /** 题目里附的数字人当时的回答：答对类是被认可的，答错类是有问题的那条 */
 const REFERENCE_LABEL: Record<string, string> = {
@@ -35,6 +49,11 @@ const active = (r?: EvalRun | null) => !!r && (r.status === "running" || r.statu
 function when(iso: string) {
   const d = new Date(iso);
   return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function day(iso: string) {
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
 function bucket(list: EvalBucket[] | undefined, area: EvalArea) {
@@ -126,6 +145,185 @@ function StartDialog({ set, onClose, onStarted }: {
   );
 }
 
+/** 滚动题库：后台自己补题、封顶、淘汰。这里讲清楚规则，显示每块用了多少、上次什么时候补的 */
+function RollingPanel({ set, admin, onRefreshed, notify }: {
+  set: EvalSet;
+  admin: boolean;
+  onRefreshed: () => void;
+  notify: (t: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const sch = set.schedule;
+  const src = set.sources ?? {};
+  const cap = EVAL_AREAS.reduce((n, a) => n + (set.caps?.[a] ?? 0), 0);
+
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      const r = await refreshEvalSet(set.name);
+      const parts = [`新增 ${r.added.length} 道`, `淘汰 ${r.retired.length} 道`];
+      if (r.duplicate) parts.push(`${r.duplicate} 道和已有题重复没加`);
+      if (r.pending) parts.push(`${r.pending} 道这次没处理完，下次再补`);
+      notify(r.version ? `补好了，第 ${r.version} 版：${parts.join("，")}` : `没有新题可补${r.duplicate ? `（${r.duplicate} 道和已有题重复）` : ""}`);
+      onRefreshed();
+    } catch (e) {
+      notify(`补题失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="rolling">
+      <div className="rolling-head">
+        <div>
+          <b>滚动题库{set.version ? ` · 第 ${set.version} 版` : ""}</b>
+          <p className="muted">
+            {sch?.refresh_enabled !== false
+              ? `每天 ${sch?.refresh_hour ?? 2}:00 从同事真实回复、客户没再追问的问答里补新题，和已有题意思相同的不加`
+              : "每天自动补题已关闭"}
+            {sch?.weekly_enabled !== false && `；每${WEEKDAY[sch?.weekly_weekday ?? 0]} ${sch?.weekly_hour ?? 3}:00 自动跑一轮评测`}。
+            {cap > 0 && `最多 ${cap} 道，满了先换掉连续几轮都答对的简单题和最旧的题，最近答错过的题留着。`}
+          </p>
+        </div>
+        {admin && (
+          <div className="head-actions">
+            <button disabled={busy} onClick={refresh} title="不等明天凌晨，现在就补一次">
+              {busy ? "补题中…" : "现在补一次"}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="rolling-meters">
+        {EVAL_AREAS.map((a) => {
+          const n = set.areas[a] ?? 0;
+          const c = set.caps?.[a] ?? 0;
+          return (
+            <div key={a} className="rolling-meter">
+              <span className="rolling-meter-label">{AREA_LABEL[a]}</span>
+              <span className="rolling-meter-value"><b>{n}</b>{c > 0 && <small> / {c} 道</small>}</span>
+              {c > 0 && <div className="rolling-bar" role="meter" aria-valuemin={0} aria-valuemax={c} aria-valuenow={n} aria-label={`${AREA_LABEL[a]} ${n} / ${c} 道`}><i style={{ width: `${Math.min(100, (n / c) * 100)}%` }} /></div>}
+            </div>
+          );
+        })}
+        <div className="rolling-meter">
+          <span className="rolling-meter-label">题从哪来</span>
+          <span className="rolling-meter-sources">
+            {!!src.seed && <span>原有题库挑的 <b>{src.seed}</b></span>}
+            <span>每天自动补的 <b>{src.auto ?? 0}</b></span>
+            {!!src.import && <span>导入的 <b>{src.import}</b></span>}
+          </span>
+          <small className="muted">{set.last_refresh_at ? `上次补题 ${when(set.last_refresh_at)}` : "还没补过题"}</small>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** 得分趋势：这个题库每一轮完整评测（跑了全部分块的）各块答对率 */
+function TrendSection({ points }: { points: EvalTrendPoint[] }) {
+  const data = points.map((p) => {
+    const row: Record<string, unknown> = {
+      label: `${new Date(p.started_at).getMonth() + 1}/${new Date(p.started_at).getDate()}`,
+      tooltipLabel: `${when(p.started_at)}${p.set_version ? ` · 第 ${p.set_version} 版` : ""}\n${p.started_by ?? ""}${p.note && p.note !== p.started_by ? ` · ${p.note}` : ""}`,
+    };
+    for (const s of TREND_SERIES) {
+      const b = p.areas.find((x) => x.area === s.area);
+      row[s.key] = b && b.done ? Math.round((b.passed / b.done) * 100) : null;
+    }
+    return row as { label: string; tooltipLabel: string } & Record<string, unknown>;
+  });
+  const series = TREND_SERIES.filter((s) => data.some((d) => typeof d[s.key] === "number"));
+  const last = points[points.length - 1];
+  const first = points[0];
+  return (
+    <section className="eval-section">
+      <div className="split-title">
+        <span>得分趋势 · 各块答对率</span>
+        <span className="muted">
+          {points.length === 1 ? "目前只跑过 1 轮完整评测，跑满两轮才看得出走势" : `${day(first.started_at)} 到 ${day(last.started_at)}，共 ${points.length} 轮完整评测`}
+        </span>
+      </div>
+      <ul className="legend">
+        {series.map((s) => (
+          <li key={s.key}><i style={{ background: s.color }} />{s.label}</li>
+        ))}
+      </ul>
+      <LineChart data={data} series={series} ariaLabel="各块答对率趋势" yMax={100} format={(v) => `${v}%`} endLabels />
+      <p className="eval-hint">题库每天会换掉一些题，每一轮的题不完全相同：看大致走势；某几道题前后变好变差，点开下面那一轮看「和上一轮比」。</p>
+    </section>
+  );
+}
+
+/** 题库变动：每一版加了、淘汰了哪些题 */
+function VersionsSection({ versions }: { versions: EvalSetVersion[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [all, setAll] = useState(false);
+  const shown = all ? versions : versions.slice(0, 8);
+  return (
+    <section className="eval-section">
+      <div className="split-title">
+        <span>题库变动</span>
+        <span className="muted">点一行看这一版加了、换掉了哪些题</span>
+      </div>
+      <div className="stats-table-wrap">
+        <table className="stats-table versions-table">
+          <thead>
+            <tr>
+              <th>版本</th>
+              <th>时间</th>
+              <th>谁改的</th>
+              <th className="num">新增</th>
+              <th className="num">淘汰</th>
+              <th className="num">之后共</th>
+              <th>说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((v) => (
+              <Fragment key={v.version}>
+                <tr className={`clickable ${open === v.version ? "open" : ""}`} onClick={() => !selecting() && setOpen(open === v.version ? null : v.version)}>
+                  <td>第 {v.version} 版</td>
+                  <td>{when(v.created_at)}</td>
+                  <td>{v.by}</td>
+                  <td className="num">{v.added ? <span className="ok-text">+{v.added}</span> : ""}</td>
+                  <td className="num">{v.retired ? <span className="muted">−{v.retired}</span> : ""}</td>
+                  <td className="num">{v.total}</td>
+                  <td className="note-col">{v.note}</td>
+                </tr>
+                {open === v.version && (
+                  <tr className="detail-row">
+                    <td colSpan={7}>
+                      {v.changes?.length ? (
+                        <ul className="version-changes">
+                          {v.changes.map((c) => (
+                            <li key={`${c.action}-${c.code}`}>
+                              <span className={`badge ${c.action === "added" ? "ok" : "muted"}`}>{c.action === "added" ? "新增" : "淘汰"}</span>
+                              <span className="code">{c.code}</span>
+                              <span className="kn-branch">{AREA_LABEL[c.area] ?? c.area}</span>
+                              <span className="q-text">{c.question}</span>
+                              {c.action === "retired" && c.reason && <small className="muted">{RETIRE_LABEL[c.reason] ?? c.reason}</small>}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="muted pad-s">这一版没有记逐题明细</p>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {versions.length > 8 && (
+        <button className="link" onClick={() => setAll(!all)}>{all ? "收起" : `看全部 ${versions.length} 版`}</button>
+      )}
+    </section>
+  );
+}
+
 /** 刚拖选了文字（想复制题目）时，松开鼠标不算点这一行 */
 const selecting = () => !!window.getSelection()?.toString();
 
@@ -146,13 +344,14 @@ function ResultDetail({ r }: { r: EvalResult }) {
             <p><b>期望：</b>{r.expect_reply ? "需要回复" : "不需要回复（寒暄、确认、致谢）"}</p>
           ) : (
             <>
-              <p><b>期望答案要点：</b>{r.expected || "（没有单独写要点，按下面数字人当时被认可的回答判）"}</p>
+              <p><b>{r.source === "auto" ? "同事当时的回复（标准答案）：" : "期望答案要点："}</b>{r.expected || "（没有单独写要点，按下面数字人当时被认可的回答判）"}</p>
               {r.must_not && <p><b>不应出现：</b>{r.must_not}</p>}
               {r.reference && <p className="eval-ref"><b>{REFERENCE_LABEL[r.kind] ?? "数字人当时的回答"}：</b>{r.reference}</p>}
+              {r.data?.general_answer && <p className="eval-ref"><b>知识库里整理后的答案：</b>{r.data.general_answer}</p>}
             </>
           )}
           <p className="eval-meta">
-            {[r.data?.source, r.data?.signal].filter(Boolean).join(" · ")}
+            {[r.data?.source, r.data?.signal, r.source === "auto" && r.added_at ? `${day(r.added_at)}补进题库` : null].filter(Boolean).join(" · ")}
           </p>
           {!!r.data?.basis?.length && (
             <ul className="eval-basis">
@@ -238,13 +437,16 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
   const [onlyFailed, setOnlyFailed] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [query, setQuery] = useState("");
+  const [versions, setVersions] = useState<EvalSetVersion[]>([]);
+  const [trend, setTrend] = useState<EvalTrendPoint[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const loadSets = useCallback(() => {
     fetchEvalSets()
       .then((s) => {
         setSets(s);
-        setSetName((cur) => cur || s[s.length - 1]?.name || "");
+        // 默认看后台自动维护的滚动题库
+        setSetName((cur) => cur || s.find((x) => x.rolling)?.name || s[s.length - 1]?.name || "");
       })
       .catch((e: Error) => setError(e.message));
   }, []);
@@ -309,6 +511,31 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
     if (finished && runId) fetchEvalResults(runId).then(setResults).catch(() => {});
   }, [finished, runId]);
 
+  // 选中题库的变动记录和得分趋势；有一轮跑完（runs 变了）时一起刷新
+  const finishedRuns = runs.filter((r) => !active(r)).length;
+  useEffect(() => {
+    if (!setName) return;
+    let stop = false;
+    fetchEvalVersions(setName).then((v) => !stop && setVersions(v)).catch(() => !stop && setVersions([]));
+    fetchEvalTrend(setName).then((t) => !stop && setTrend(t)).catch(() => !stop && setTrend([]));
+    return () => {
+      stop = true;
+    };
+  }, [setName, finishedRuns, sets]);
+
+  // 换了题库：下面显示这个题库最近的一轮
+  const shownFor = useRef("");
+  useEffect(() => {
+    if (!setName || !runs.length || shownFor.current === setName) return;
+    shownFor.current = setName;
+    const latest = runs.find((r) => r.set_name === setName);
+    if (latest && latest.id !== runId) {
+      followLatest.current = latest.id === runs[0].id;
+      setRunId(latest.id);
+      setOpen(null);
+    }
+  }, [setName, runs, runId]);
+
   const set = sets?.find((s) => s.name === setName);
   const running = runs.find(active);
   const prev = run?.previous;
@@ -361,6 +588,8 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
   const ed = bucket(run?.summary, "数据中台");
   const general = bucket(run?.summary, "通用");
   const dBi = delta(bi, bucket(prev?.summary, "BI+知数"));
+  // v1 的「通用」只有是否需要回复的判断题；滚动题库里还有通用的问答题
+  const judgeOnly = !!run && run.kinds.filter((k) => k.area === "通用").every((k) => k.kind === "是否需要回复");
 
   return (
     <div className="page-panel stats eval">
@@ -369,12 +598,12 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
           <span className="muted">题库</span>
           {sets.length ? (
             <select value={setName} onChange={(e) => setSetName(e.target.value)}>
-              {sets.map((s) => <option key={s.name} value={s.name}>{s.name} · {s.total} 道</option>)}
+              {sets.map((s) => <option key={s.name} value={s.name}>{s.name}{s.rolling ? "（自动更新）" : ""} · {s.total} 道{s.version ? ` · 第 ${s.version} 版` : ""}</option>)}
             </select>
           ) : (
             <b>还没有题目</b>
           )}
-          {set && (
+          {set && !set.rolling && (
             <small className="muted">
               {EVAL_AREAS.filter((a) => set.areas[a]).map((a) => `${AREA_LABEL[a]} ${set.areas[a]}`).join(" · ")}
               {set.reviewing > 0 && ` · 另有 ${set.reviewing} 道待复核，暂不算分`}
@@ -395,6 +624,9 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
           </div>
         )}
       </div>
+
+      {set?.rolling && <RollingPanel set={set} admin={admin} onRefreshed={loadSets} notify={notify} />}
+      {trend.length > 0 && <TrendSection points={trend} />}
 
       {!sets.length && (
         <p className="empty pad">
@@ -433,9 +665,9 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
               tone="aside"
             />
             <Tile
-              label="是否需要回复 · 判断对"
+              label={judgeOnly ? "是否需要回复 · 判断对" : "通用 · 答对"}
               value={general ? pct(general.passed, general.done) : "—"}
-              sub={sub(general, (b) => `${b.done} 道里判断对 ${b.passed} 道`)}
+              sub={sub(general, (b) => `${b.done} 道里${judgeOnly ? "判断" : "答"}对 ${b.passed} 道${judgeOnly ? "" : "（含是否需要回复的判断题）"}`)}
             />
           </div>
 
@@ -443,6 +675,7 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
             <div className="split-title">
               <span>
                 {when(run.started_at)} · {run.started_by} · {STATUS_LABEL[run.status]}
+                {run.set_version ? ` · ${run.set_name} 第 ${run.set_version} 版` : ""}
                 {run.model && ` · 模型 ${run.model}`}
                 {run.note && ` · ${run.note}`}
               </span>
@@ -529,7 +762,10 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
                     <Fragment key={r.case_id}>
                       <tr className={`clickable ${open === r.case_id ? "open" : ""}`} onClick={() => !selecting() && setOpen(open === r.case_id ? null : r.case_id)}>
                         <td className="code">{r.code}</td>
-                        <td>{r.kind}</td>
+                        <td className="kind-col">
+                          {r.kind}
+                          {r.source === "auto" && <span className="badge send" title={r.added_at ? `${when(r.added_at)} 从群里真实问答自动补进来的` : "从群里真实问答自动补进来的"}>新题</span>}
+                        </td>
                         <td className="q-col"><span className="q-text">{r.question}</span></td>
                         <td><VerdictBadge r={r} /></td>
                         {prev && (
@@ -560,6 +796,8 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
         <p className="empty pad">{admin ? "还没跑过评测，点右上角「开始评测」。" : "还没跑过评测。"}</p>
       )}
 
+      {versions.length > 0 && <VersionsSection versions={versions} />}
+
       {runs.length > 1 && (
         <section className="eval-section">
           <div className="split-title"><span>历次评测</span></div>
@@ -570,11 +808,12 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
                   <th>开始时间</th>
                   <th>发起人</th>
                   <th>题库</th>
+                  <th>版本</th>
                   <th>范围</th>
                   <th>状态</th>
                   <th className="num">有数 + 知数</th>
                   <th className="num">数据中台</th>
-                  <th className="num">是否需要回复</th>
+                  <th className="num">通用</th>
                   <th>模型</th>
                   <th>说明</th>
                 </tr>
@@ -590,6 +829,7 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
                       <td>{when(r.started_at)}</td>
                       <td>{r.started_by}</td>
                       <td>{r.set_name}</td>
+                      <td>{r.set_version ? `第 ${r.set_version} 版` : ""}</td>
                       <td>{r.areas ? r.areas.map((a) => AREA_LABEL[a]).join("、") : "全部"}</td>
                       <td>{STATUS_LABEL[r.status]}{active(r) ? ` ${r.done}/${r.total}` : ""}</td>
                       <td className="num">{cell("BI+知数")}</td>

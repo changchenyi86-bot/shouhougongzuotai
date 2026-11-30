@@ -42,6 +42,12 @@ _NEW_COLUMNS = {
                     "images": "JSON",
                     "missed": "VARCHAR(16)", "missed_by": "VARCHAR(64)", "missed_at": "TIMESTAMP WITH TIME ZONE"},
     "eval_results": {"question": "TEXT"},
+    "eval_runs": {"set_version": "INTEGER", "case_ids": "JSON"},
+    "eval_cases": {"source": "VARCHAR(16) NOT NULL DEFAULT 'import'", "source_ref": "VARCHAR(80)",
+                   "added_at": "TIMESTAMP WITH TIME ZONE", "added_version": "INTEGER",
+                   "retired_at": "TIMESTAMP WITH TIME ZONE", "retired_version": "INTEGER",
+                   "retire_reason": "VARCHAR(16)", "embedding": f"vector({settings.embedding_dim})",
+                   "embedding_model": "VARCHAR(64)"},
     "knowledge_candidates": {"ticket_id": "UUID", "legacy_card": "JSON", "auto_state": "VARCHAR(16)", "auto_flags": "JSON", "auto_note": "TEXT",
                              "auto_related": "JSON", "auto_due_at": "TIMESTAMP WITH TIME ZONE"},
     "attachments": {"extracted_text": "TEXT", "extract_status": "VARCHAR(16)",
@@ -81,6 +87,7 @@ def _add_missing_columns() -> None:
         for table, columns in _NEW_COLUMNS.items():
             for name, ddl in columns.items():
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {ddl}"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_eval_cases_source_ref ON eval_cases (source_ref)"))
         for table, columns in _DROP_NOT_NULL.items():
             for name in columns:
                 conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {name} DROP NOT NULL"))

@@ -31,7 +31,18 @@ def _ips(text: str) -> list[str]:
 def hits(text: str | None) -> list[str]:
     """查到的敏感信息类别，如 ["手机号", "IP 地址"]；没有返回空。"""
     text = text or ""
-    found = [label for label, pattern in _PATTERNS if pattern.search(text)]
+    checked = re.sub(r"(?i)((?:密码|口令|password|passwd|pwd|token|secret|access[_ ]?key|secret[_ ]?key)\s*(?:是|为)?\s*[:：=]\s*)\[密码\]", "", text)
+    found = [label for label, pattern in _PATTERNS if pattern.search(checked)]
     if _ips(text):
         found.append("IP 地址")
     return found
+
+
+def mask(text: str | None) -> str:
+    """遮盖常见敏感值，版本号不作为 IP。"""
+    text = text or ""
+    text = _PATTERNS[0][1].sub("[手机号]", text)
+    text = _PATTERNS[1][1].sub("[邮箱]", text)
+    text = _PATTERNS[2][1].sub(lambda m: re.sub(r"(?<=[:：=])\s*\S{4,}$", " [密码]", m.group()), text)
+    ips = set(_ips(text))
+    return _IP.sub(lambda m: "[IP]" if m.group() in ips and not _VERSION_BEFORE.search(text[max(0, m.start()-8):m.start()]) else m.group(), text)

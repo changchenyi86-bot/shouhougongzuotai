@@ -3,17 +3,20 @@ import contextlib
 import logging
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
 
 from app import auth, customers, db, routing
-from app.ai import auto_review, evaluate, similar, worker
+from app.ai import auto_review, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
 from app.channels.wecom.archive import get_syncer
 from app.config import settings
+from app.models import EvalCase, EvalRun, SyncCursor
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
 from app.api import repurchase, popo_relay, internal_ops, tickets
@@ -48,6 +51,45 @@ async def _auto_review() -> None:
             await asyncio.to_thread(auto_review.sweep)
         except Exception:  # noqa: BLE001  数据库连不上等，下一轮再试
             log.exception("候选知识自动审核出错")
+
+
+def _eval_schedule_once(now=None):
+    """补题完成后再考虑本周评测；已有评测时留到下次。"""
+    now = eval_refresh.aware(now) if now else datetime.now(eval_refresh.BEIJING)
+    now = now.astimezone(eval_refresh.BEIJING)
+    with db.SessionLocal() as session:
+        name = settings.eval_rolling_set
+        if not session.scalar(select(EvalCase.id).where(EvalCase.set_name == name, EvalCase.active.is_(True)).limit(1)):
+            return
+        evaluate.lock_set(session, name)
+        cursor = session.get(SyncCursor, "eval_refresh")
+        try:
+            last = datetime.fromisoformat(cursor.value).astimezone(eval_refresh.BEIJING) if cursor else None
+        except ValueError:
+            last = None
+        needs_refresh = settings.eval_rolling_enabled and (not last or last.date() != now.date())
+        if needs_refresh and now.hour >= settings.eval_refresh_hour:
+            eval_refresh.refresh(session, now=now)
+            evaluate.lock_set(session, name)
+            needs_refresh = False
+        due = (now - timedelta(days=now.weekday()) + timedelta(days=settings.eval_weekly_weekday)).replace(
+            hour=settings.eval_weekly_hour, minute=0, second=0, microsecond=0)
+        if not settings.eval_weekly_enabled or now < due or needs_refresh:
+            return
+        already = session.scalar(select(EvalRun.id).where(EvalRun.set_name == name,
+            EvalRun.started_by == "每周自动评测", EvalRun.started_at >= due).limit(1))
+        active = session.scalar(select(EvalRun.id).where(EvalRun.status.in_(evaluate.ACTIVE)).limit(1))
+        if not already and not active:
+            evaluate.start(session, name, None, "每周自动评测", "每周自动评测")
+
+
+async def _eval_schedule():
+    while True:
+        try:
+            await asyncio.to_thread(_eval_schedule_once)
+        except Exception:  # noqa: BLE001
+            log.exception("滚动题库定时任务出错")
+        await asyncio.sleep(600)
 
 
 async def _ticket_sweep() -> None:
@@ -98,6 +140,8 @@ async def lifespan(_: FastAPI):
     evaluate.resume()  # 重启前没跑完的评测接着跑
     tasks = []
     tasks.append(asyncio.create_task(_ticket_sweep()))
+    if settings.eval_rolling_enabled or settings.eval_weekly_enabled:
+        tasks.append(asyncio.create_task(_eval_schedule()))
     if settings.wecom_archive_enabled and settings.wecom_archive_poll_interval > 0:
         tasks.append(asyncio.create_task(_poll_wecom_archive()))
     if settings.auto_review_enabled:

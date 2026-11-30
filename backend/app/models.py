@@ -606,7 +606,43 @@ class EvalCase(Base):
     data: Mapped[dict | None] = mapped_column(JSON, comment="导入时的整条记录（来源、依据链接等），页面上展示用")
     sort: Mapped[int] = mapped_column(default=0)
     active: Mapped[bool] = mapped_column(Boolean, default=True, comment="重新导入时文件里没有了的题停用")
+    source: Mapped[str] = mapped_column(String(16), default="import", server_default="import")
+    source_ref: Mapped[str | None] = mapped_column(String(80), index=True)
+    added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    added_version: Mapped[int | None] = mapped_column()
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retired_version: Mapped[int | None] = mapped_column()
+    retire_reason: Mapped[str | None] = mapped_column(String(16))
+    # 题目向量只在补题查重时用；平时读题不取，免得评测页每次拉几百条向量
+    embedding: Mapped[list | None] = mapped_column(Embedding(settings.embedding_dim), deferred=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(64))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class EvalSetVersion(Base):
+    __tablename__ = "eval_set_versions"
+    __table_args__ = (UniqueConstraint("set_name", "version"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    set_name: Mapped[str] = mapped_column(String(32), index=True)
+    version: Mapped[int] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    by: Mapped[str] = mapped_column(String(64))
+    added: Mapped[int] = mapped_column()
+    retired: Mapped[int] = mapped_column()
+    total: Mapped[int] = mapped_column()
+    areas: Mapped[dict] = mapped_column(JSON)
+    note: Mapped[str | None] = mapped_column(Text)
+    changes: Mapped[list] = mapped_column(JSON)
+
+
+class EvalIntake(Base):
+    __tablename__ = "eval_intake"
+    source_ref: Mapped[str] = mapped_column(String(80), primary_key=True)
+    set_name: Mapped[str] = mapped_column(String(32))
+    outcome: Mapped[str] = mapped_column(String(16))
+    case_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("eval_cases.id", ondelete="SET NULL"))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
 class EvalRun(Base):
@@ -617,6 +653,8 @@ class EvalRun(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     set_name: Mapped[str] = mapped_column(String(32))
     areas: Mapped[list | None] = mapped_column(JSON, comment="只跑哪几块，空表示全部")
+    set_version: Mapped[int | None] = mapped_column()
+    case_ids: Mapped[list | None] = mapped_column(JSON, comment="开始时确定的题目快照")
     status: Mapped[str] = mapped_column(String(16), default="running", comment="running / stopping / stopped / done")
     total: Mapped[int] = mapped_column(default=0)
     started_by: Mapped[str | None] = mapped_column(String(64))

@@ -18,8 +18,31 @@ function ticks(max: number) {
   return out;
 }
 
-/** 折线图：自己画的 SVG，颜色跟着工作台主题变量走；鼠标移上去显示这一点的数值 */
-export default function LineChart({ data, series, ariaLabel }: { data: Point[]; series: Series[]; ariaLabel: string }) {
+/** 每条线最后一个有值的点；标注挨得太近时上下错开，免得叠在一起 */
+function ends(data: Point[], series: Series[], x: (i: number) => number, y: (v: number) => number) {
+  const out = series.flatMap((s) => {
+    for (let i = data.length - 1; i >= 0; i -= 1) {
+      const v = data[i][s.key];
+      if (typeof v === "number") return [{ key: s.key, label: s.label, value: v, x: x(i), labelY: y(v) }];
+    }
+    return [];
+  });
+  out.sort((a, b) => a.labelY - b.labelY);
+  for (let i = 1; i < out.length; i += 1) out[i].labelY = Math.max(out[i].labelY, out[i - 1].labelY + 15);
+  return out;
+}
+
+/** 折线图：自己画的 SVG，颜色跟着工作台主题变量走；鼠标移上去显示这一点的数值。
+
+yMax 固定纵轴上限（如百分比 100）；format 改数值显示（刻度、提示框、线尾标注）；endLabels 在每条线最后一个点旁标出名字和数值。 */
+export default function LineChart({ data, series, ariaLabel, yMax: fixedMax, format, endLabels }: {
+  data: Point[];
+  series: Series[];
+  ariaLabel: string;
+  yMax?: number;
+  format?: (v: number) => string;
+  endLabels?: boolean;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(720);
   const [hover, setHover] = useState<number | null>(null);
@@ -33,9 +56,12 @@ export default function LineChart({ data, series, ariaLabel }: { data: Point[]; 
   }, []);
 
   const values = data.flatMap((d) => series.map((s) => d[s.key])).filter((v): v is number => typeof v === "number");
-  const yt = ticks(Math.max(0, ...values));
+  const yt = ticks(fixedMax ?? Math.max(0, ...values));
   const yMax = yt[yt.length - 1] || 1;
-  const innerW = width - PAD.left - PAD.right;
+  const fmt = format ?? ((v: number) => v.toLocaleString("zh-CN"));
+  // 线尾标注要在右边留出位置
+  const right = endLabels ? 112 : PAD.right;
+  const innerW = width - PAD.left - right;
   const innerH = H - PAD.top - PAD.bottom;
   const x = (i: number) => PAD.left + (data.length <= 1 ? innerW / 2 : (i / (data.length - 1)) * innerW);
   const y = (v: number) => PAD.top + innerH - (v / yMax) * innerH;
@@ -58,8 +84,8 @@ export default function LineChart({ data, series, ariaLabel }: { data: Point[]; 
       <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`}>
         {yt.map((v) => (
           <g key={v}>
-            <line className="ops-grid" x1={PAD.left} x2={width - PAD.right} y1={y(v)} y2={y(v)} />
-            <text className="ops-axis" x={PAD.left - 8} y={y(v)} dy="0.32em" textAnchor="end">{v.toLocaleString("zh-CN")}</text>
+            <line className="ops-grid" x1={PAD.left} x2={width - right} y1={y(v)} y2={y(v)} />
+            <text className="ops-axis" x={PAD.left - 8} y={y(v)} dy="0.32em" textAnchor="end">{fmt(v)}</text>
           </g>
         ))}
         {data.map((d, i) =>
@@ -91,6 +117,11 @@ export default function LineChart({ data, series, ariaLabel }: { data: Point[]; 
             </g>
           );
         })}
+        {endLabels && ends(data, series, x, y).map((e) => (
+          <text key={e.key} className="ops-end-label" x={e.x + 8} y={e.labelY} dy="0.32em">
+            {e.label} <tspan className="ops-end-value">{fmt(e.value)}</tspan>
+          </text>
+        ))}
       </svg>
       {tip && (
         <div className={`ops-tip ${tipLeft > width * 0.6 ? "left" : ""}`} style={{ left: tipLeft }}>
@@ -99,7 +130,7 @@ export default function LineChart({ data, series, ariaLabel }: { data: Point[]; 
             <span key={s.key}>
               <i style={{ background: s.color }} />
               {s.label}
-              <em>{typeof tip[s.key] === "number" ? (tip[s.key] as number).toLocaleString("zh-CN") : "—"}</em>
+              <em>{typeof tip[s.key] === "number" ? fmt(tip[s.key] as number) : "—"}</em>
             </span>
           ))}
         </div>
