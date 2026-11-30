@@ -21,7 +21,15 @@ from app.models import EpJob, SendAgent
 
 @pytest.fixture
 def ep_env(client, monkeypatch, tmp_path):
-    # 文件数据库让并发线程使用独立连接，实际验证竞争领取。
+    # 调用方 request() 在后台线程里轮询，测试线程同时扮演发送程序：默认的内存库所有线程共用一条连接，
+    # 两边的事务会互相干扰（偶发「EP 请求记录不存在」）。换成文件库，每个线程用自己的连接，和线上 PostgreSQL 一致。
+    engine = create_engine('sqlite+pysqlite:///' + str(tmp_path / 'ep.db'),
+                           connect_args={'check_same_thread': False, 'timeout': 30})
+    db.Base.metadata.create_all(engine)
+    monkeypatch.setattr(db, 'engine', engine)
+    monkeypatch.setattr(db, 'SessionLocal', sessionmaker(bind=engine, expire_on_commit=False))
+    r = client.post('/api/auth/setup', json={'name': '李四', 'username': 'lisi', 'password': 'password123'})
+    assert r.status_code == 201, r.text
     monkeypatch.setattr(settings, 'send_agent_token', 'agent-token')
     monkeypatch.setattr(settings, 'ep_transport', 'agent')
     monkeypatch.setattr(settings, 'ep_claim_seconds', 0.25)
@@ -283,7 +291,8 @@ def test_failure_reasons_and_bad_ping_path(client, ep_env, monkeypatch):
     with pytest.raises(ep.EpUnavailable, match='连不上 EP'):
         ep.request('GET', '/api/a')
     with db.SessionLocal() as s:
-        assert [j.error for j in s.scalars(select(EpJob).order_by(EpJob.created_at))] == ['请求 EP 超时', '连不上 EP']
+        # 两条可能在同一微秒建出来，按时间排不稳定：只比内容
+        assert sorted(j.error for j in s.scalars(select(EpJob))) == sorted(['请求 EP 超时', '连不上 EP'])
     # 发送电脑交回的超时也按超时报
     monkeypatch.setattr(settings, 'ep_transport', 'agent')
     online()

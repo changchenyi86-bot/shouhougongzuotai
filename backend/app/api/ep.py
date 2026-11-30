@@ -49,6 +49,12 @@ def authorized(session, job_id, agent_id):
 async def claim(body: Claim, request: Request, session: Session = Depends(get_session)):
     await run_in_threadpool(queue.seen, session, body.agent_id)
     deadline = time.monotonic() + body.wait
+
+    def has_queued() -> bool:
+        found = session.scalar(select(EpJob.id).where(EpJob.status == 'queued').limit(1)) is not None
+        session.rollback()  # 等待期间不占着数据库事务
+        return found
+
     while True:
         job = await run_in_threadpool(queue.claim, session, body.agent_id)
         if job:
@@ -56,12 +62,16 @@ async def claim(body: Claim, request: Request, session: Session = Depends(get_se
                             'json': job.json_body, 'form': job.form,
                             'files': [{k: f.get(k) for k in ('field', 'filename', 'content_type')} | {'index': i}
                                       for i, f in enumerate(job.files or [])], 'email': job.email}}
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return {'job': None}
-        await asyncio.sleep(min(left, 0.1))
-        if await request.is_disconnected():
-            return {'job': None}
+        # 没任务时只用一条只读查询看有没有新排进来的，不反复写库（发送程序一次最多等 20 秒）
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return {'job': None}
+            await asyncio.sleep(min(left, 0.2))
+            if await request.is_disconnected():
+                return {'job': None}
+            if await run_in_threadpool(has_queued):
+                break
 
 
 @agent_router.get('/ep/jobs/{job_id}/files/{index}')
