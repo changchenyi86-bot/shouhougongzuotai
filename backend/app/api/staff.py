@@ -12,13 +12,13 @@ from app.config import settings
 from app.db import get_session
 from app.models import Role, Staff, Team
 from app.schemas import (AuthState, LoginIn, PasswordIn, SetupIn, StaffIn, StaffOut, StaffPatch, StatusIn,
-                         TeamOut)
+                         TeamOut, TeamPatch)
 
 router = APIRouter(prefix="/api")
 
 
 def staff_out(s: Staff, open_count: int = 0) -> StaffOut:
-    return StaffOut(id=s.id, name=s.name, username=s.username, role=s.role,
+    return StaffOut(id=s.id, name=s.name, username=s.username, email=s.email, role=s.role,
                     team=TeamOut.model_validate(s.team) if s.team else None, active=s.active, status=s.status,
                     online=auth.is_online(s), last_seen=s.last_seen, open_count=open_count,
                     has_password=bool(s.password_hash), sso_subject=s.sso_account.subject if s.sso_account else None)
@@ -98,6 +98,20 @@ def list_teams(session: Session = Depends(get_session)) -> list[Team]:
     return list(session.scalars(select(Team).order_by(Team.sort, Team.name)))
 
 
+@router.patch("/teams/{team_id}", response_model=TeamOut)
+def edit_team(team_id: uuid.UUID, body: TeamPatch, _: Staff = Depends(auth.require_admin),
+              session: Session = Depends(get_session)) -> Team:
+    team = session.get(Team, team_id)
+    if team is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "分组不存在")
+    if body.lead_id is not None and session.get(Staff, body.lead_id) is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在")
+    team.lead_id = body.lead_id
+    session.commit()
+    session.refresh(team)
+    return team
+
+
 @router.get("/staff", response_model=list[StaffOut], dependencies=[Depends(auth.current_staff)])
 def list_staff(session: Session = Depends(get_session)) -> list[StaffOut]:
     """全部成员（转给同事时要看谁在线、手上有几个会话）。"""
@@ -127,7 +141,7 @@ def _commit_unique(session: Session) -> None:
 def add_staff(body: StaffIn, _: Staff = Depends(auth.require_admin),
               session: Session = Depends(get_session)) -> StaffOut:
     staff = Staff(name=body.name, username=body.username, password_hash=auth.hash_password(body.password),
-                  role=body.role, team_id=_team(session, body.team_id).id if body.team_id else None)
+                  role=body.role, email=body.email, team_id=_team(session, body.team_id).id if body.team_id else None)
     session.add(staff)
     _commit_unique(session)
     session.refresh(staff)
@@ -149,6 +163,8 @@ def edit_staff(staff_id: uuid.UUID, body: StaffPatch, _: Staff = Depends(auth.re
     becoming_admin = staff.role != Role.ADMIN and body.role == Role.ADMIN
     if losing_admin and not _other_active_admins(session, staff):
         raise HTTPException(status.HTTP_409_CONFLICT, "至少要留一个能用的管理员")
+    if "email" in body.model_fields_set:
+        staff.email = body.email
     if body.name is not None:
         staff.name = body.name
     if body.role is not None:

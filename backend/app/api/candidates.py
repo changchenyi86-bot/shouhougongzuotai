@@ -51,6 +51,9 @@ def _where(session: Session, cands: list[KnowledgeCandidate]) -> dict[uuid.UUID,
 
 def _responsible(owners: knowledge_owners.Owners, cand: KnowledgeCandidate, where: tuple | None) -> Staff | None:
     channel, group_id = (where[0], where[1]) if where else (None, None)
+    if channel is None and cand.ticket_id and cand.ticket is not None:
+        # 工单结案整理出来的知识没有来源建议：按工单的群算负责人
+        channel, group_id = cand.ticket.channel, cand.ticket.group_id
     return owners.responsible(channel, group_id, knowledge_owners.line_of_branch(cand.branch))
 
 

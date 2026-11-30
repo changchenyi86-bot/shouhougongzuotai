@@ -50,7 +50,9 @@ def updates(session: Session = Depends(get_session)) -> dict:
     页面每两秒问一次，版本号变了才去刷新群列表和聊天记录，新消息入库后几秒内就能看到。
     只比较几个最大时间戳，查询很轻。
     """
-    columns = [Message.received_at, Suggestion.updated_at,
+    from app.models import Ticket
+
+    columns = [Message.received_at, Suggestion.updated_at, Ticket.updated_at,
                Conversation.opened_at, Conversation.assigned_at, Conversation.ended_at]
     stamps = session.execute(select(*(select(func.max(c)).scalar_subquery() for c in columns))).one()
     return {"version": "|".join(str(t or "") for t in stamps)}

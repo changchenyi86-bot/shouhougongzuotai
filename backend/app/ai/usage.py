@@ -30,6 +30,9 @@ PURPOSES = {
     "eval_judge": "评测打分",
     "eval_question": "评测补全打分",
     "embedding": "向量检索",
+    "ticket_prefill": "工单预填",
+    "ticket_knowledge": "工单知识回流",
+    "ticket_draft": "工单草稿",
     "other": "其他",
 }
 PURPOSE_BY_SCHEMA = {
@@ -43,6 +46,10 @@ PURPOSE_BY_SCHEMA = {
     "Duplicate": "auto_review",
     "Verdict": "eval_judge",
     "QuestionVerdict": "eval_question",
+    "TicketPrefill": "ticket_prefill",
+    "TicketKnowledge": "ticket_knowledge",
+    "SolutionDraft": "ticket_draft",
+    "ReplyDraft": "ticket_draft",
 }
 
 _scope: contextvars.ContextVar[dict] = contextvars.ContextVar("usage_scope", default={})

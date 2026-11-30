@@ -16,8 +16,9 @@ from app.channels.wecom.archive import get_syncer
 from app.config import settings
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
-from app.api import repurchase, popo_relay, internal_ops
+from app.api import repurchase, popo_relay, internal_ops, tickets
 from app.db import init_db
+from app.tickets import sweep as ticket_sweep
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,15 @@ async def _auto_review() -> None:
             await asyncio.to_thread(auto_review.sweep)
         except Exception:  # noqa: BLE001  数据库连不上等，下一轮再试
             log.exception("候选知识自动审核出错")
+
+
+async def _ticket_sweep() -> None:
+    while True:
+        await asyncio.sleep(max(settings.ticket_sweep_seconds, 1))
+        try:
+            await asyncio.to_thread(ticket_sweep.sweep)
+        except Exception:
+            log.exception("工单巡检出错")
 
 
 async def _sync_customers() -> None:
@@ -87,6 +97,7 @@ async def lifespan(_: FastAPI):
     worker.submit(similar.backfill)
     evaluate.resume()  # 重启前没跑完的评测接着跑
     tasks = []
+    tasks.append(asyncio.create_task(_ticket_sweep()))
     if settings.wecom_archive_enabled and settings.wecom_archive_poll_interval > 0:
         tasks.append(asyncio.create_task(_poll_wecom_archive()))
     if settings.auto_review_enabled:
@@ -126,6 +137,7 @@ app.include_router(staff.router)
 app.include_router(colleague_accounts.router)
 app.include_router(sso.router)
 app.include_router(assist.router)
+app.include_router(tickets.router)
 app.include_router(candidates.router)
 app.include_router(candidates.sync_router)
 app.include_router(stats.router)

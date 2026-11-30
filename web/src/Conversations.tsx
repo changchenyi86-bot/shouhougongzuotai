@@ -34,6 +34,9 @@ import MessageBody, { AttachmentView, isImage } from "./MessageBody";
 import { Avatar, SenderLine, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import { MentionText } from "./Mentions";
+import { fetchEndCheck, fetchGroupTickets, type TicketBrief } from "./tickets/api";
+import TicketDialog, { TicketLine, type TicketDone } from "./tickets/TicketDialog";
+import type { TicketSource } from "./tickets/api";
 
 export interface ChatTarget {
   channel: Channel;
@@ -48,6 +51,23 @@ interface Props {
   onOpenKnowledge: () => void;
   /** 候选知识有变化（刷新知识库角标） */
   onKnowledgeChanged: () => void;
+  /** 从工单页跳回聊天：打开这个群，reply 放进输入框；key 变了就跳 */
+  jump?: { channel: Channel; group_id: string; reply?: string; key: number } | null;
+  /** 打开工单页的某张工单 */
+  onOpenTicket?: (id: string) => void;
+  /** 建了工单（刷新导航红点） */
+  onTicketsChanged?: () => void;
+}
+
+/** 正在建工单：从哪进来的、带哪一轮 */
+interface TicketAsk {
+  source: TicketSource;
+  target: ChatTarget;
+  groupName: string | null;
+  suggestionId: string | null;
+  messageIds: string[];
+  /** 建完以后结束会话（结束会话时问题没解决） */
+  thenEnd?: boolean;
 }
 
 const VIEWS: { key: GroupView; label: string; admin?: boolean }[] = [
@@ -139,7 +159,29 @@ function MergedChip({ target, focused, onFocus }: { target: Suggestion | null; f
   );
 }
 
-function SugChip({ s, focused, onFocus, onReopen }: { s: Suggestion; focused: boolean; onFocus: () => void; onReopen: () => void }) {
+function TicketChip({ s, onOpen }: { s: Suggestion; onOpen?: (id: string) => void }) {
+  if (!s.ticket) return null;
+  return (
+    <button className="chip-status tk" title="这一轮转成了工单，点开看进度" onClick={() => onOpen?.(s.ticket!.id)}>
+      已转工单 {s.ticket.number}
+    </button>
+  );
+}
+
+function SugChip({ s, focused, onFocus, onReopen, onOpenTicket }: { s: Suggestion; focused: boolean; onFocus: () => void; onReopen: () => void; onOpenTicket?: (id: string) => void }) {
+  if (s.ticket && !["adopted", "edited"].includes(s.status))
+    return (
+      <span className="chip-line">
+        {["generating", "ready", "failed"].includes(s.status) ? (
+          <button className={`chip-status open ${s.status} ${focused ? "on" : ""}`} onClick={onFocus}>
+            {{ generating: "AI 生成中…", ready: "AI 建议待处理", failed: "AI 建议生成失败" }[s.status as "generating" | "ready" | "failed"]}
+          </button>
+        ) : (
+          <span className="chip-status">{s.status === "closed" ? "会话已结束" : "无需回复"}</span>
+        )}
+        <TicketChip s={s} onOpen={onOpenTicket} />
+      </span>
+    );
   if (s.status === "adopted" || s.status === "edited") {
     const tag = s.candidate && candidateTag(s.candidate);
     return (
@@ -151,6 +193,7 @@ function SugChip({ s, focused, onFocus, onReopen }: { s: Suggestion; focused: bo
           </span>
         )}
         {tag && <span className="chip-status kn" title={s.candidate!.question}>{tag}</span>}
+        <TicketChip s={s} onOpen={onOpenTicket} />
       </span>
     );
   }
@@ -258,7 +301,7 @@ function OutboxBubble({ task, busy, onAction }: { task: SendTask; busy: boolean;
   );
 }
 
-export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge, onKnowledgeChanged }: Props) {
+export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge, onKnowledgeChanged, jump, onOpenTicket, onTicketsChanged }: Props) {
   const admin = me.role === "admin";
   const [view, setView] = useState<GroupView>("todo");
   const [groups, setGroups] = useState<Group[]>([]);
@@ -282,6 +325,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [busy, setBusy] = useState(false);
   const [nameDraft, setNameDraft] = useState<string | null>(null); // 正在填写的群名
   const [card, setCard] = useState<CustomerCardData | null>(null);
+  const [groupTickets, setGroupTickets] = useState<TicketBrief[]>([]); // 这个群还没结的工单
+  const [ticketAsk, setTicketAsk] = useState<TicketAsk | null>(null);
+  const [inject, setInject] = useState<{ text: string; key: number } | null>(null); // 放进输入框的文字（回执、回复客户）
+  // 结束会话前问「问题解决了吗」：后台判断这个群要不要问
+  const [endCheck, setEndCheck] = useState<{ key: string; ask: boolean; reason: string } | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
   const [cardOpen, setCardOpenState] = useState(loadCardOpen);
   const setCardOpen = (open: boolean) => {
@@ -306,6 +354,28 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     const t = setInterval(loadGroups, 15_000);
     return () => clearInterval(t);
   }, [loadGroups]);
+
+  // 从工单页跳回来：打开那个群，AI 写好的回复放进输入框
+  useEffect(() => {
+    if (!jump) return;
+    setTarget((cur) => (sameGroup(cur, jump) ? cur : { channel: jump.channel, group_id: jump.group_id }));
+    setInject(jump.reply ? { text: jump.reply, key: jump.key } : null);
+  }, [jump]);
+
+  const ticketsFor = useRef<ChatTarget | null>(null); // 请求回来时已经换了群，就不用它
+  const loadGroupTickets = useCallback(() => {
+    ticketsFor.current = target;
+    if (!target) return setGroupTickets([]);
+    const t = target;
+    fetchGroupTickets(t.channel, t.group_id)
+      .then((list) => ticketsFor.current === t && setGroupTickets(list))
+      .catch(() => {});
+  }, [target]);
+
+  useEffect(() => {
+    setGroupTickets([]);
+    loadGroupTickets();
+  }, [loadGroupTickets]);
 
   // 打开一个群：显示最新的 50 条
   useEffect(() => {
@@ -446,8 +516,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
 
   // 每 2 秒问一次后台有没有新变化，有就马上刷新群列表和当前群，新消息几秒内就能看到。
   // 上面的定时刷新保留作兜底；页面切到后台时不问，切回来立刻问一次。
-  const latest = useRef({ refresh, loadGroups });
-  latest.current = { refresh, loadGroups };
+  const latest = useRef({ refresh, loadGroups, loadGroupTickets });
+  latest.current = { refresh, loadGroups, loadGroupTickets };
   useEffect(() => {
     let version: string | null = null;
     let stopped = false;
@@ -459,6 +529,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           if (version !== null && v !== version) {
             latest.current.loadGroups();
             latest.current.refresh();
+            latest.current.loadGroupTickets();
           }
           version = v;
         })
@@ -565,6 +636,47 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       .then((g) => setRemind(g.filter((x) => x.assignee?.id === me.id).length || null))
       .catch(() => {});
   }, [me.status, me.id]);
+
+  // 要结束会话时先问后台：这个群有没有没解决的问题（还有客户消息没回、AI 建议建工单、AI 没答上），有就问一句
+  useEffect(() => {
+    const key = headAsk && target ? groupKey(target) : endAsk;
+    if (!key) return setEndCheck(null);
+    const i = key.indexOf(":");
+    const channel = key.slice(0, i) as Channel;
+    const group_id = key.slice(i + 1);
+    let alive = true;
+    fetchEndCheck(channel, group_id)
+      .then((r) => alive && setEndCheck({ key, ask: r.ask, reason: r.reason }))
+      .catch(() => alive && setEndCheck({ key, ask: false, reason: "" }));
+    return () => {
+      alive = false;
+    };
+  }, [endAsk, headAsk, target]);
+
+  const openTicketDialog = (source: TicketSource, g: ChatTarget, opts: { suggestionId?: string | null; messageIds?: string[]; thenEnd?: boolean } = {}) => {
+    const name = groups.find((x) => sameGroup(x, g))?.group_name ?? (sameGroup(target, g) ? groupName : null);
+    setTicketAsk({
+      source,
+      target: g,
+      groupName: name ?? null,
+      suggestionId: opts.suggestionId ?? null,
+      messageIds: opts.messageIds ?? [],
+      thenEnd: opts.thenEnd,
+    });
+  };
+
+  const ticketDone = async (ask: TicketAsk, r: TicketDone) => {
+    setTicketAsk(null);
+    onTicketsChanged?.();
+    if (sameGroup(target, ask.target)) {
+      if (r.receipt) setInject({ text: r.receipt, key: Date.now() });
+      refresh();
+      loadGroupTickets();
+    }
+    if (ask.thenEnd) await endGroup(ask.target);
+    if (r.receipt && sameGroup(target, ask.target))
+      notify(`${r.linked ? `已挂到 ${r.ticket.number}` : `已建工单 ${r.ticket.number}`}。给客户的回执已放进输入框，确认后再发`);
+  };
 
   useEffect(() => {
     if (!endAsk && !headAsk) return;
@@ -755,8 +867,27 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   </div>
                   {asking && (
                     <div className="g-confirm" onClick={(e) => e.stopPropagation()}>
-                      <span>{left > 0 ? `还有 ${left} 条没处理完，结束后不再提醒` : "消息都处理完了，结束这次会话？"}</span>
-                      <button className="primary" disabled={busy} onClick={() => endGroup(g)}>结束会话</button>
+                      {endCheck?.key === k && endCheck.ask ? (
+                        <>
+                          <span>问题解决了吗？{endCheck.reason && `（${endCheck.reason}）`}没解决的转成工单，免得随会话一起消失。</span>
+                          <button
+                            className="primary"
+                            disabled={busy}
+                            onClick={() => {
+                              setEndAsk(null);
+                              openTicketDialog("end", g, { thenEnd: true });
+                            }}
+                          >
+                            没解决，转工单
+                          </button>
+                          <button disabled={busy} onClick={() => endGroup(g)}>已解决，结束</button>
+                        </>
+                      ) : (
+                        <>
+                          <span>{left > 0 ? `还有 ${left} 条没处理完，结束后不再提醒` : "消息都处理完了，结束这次会话？"}</span>
+                          <button className="primary" disabled={busy || endCheck?.key !== k} onClick={() => endGroup(g)}>结束会话</button>
+                        </>
+                      )}
                       <button disabled={busy} onClick={() => setEndAsk(null)}>取消</button>
                     </div>
                   )}
@@ -820,6 +951,18 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   </button>
                 )}
                 <button
+                  disabled={busy}
+                  title="客户的问题当场解决不了：AI 把这一轮聊天整理成工单，有人负责、有时限跟进"
+                  onClick={() =>
+                    openTicketDialog("conversation", target, {
+                      suggestionId: focus?.suggestion?.id ?? null,
+                      messageIds: focus ? focusRound.map((m) => m.id) : [],
+                    })
+                  }
+                >
+                  转工单
+                </button>
+                <button
                   disabled={busy || (openCount === 0 && !who.open) || headAsk}
                   title={openCount || who.open ? "结束这个会话" : "没有进行中的会话"}
                   onClick={() => setHeadAsk(true)}
@@ -858,14 +1001,44 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 )}
               </div>
             </div>
-            {headAsk && (
+            {headAsk && endCheck?.key === groupKey(target) && endCheck.ask ? (
+              <div className="confirm-send end-confirm">
+                <span>
+                  问题解决了吗？{endCheck.reason && `（${endCheck.reason}）`}没解决的转成工单，有人负责、有时限跟进，不会随会话一起消失。
+                </span>
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => {
+                    setHeadAsk(false);
+                    openTicketDialog("end", target, {
+                      suggestionId: focus?.suggestion?.id ?? null,
+                      messageIds: focus ? focusRound.map((m) => m.id) : [],
+                      thenEnd: true,
+                    });
+                  }}
+                >
+                  没解决，转工单
+                </button>
+                <button disabled={busy} onClick={() => endGroup(target)}>已解决，结束会话</button>
+                <button disabled={busy} onClick={() => setHeadAsk(false)}>取消</button>
+              </div>
+            ) : headAsk && (
               <div className="confirm-send end-confirm">
                 <span>
                   {openCount > 0 ? `还有 ${openCount} 条没处理完，结束后不再提醒` : "消息都处理完了，结束这次会话"}
                   {unsent > 0 && `，其中没发出去的 ${unsent} 条回复不再发送`}；客户再发消息会重新回到待处理。
                 </span>
-                <button className="primary" disabled={busy} onClick={() => endGroup(target)}>结束会话</button>
+                <button className="primary" disabled={busy || endCheck?.key !== groupKey(target)} onClick={() => endGroup(target)}>结束会话</button>
                 <button disabled={busy} onClick={() => setHeadAsk(false)}>取消</button>
+              </div>
+            )}
+            {groupTickets.length > 0 && (
+              <div className="tk-banner">
+                <span>这个群有 {groupTickets.length} 张没结的工单：</span>
+                {groupTickets.map((t) => (
+                  <TicketLine key={t.id} t={t} onOpen={() => onOpenTicket?.(t.id)} />
+                ))}
               </div>
             )}
             <ImageGallery images={chatImages}>
@@ -916,6 +1089,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             focused={focus?.suggestion?.id === suggestion.id}
                             onFocus={() => setFocusId(suggestion.id)}
                             onReopen={() => !busy && reopenOne(suggestion)}
+                            onOpenTicket={onOpenTicket}
                           />
                         )}
                       </div>
@@ -962,10 +1136,38 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               onChanged={changed}
               notify={notify}
               alerts={card?.alerts}
+              inject={inject}
+              onInjected={() => setInject(null)}
+              onTicket={(source) =>
+                focus &&
+                openTicketDialog(source, target, {
+                  suggestionId: focus.suggestion?.id ?? null,
+                  messageIds: focusRound.map((m) => m.id),
+                })
+              }
+              onOpenTicket={onOpenTicket}
             />
           </>
         )}
       </section>
+      {ticketAsk && (
+        <TicketDialog
+          me={me}
+          source={ticketAsk.source}
+          channel={ticketAsk.target.channel}
+          groupId={ticketAsk.target.group_id}
+          groupName={ticketAsk.groupName}
+          suggestionId={ticketAsk.suggestionId}
+          messageIds={ticketAsk.messageIds}
+          notify={notify}
+          onClose={() => setTicketAsk(null)}
+          onOpenTicket={(id) => {
+            setTicketAsk(null);
+            onOpenTicket?.(id);
+          }}
+          onDone={(r) => ticketDone(ticketAsk, r)}
+        />
+      )}
       {target && cardOpen && (
         <CustomerCard
           target={target}

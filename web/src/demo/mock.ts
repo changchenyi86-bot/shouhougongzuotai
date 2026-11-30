@@ -24,6 +24,7 @@ import { handleCustomers } from "./customerMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
 import { handleRepurchase } from "./repurchaseMock";
+import { handleTickets } from "./ticketMock";
 
 const at = (h: number, m: number) => {
   const d = new Date();
@@ -43,8 +44,8 @@ function member(name: string, username: string, role: Staff["role"], team: Team 
   return { id: `u-${username}`, name, username, role, team, active: true, status: "online", online, last_seen: seen(online ? 0 : 300), open_count: 0, has_password: true, sso_subject: null, ...extra };
 }
 const STAFF: Staff[] = [
-  member("李四", "lisi", "admin", null, true),
-  member("姜瑜", "jiangyu", "support", TEAMS[0], true, { sso_subject: "jiangyu" }),
+  member("李四", "lisi", "admin", null, true, { email: "lisi@example.com" }),
+  member("姜瑜", "jiangyu", "support", TEAMS[0], true, { sso_subject: "jiangyu", email: "jiangyu@example.com" }),
   member("宋奔", "songben", "support", TEAMS[0], false, { status: "away" }),
   member("唐已杰", "tangyijie", "support", TEAMS[1], true),
   member("陆宣任", "luxuanren", "support", TEAMS[1], false),
@@ -524,6 +525,7 @@ function build(): Room[] {
     can_answer: false,
     confidence: "low",
     reason: "查到的资料讲的是订阅设置，和任务没发出不是一回事",
+    ticket_hint: "资料里没有任务没发出的排查办法，要上客户环境查发送记录，像是调度故障",
     knowledge: [
       kn("K1", "faq", "有数", "邮件订阅收不到邮件的排查", false, null),
       kn("K2", "manual", "有数", "订阅与推送", false, null),
@@ -711,6 +713,13 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return ME;
   }
   if (path === "teams") return TEAMS;
+  const teamHit = path.match(/^teams\/([^/]+)$/);
+  if (teamHit) {
+    const t = TEAMS.find((x) => x.id === teamHit[1])!;
+    t.lead_id = (data.lead_id as string | null) ?? null;
+    t.lead_name = STAFF.find((x) => x.id === t.lead_id)?.name ?? null;
+    return t;
+  }
   if (path === "staff" && method === "GET")
     return STAFF.map((s) => ({
       ...s,
@@ -730,6 +739,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if (data.clear_team) s.team = null;
     else if (data.team_id) s.team = TEAMS.find((t) => t.id === data.team_id) ?? null;
     if (typeof data.active === "boolean") s.active = data.active;
+    if (typeof data.email === "string") s.email = data.email || null;
     return s;
   }
 
@@ -941,6 +951,11 @@ async function handle(path: string, query: URLSearchParams, method: string, body
         if (i.suggestion?.candidate?.id === c.id)
           i.suggestion.candidate = { id: c.id, status: c.status, question: c.question, auto_state: c.auto_state, auto_due_at: c.auto_due_at };
     return c;
+  }
+
+  if (path === "tickets" || path.startsWith("tickets/")) {
+    const out = handleTickets(path, query, method, data);
+    if (out !== undefined) return out;
   }
 
   if (path.startsWith("customers/")) {

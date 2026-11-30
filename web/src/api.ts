@@ -85,7 +85,7 @@ export const ADOPTION_LABEL: Record<Adoption, string> = { exact: "原样采纳",
 export type CandidateStatus = "proposed" | "pending" | "approved" | "rejected" | "retired" | "declined" | "not_general";
 /** 分级审核：unchecked 待检查 / observing 观察中 / auto 自动收录 / manual 转人工 / duplicate 和已有知识重复；空是早期版本的 */
 export type AutoState = "unchecked" | "observing" | "auto" | "manual" | "duplicate";
-export type AutoFlag = "customer_specific" | "sensitive" | "messy" | "unsure" | "conflict" | "still_asking";
+export type AutoFlag = "customer_specific" | "sensitive" | "messy" | "unsure" | "conflict" | "still_asking" | "ticket";
 export const AUTO_FLAG_LABEL: Record<AutoFlag, string> = {
   customer_specific: "可能只适用这个客户",
   sensitive: "可能含敏感信息",
@@ -93,6 +93,7 @@ export const AUTO_FLAG_LABEL: Record<AutoFlag, string> = {
   unsure: "AI 没把握",
   conflict: "和已有知识不一致",
   still_asking: "客户后续还在追问",
+  ticket: "来自工单，请人工确认",
 };
 export const AUTO_REVIEWER = "AI 自动收录";
 
@@ -149,14 +150,19 @@ export interface Suggestion {
   missed?: Missed | null;
   missed_by?: string | null;
   missed_at?: string | null;
+  /** AI 觉得该建工单的理由（答不上、像故障或要上环境查）；空是不建议 */
+  ticket_hint?: string | null;
+  /** 这一轮转成（或挂到）了哪张工单 */
+  ticket?: { id: string; number: string; status: string } | null;
 }
 
-export type Missed = "rewritten" | "own" | "transfer" | "escalated";
+export type Missed = "rewritten" | "own" | "transfer" | "escalated" | "ticket";
 export const MISSED_LABEL: Record<Missed, string> = {
   rewritten: "大改了 AI 建议",
   own: "没用 AI 建议，自己写的",
   transfer: "转给同事求助",
   escalated: "转人工（旧）",
+  ticket: "转了工单",
 };
 
 export type SendStatus = "queued" | "sending" | "sent" | "failed" | "cancelled" | "manual";
@@ -198,7 +204,7 @@ async function failure(res: Response): Promise<Error> {
   return new Error(String(detail));
 }
 
-async function call<T>(url: string, init?: RequestInit): Promise<T> {
+export async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
@@ -207,7 +213,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return res.status === 204 ? (undefined as T) : res.json();
 }
 
-const post = <T>(url: string, body: unknown = {}) =>
+export const post = <T>(url: string, body: unknown = {}) =>
   call<T>(url, { method: "POST", body: JSON.stringify(body) });
 
 export const adopt = (id: string, content: string, send = false, viaChat = false, mentions: MentionRef[] = []) =>
@@ -388,6 +394,9 @@ export const ROLE_LABEL: Record<Role, string> = { admin: "管理员", support: "
 export interface Team {
   id: string;
   name: string;
+  /** 组长：组里工单超时时提醒他（没设就提醒管理员） */
+  lead_id?: string | null;
+  lead_name?: string | null;
 }
 
 export interface Staff {
@@ -405,6 +414,8 @@ export interface Staff {
   open_count: number;
   /** 设过密码；批量导入的成员要管理员设了密码才能登录 */
   has_password: boolean;
+  /** 公司邮箱：提 EP、泡泡通知都靠它 */
+  email?: string | null;
   /** 绑定的公司账号（邮箱前缀），绑定后能用网易账号登录 */
   sso_subject: string | null;
 }
@@ -454,11 +465,13 @@ export const dismissSsoAccount = (subject: string) =>
 
 export const fetchTeams = () => call<Team[]>("/api/teams");
 export const fetchStaff = () => call<Staff[]>("/api/staff");
-export const addStaff = (body: { name: string; username: string; password: string; role: Role; team_id: string | null }) =>
+export const setTeamLead = (teamId: string, lead_id: string | null) =>
+  call<Team>(`/api/teams/${teamId}`, { method: "PATCH", body: JSON.stringify({ lead_id }) });
+export const addStaff = (body: { name: string; username: string; password: string; role: Role; team_id: string | null; email?: string | null }) =>
   post<Staff>("/api/staff", body);
 export const editStaff = (
   id: string,
-  body: Partial<{ name: string; role: Role; team_id: string; clear_team: boolean; active: boolean; password: string }>,
+  body: Partial<{ name: string; role: Role; team_id: string; clear_team: boolean; active: boolean; password: string; email: string }>,
 ) => call<Staff>(`/api/staff/${id}`, { method: "PATCH", body: JSON.stringify(body) });
 
 // ---------- 同事的个人微信（管理员）：名单上的外部账号按我方处理 ----------
@@ -594,6 +607,9 @@ export interface Candidate {
   channel: Channel | null;
   group_id: string | null;
   message_id: string | null;
+  /** 结案的工单整理出来的知识 */
+  ticket_id?: string | null;
+  ticket_number?: string | null;
 }
 
 export type CandidateView = "proposed" | "pending" | "approved" | "rejected" | "skipped";

@@ -155,6 +155,9 @@ class Suggestion(Base):
     product_original: Mapped[dict | None] = mapped_column(
         JSON, comment="客服改之前的判断 {products, source, reason}，留作评测")
     product_corrected_by: Mapped[str | None] = mapped_column(String(64))
+    ticket_hint: Mapped[str | None] = mapped_column(Text)
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column()
+    ticket: Mapped["Ticket | None"] = relationship(primaryjoin="foreign(Suggestion.ticket_id) == Ticket.id", viewonly=True)
 
     final_content: Mapped[str | None] = mapped_column(Text, comment="实际发出的回复")
     delivery: Mapped[str | None] = mapped_column(String(16), comment="manual：复制后人工发送；agent：由电脑端发送程序自动发送")
@@ -249,6 +252,12 @@ class Team(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(32), unique=True)
     sort: Mapped[int] = mapped_column(default=0)
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    lead: Mapped["Staff | None"] = relationship(foreign_keys=[lead_id])
+
+    @property
+    def lead_name(self) -> str | None:
+        return self.lead.name if self.lead else None
 
 
 class Staff(Base):
@@ -259,6 +268,7 @@ class Staff(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(32), unique=True, comment="姓名，显示在处理记录里")
     username: Mapped[str] = mapped_column(String(64), unique=True, comment="登录账号")
+    email: Mapped[str | None] = mapped_column(String(128))
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[Role] = mapped_column(Enum(Role, native_enum=False, length=16), default=Role.SUPPORT)
     team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
@@ -268,7 +278,7 @@ class Staff(Base):
     )
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="最近一次打开工作台")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    team: Mapped[Team | None] = relationship(lazy="selectin")
+    team: Mapped[Team | None] = relationship(lazy="selectin", foreign_keys=[team_id])
     sso_account: Mapped["SsoAccount | None"] = relationship(lazy="selectin", viewonly=True)
 
 
@@ -426,6 +436,13 @@ class KnowledgeCandidate(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     suggestion_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("suggestions.id", ondelete="CASCADE"), unique=True)
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column()
+    ticket: Mapped["Ticket | None"] = relationship(primaryjoin="foreign(KnowledgeCandidate.ticket_id) == Ticket.id", viewonly=True)
+
+    @property
+    def ticket_number(self) -> str | None:
+        return self.ticket.number if self.ticket else None
+
     status: Mapped[CandidateStatus] = mapped_column(
         Enum(CandidateStatus, native_enum=False, length=16), default=CandidateStatus.PROPOSED, index=True
     )
@@ -709,3 +726,93 @@ class ColleagueAccount(Base):
     name: Mapped[str] = mapped_column(String(128), default="", comment="群里显示的名字，加入名单时记下")
     added_by: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class Ticket(Base):
+    __tablename__ = "tickets"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    number: Mapped[str] = mapped_column(String(16), unique=True)
+    title: Mapped[str] = mapped_column(String(256))
+    kind: Mapped[str] = mapped_column(String(16))
+    priority: Mapped[str] = mapped_column(String(4), default="P2")
+    product: Mapped[str] = mapped_column(String(16), default="")
+    module: Mapped[str] = mapped_column(String(64), default="")
+    category: Mapped[str] = mapped_column(String(32), default="")
+    customer: Mapped[str] = mapped_column(String(128), default="")
+    customer_version: Mapped[str] = mapped_column(String(64), default="")
+    environment: Mapped[str] = mapped_column(String(16), default="生产")
+    body: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), index=True, default="new")
+    close_reason: Mapped[str | None] = mapped_column(String(16))
+    merged_into_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"))
+    source: Mapped[str] = mapped_column(String(16))
+    channel: Mapped[Channel | None] = mapped_column(Enum(Channel, native_enum=False, length=16))
+    group_id: Mapped[str | None] = mapped_column(String(128))
+    group_name: Mapped[str | None] = mapped_column(String(256))
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"))
+    source_suggestion_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("suggestions.id", ondelete="SET NULL"))
+    source_message_ids: Mapped[list] = mapped_column(JSON, default=list)
+    attachment_ids: Mapped[list] = mapped_column(JSON, default=list)
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
+    creator_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    created_by: Mapped[str] = mapped_column(String(32))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_response_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolve_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_seconds: Mapped[int] = mapped_column(default=0)
+    first_breached: Mapped[bool] = mapped_column(Boolean, default=False)
+    resolve_breached: Mapped[bool] = mapped_column(Boolean, default=False)
+    ep_number: Mapped[str | None] = mapped_column(String(32))
+    ep_status: Mapped[str | None] = mapped_column(String(16))
+    ep_filed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ep_filed_by: Mapped[str | None] = mapped_column(String(32))
+    solution: Mapped[str | None] = mapped_column(Text)
+    replied_customer: Mapped[bool] = mapped_column(Boolean, default=False)
+    candidate_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("knowledge_candidates.id", ondelete="SET NULL"))
+    status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    solved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class TicketEvent(Base):
+    __tablename__ = "ticket_events"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    actor: Mapped[str] = mapped_column(String(32))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(32))
+    text: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict | None] = mapped_column(JSON)
+
+
+class TicketCollaborator(Base):
+    __tablename__ = "ticket_collaborators"
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)
+    staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
+    added_by: Mapped[str] = mapped_column(String(32))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class TicketLink(Base):
+    __tablename__ = "ticket_links"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[Channel | None] = mapped_column(Enum(Channel, native_enum=False, length=16))
+    group_id: Mapped[str | None] = mapped_column(String(128))
+    group_name: Mapped[str | None] = mapped_column(String(256))
+    source_message_ids: Mapped[list] = mapped_column(JSON, default=list)
+    suggestion_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("suggestions.id", ondelete="SET NULL"))
+    linked_by: Mapped[str] = mapped_column(String(32))
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class TicketRead(Base):
+    __tablename__ = "ticket_reads"
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)
+    staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

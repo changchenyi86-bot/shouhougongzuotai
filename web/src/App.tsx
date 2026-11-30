@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type Channel, type SendState, type Staff } from "./api";
 import Conversations from "./Conversations";
 import EvalPage from "./EvalPage";
 import KnowledgePage from "./KnowledgePage";
@@ -7,6 +7,8 @@ import Login, { Logo } from "./Login";
 import StatsPage from "./StatsPage";
 import TeamSettings from "./TeamSettings";
 import UsagePage from "./UsagePage";
+import TicketsPage from "./tickets/TicketsPage";
+import { fetchTicketSummary } from "./tickets/api";
 import OpsHub from "./ops/OpsHub";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
 import UserMenu from "./UserMenu";
@@ -27,14 +29,16 @@ const ICONS: Record<string, string> = {
     "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35M15.5 4.6a3 3 0 0 1 0 5.8",
 };
 
-type Page = "会话" | "知识库" | "采纳统计" | "评测" | "运营看板" | "模型用量" | "团队设置";
-const PAGES: Page[] = ["会话", "知识库", "采纳统计", "评测", "运营看板", "模型用量", "团队设置"];
+type Page = "会话" | "工单" | "知识库" | "采纳统计" | "评测" | "运营看板" | "模型用量" | "团队设置";
+const PAGES: Page[] = ["会话", "工单", "知识库", "采纳统计", "评测", "运营看板", "模型用量", "团队设置"];
+const MAIN_PAGES: Page[] = ["会话", "工单", "知识库", "采纳统计", "评测"];
 const ADMIN_PAGES: Page[] = ["运营看板", "模型用量", "团队设置"];
-const SOON = ["工单", "积分排名"];
-const HASH: Record<Page, string> = { 会话: "", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
+const SOON = ["积分排名"];
+const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
 
 function pageFromHash(): Page {
   if (location.hash === "#repurchase") return "运营看板";
+  if (location.hash.startsWith("#tickets/")) return "工单";
   return PAGES.find((p) => HASH[p] && HASH[p] === location.hash) ?? "会话";
 }
 
@@ -71,6 +75,12 @@ export default function App() {
   const [me, setMe] = useState<Staff | null>(null);
   const [page, setPageState] = useState<Page>(pageFromHash);
   const [knowledgeBadge, setKnowledgeBadge] = useState(0);
+  const [ticketBadge, setTicketBadge] = useState(0);
+  // 要打开的工单（#tickets/<id> 链接、会话页点进来）；跳回聊天时要打开的群和放进输入框的回复
+  const [ticketOpen, setTicketOpen] = useState<{ id: string; key: number } | null>(() =>
+    location.hash.startsWith("#tickets/") ? { id: decodeURIComponent(location.hash.slice(9)), key: 0 } : null,
+  );
+  const [chatJump, setChatJump] = useState<{ channel: Channel; group_id: string; reply?: string; key: number } | null>(null);
   const [theme, setTheme] = useState<Theme>(loadTheme);
   const [navExpanded, setNavExpanded] = useState(loadNavExpanded);
   const [toast, setToast] = useState<string | null>(null);
@@ -142,6 +152,30 @@ export default function App() {
     return () => clearInterval(timer);
   }, [auth, loadCounts]);
 
+  // 工单红点：分给我还没接的、快超时或已超时的、待回复客户的、客户回了的；组长和管理员加上本组超时的
+  const loadTickets = useCallback(() => {
+    fetchTicketSummary()
+      .then((c) => setTicketBadge(c.attention + c.team_overdue))
+      .catch(() => setTicketBadge(0));
+  }, []);
+
+  useEffect(() => {
+    if (auth !== "in") return;
+    loadTickets();
+    const timer = setInterval(loadTickets, 20_000);
+    return () => clearInterval(timer);
+  }, [auth, loadTickets]);
+
+  const openTicket = useCallback((id: string) => {
+    setTicketOpen({ id, key: Date.now() });
+    setPage("工单");
+  }, [setPage]);
+
+  const openChat = useCallback((channel: Channel, group_id: string, reply?: string) => {
+    setChatJump({ channel, group_id, reply, key: Date.now() });
+    setPage("会话");
+  }, [setPage]);
+
   const loadSendState = useCallback(() => {
     fetchSendState()
       .then(setSendState)
@@ -180,7 +214,7 @@ export default function App() {
           <span className="brand">售后工作台</span>
         </h1>
         <nav>
-          {(["会话", "知识库", "采纳统计", "评测"] as Page[]).map((p) => (
+          {MAIN_PAGES.map((p) => (
             <a key={p} href={HASH[p] || "#"} className={current === p ? "active" : ""} title={navExpanded ? undefined : p} onClick={(e) => {
               e.preventDefault();
               setPage(p);
@@ -189,6 +223,9 @@ export default function App() {
               <span>{p}</span>
               {p === "知识库" && knowledgeBadge > 0 && (
                 <small className="nav-badge" title="等你审核的知识（AI 拿不准的）">{knowledgeBadge}</small>
+              )}
+              {p === "工单" && ticketBadge > 0 && (
+                <small className="nav-badge" title="要你处理的工单：分给你还没接的、快超时或已超时的、待回复客户的、客户回了的">{ticketBadge}</small>
               )}
             </a>
           ))}
@@ -260,8 +297,14 @@ export default function App() {
             notify={notify}
             onOpenKnowledge={() => setPage("知识库")}
             onKnowledgeChanged={loadCounts}
+            jump={chatJump}
+            onOpenTicket={openTicket}
+            onTicketsChanged={loadTickets}
           />
         </div>
+        {current === "工单" && (
+          <TicketsPage me={me} notify={notify} open={ticketOpen} onOpenChat={openChat} onChanged={loadTickets} />
+        )}
         {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}
         {current === "评测" && <EvalPage me={me} notify={notify} />}

@@ -1,0 +1,245 @@
+// 工单页、会话页共用的小部件：状态、时限、带「待补充」标记的正文、EP 规范稿、选同事
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { fetchStaff, type Staff } from "../api";
+import CopyButton, { copyText } from "../CopyButton";
+import { fetchEpDraft, fileEp, STATUS_LABEL, TODO_RE, type EpDraft, type Sla, type TicketDetail, type TicketStatus } from "./api";
+
+export function StatusChip({ status, epStatus }: { status: TicketStatus; epStatus?: string | null }) {
+  return (
+    <span className={`tk-status ${status}`}>
+      {STATUS_LABEL[status]}
+      {status === "wait_rd" && epStatus ? ` · EP ${epStatus}` : ""}
+    </span>
+  );
+}
+
+const SLA_TIP: Record<Sla["kind"], string> = { first_response: "接单时限", resolve: "给客户答复的时限" };
+
+export function SlaChip({ sla }: { sla: Sla }) {
+  if (!sla.label || sla.state === "done") return null; // 已解决 / 已关闭，状态标签已经说明了
+  const due = sla.due_at ? `，截止 ${fmtTime(sla.due_at)}` : "";
+  return (
+    <span className={`tk-sla ${sla.state}`} title={sla.state === "paused" ? "等客户、等研发时不算技术支持的时间" : `${SLA_TIP[sla.kind]}${due}`}>
+      {sla.label}
+    </span>
+  );
+}
+
+export function PriorityTag({ p }: { p: string }) {
+  return <span className={`tk-pri ${p}`}>{p}</span>;
+}
+
+export function fmtTime(iso: string) {
+  const d = new Date(iso);
+  const hm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  if (new Date().toDateString() === d.toDateString()) return `今天 ${hm}`;
+  return `${d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${hm}`;
+}
+
+/** 正文按原样换行显示，「【待补充：…】」标成橙色 */
+export function BodyText({ text }: { text: string }) {
+  const parts = useMemo(() => {
+    const out: { t: string; todo: boolean }[] = [];
+    let last = 0;
+    for (const m of text.matchAll(TODO_RE)) {
+      if (m.index! > last) out.push({ t: text.slice(last, m.index), todo: false });
+      out.push({ t: m[0], todo: true });
+      last = m.index! + m[0].length;
+    }
+    if (last < text.length) out.push({ t: text.slice(last), todo: false });
+    return out;
+  }, [text]);
+  return (
+    <div className="tk-body selectable">
+      {parts.map((p, i) => (p.todo ? <mark key={i} className="tk-todo">{p.t}</mark> : <Fragment key={i}>{p.t}</Fragment>))}
+    </div>
+  );
+}
+
+/** 正文里还带「待补充」的段名（和后端同一个算法：段名是行首「xx：」） */
+export function missingSections(body: string): string[] {
+  const out: string[] = [];
+  let section = "";
+  for (const line of body.split("\n")) {
+    const m = line.match(/^\s*([^：:\s]{1,8})[：:]/);
+    if (m) section = m[1];
+    if (/【待补充/.test(line) && section && !out.includes(section)) out.push(section);
+  }
+  return out;
+}
+
+/** 选一位同事：在线的、手上活少的排前面 */
+export function StaffPicker({
+  exclude = [],
+  hint,
+  onPick,
+  onClose,
+}: {
+  exclude?: string[];
+  hint?: string;
+  onPick: (s: Staff) => void;
+  onClose: () => void;
+}) {
+  const [staff, setStaff] = useState<Staff[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    fetchStaff()
+      .then(setStaff)
+      .catch((e: Error) => setError(e.message));
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const list = (staff ?? [])
+    .filter((s) => s.active && !exclude.includes(s.id) && (!q.trim() || s.name.includes(q.trim())))
+    .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
+  return (
+    <div className="transfer-pop tk-picker" role="dialog">
+      {hint && <p className="hint">{hint}</p>}
+      <input className="tk-picker-q" autoFocus placeholder="搜同事" value={q} onChange={(e) => setQ(e.target.value)} />
+      {error && <p className="hint err">加载同事失败：{error}</p>}
+      {!staff && !error && <p className="hint">加载中…</p>}
+      <ul className="people">
+        {list.map((s) => (
+          <li key={s.id}>
+            <button onClick={() => onPick(s)}>
+              <span className="ava s">
+                {s.name.slice(0, 1)}
+                <i className={`st-dot ${s.online ? "online" : s.status === "away" ? "away" : "off"}`} />
+              </span>
+              <span className="nm">{s.name}</span>
+              {s.team && <span className="team-tag">{s.team.name}</span>}
+              <span className="meta">{s.online ? "在线" : s.status === "away" ? "离开" : "不在线"}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * 提到 EP（一期）：按团队提单规范生成标题和正文，复制后到 EP 里手工提交，提完把单号贴回来。
+ * 缺项没补齐时不让复制，免得提一张不合规范的单。
+ */
+export function EpDialog({
+  ticket,
+  notify,
+  onClose,
+  onEdit,
+  onFiled,
+}: {
+  ticket: Pick<TicketDetail, "id" | "number" | "kind" | "ep_number">;
+  notify: (t: string) => void;
+  onClose: () => void;
+  /** 去工单里补齐缺项 */
+  onEdit?: () => void;
+  onFiled: (t: TicketDetail) => void;
+}) {
+  const [draft, setDraft] = useState<EpDraft | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [number, setNumber] = useState(ticket.ep_number ?? "");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    fetchEpDraft(ticket.id)
+      .then(setDraft)
+      .catch((e: Error) => setError(e.message));
+  }, [ticket.id]);
+
+  const copyAll = async () => {
+    if (!draft) return;
+    const ok = await copyText(`${draft.title}\n\n${draft.body}`);
+    notify(ok ? "标题和正文已复制，到 EP 里粘贴" : "复制失败，请手动选中复制");
+  };
+
+  const save = async () => {
+    if (!number.trim()) return;
+    setBusy(true);
+    try {
+      const t = await fileEp(ticket.id, number.trim());
+      notify(`已记下 EP 单号 ${t.ep_number}，工单转为「等研发」`);
+      onFiled(t);
+    } catch (e) {
+      notify(`保存失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const kindWord = ticket.kind === "suggestion" ? "建议" : "工单";
+  return (
+    <div className="dialog-mask" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog tk-dialog tk-ep" role="dialog" aria-label="提到 EP">
+        <h3>提到 EP · {ticket.number}</h3>
+        {error && <p className="error">生成规范稿失败：{error}</p>}
+        {!draft && !error && <p className="muted">正在按团队提单规范生成…</p>}
+        {draft && (
+          <>
+            <p className="tk-ep-target">
+              {draft.target ? (
+                <>
+                  提到 EP 的 <b>{draft.target.name}</b>（{draft.target.kind}）
+                </>
+              ) : (
+                <>数据中台的{kindWord}进 EP 哪个子产品还没定，先复制规范稿，问一下该提到哪里</>
+              )}
+            </p>
+            {!draft.ready && (
+              <div className="tk-warn">
+                还缺：{draft.missing.join("、") || "必填项"}。按团队提单规范，补齐了才能提到 EP。
+                {onEdit && (
+                  <button className="link" onClick={onEdit}>去补齐</button>
+                )}
+              </div>
+            )}
+            <div className="tk-ep-block">
+              <div className="tk-ep-label">
+                标题 {draft.ready && <CopyButton text={draft.title} label="复制" title="复制标题" />}
+              </div>
+              <div className="tk-ep-text selectable">{draft.title}</div>
+            </div>
+            <div className="tk-ep-block">
+              <div className="tk-ep-label">
+                正文 {draft.ready && <CopyButton text={draft.body} label="复制" title="复制正文" />}
+              </div>
+              <BodyText text={draft.body} />
+            </div>
+            <div className="tk-ep-block">
+              <div className="tk-ep-label">分类信息（在 EP 的表单里选）</div>
+              <dl className="tk-ep-class">
+                {draft.classification.map((c) => (
+                  <Fragment key={c.label}>
+                    <dt>{c.label}</dt>
+                    <dd className={c.value === "待确认" || !c.value ? "muted" : ""}>{c.value || "待确认"}</dd>
+                  </Fragment>
+                ))}
+              </dl>
+            </div>
+            <div className="tk-ep-actions">
+              <button className="primary" disabled={!draft.ready} onClick={copyAll}>复制标题和正文</button>
+              {draft.target && (
+                <a className={`tk-btn ${draft.ready ? "" : "disabled"}`} href={draft.ready ? draft.target.url : undefined} target="_blank" rel="noreferrer">
+                  打开 EP ↗
+                </a>
+              )}
+            </div>
+            <div className="tk-ep-fill">
+              <label>
+                在 EP 提完后，把单号贴回来
+                <input value={number} placeholder="如 Ticket-44957" onChange={(e) => setNumber(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+              </label>
+              <button className="primary" disabled={busy || !number.trim()} onClick={save}>记下单号</button>
+            </div>
+          </>
+        )}
+        <div className="dialog-actions">
+          <button onClick={onClose}>关闭</button>
+        </div>
+      </div>
+    </div>
+  );
+}

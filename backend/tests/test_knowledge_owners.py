@@ -125,3 +125,24 @@ def test_owners_from_task_table(client, fake_llm):
     # 再跑一次：都设好了，不再列出
     with db.SessionLocal() as session:
         assert MIXED[0] not in {r["group_id"] for r in knowledge_owners.from_tasks(session, tasks, groups)}
+
+
+def test_ticket_knowledge_goes_to_ticket_group_owner(client, fake_llm):
+    from app.models import Channel, KnowledgeCandidate, Ticket
+
+    owner = _member(client, "孙八", "sb", "BI 组")
+    _msg(client, "你好", group="wrTk", name="某银行-有数群")
+    assert client.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrTk",
+                                                 "owner_id": owner.staff_id}).status_code == 204
+    with db.SessionLocal() as session:
+        ticket = Ticket(number="GD-261130-901", title="工单知识", kind="follow_up", source="manual", created_by="李四",
+                        channel=Channel.WECOM, group_id="wrTk")
+        session.add(ticket)
+        session.flush()
+        cand = KnowledgeCandidate(ticket_id=ticket.id, title="看板导出", question="看板导出失败？", answer="清缓存。",
+                                  branch="有数", status="pending", auto_flags=["ticket"])
+        session.add(cand)
+        session.commit()
+        cid = str(cand.id)
+    items = {x["id"]: x["assignee"] for x in owner.get("/api/candidates", params={"view": "pending"}).json()}
+    assert items == {cid: "孙八"}

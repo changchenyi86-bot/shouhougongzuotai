@@ -97,6 +97,13 @@ interface Props {
   notify: (text: string) => void;
   /** 客户档案里只给内部看的提醒（如这个群对应产品线的维保已过期），显示在 AI 建议下方，不会进回复 */
   alerts?: string[];
+  /** 要放进输入框的文字（建工单后的回执、工单页「去回复客户」写好的回复）；key 变了才放 */
+  inject?: { text: string; key: number } | null;
+  /** 放进去了（父组件清掉，换群回来不再放） */
+  onInjected?: () => void;
+  /** 把这一轮转成工单：conversation 是自己点的，suggestion 是 AI 建议建单 */
+  onTicket?: (source: "conversation" | "suggestion") => void;
+  onOpenTicket?: (id: string) => void;
 }
 
 /** 会话底部：AI 建议 + 输入框（文字、图片、文件），确认后由发送电脑发到群里。 */
@@ -299,6 +306,21 @@ export default function Composer(props: Props) {
     setFilledChat(null);
     setConfirming(false);
   };
+
+  // 建完工单的回执、工单页写好的回复：放进输入框，关联正在处理的客户消息，人工确认后才发
+  useEffect(() => {
+    const inj = props.inject;
+    if (!inj) return;
+    const item = focus?.suggestion ? focus : null;
+    setText(withAt(inj.text, item));
+    setLinked(item);
+    setBasis("typed");
+    setUnlinked(false);
+    setFilledChat(null);
+    setConfirming(false);
+    textInput.current?.focus();
+    props.onInjected?.();
+  }, [props.inject?.key]); // 只在有新的文字要放时执行
 
   // 换了要回复的客户消息：自己打的字跟着关联到新的那条，对话小窗收起
   const focusId = focus?.suggestion?.id ?? null;
@@ -567,6 +589,13 @@ export default function Composer(props: Props) {
                     详情
                   </button>
                 </div>
+                {s.ticket_hint && !s.ticket && props.onTicket && (
+                  <p className="ticket-hint">
+                    <b>建议建工单</b>
+                    <span>{s.ticket_hint}</span>
+                    <button disabled={busy} onClick={() => props.onTicket!("suggestion")}>转工单</button>
+                  </p>
+                )}
                 {detailOpen && (
                   <div className="sug-detail">
                     {s.reason && (
@@ -643,6 +672,17 @@ export default function Composer(props: Props) {
                 {s.content ? "修改" : "告诉 AI 怎么写"}
               </button>
               {!maybeNoReply && dismissButton(false)}
+              {s.ticket ? (
+                <button title="这一轮已经转成工单，点开看进度" onClick={() => props.onOpenTicket?.(s.ticket!.id)}>
+                  已转工单 {s.ticket.number}
+                </button>
+              ) : (
+                props.onTicket && (
+                  <button disabled={busy} title="当场解决不了：AI 把这一轮整理成工单，有人负责、有时限跟进" onClick={() => props.onTicket!("conversation")}>
+                    转工单
+                  </button>
+                )
+              )}
             </div>
           )}
           {chatOpen && s.status !== "generating" && (

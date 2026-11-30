@@ -159,6 +159,8 @@ def release(session: Session, staff: Staff) -> int:
     ).all():
         assign(conv, pick(session, conv.channel, conv.group_id))
         moved += 1
+    from app.tickets.service import release_assigned
+    release_assigned(session, staff)
     return moved
 
 

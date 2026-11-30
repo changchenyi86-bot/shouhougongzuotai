@@ -10,6 +10,7 @@ import {
   fetchStaff,
   fetchTeams,
   ROLE_LABEL,
+  setTeamLead,
   type Role,
   type SsoAccount,
   type Staff,
@@ -24,8 +25,8 @@ interface Props {
   notify: (text: string) => void;
 }
 
-type Draft = { name: string; username: string; password: string; role: Role; team_id: string; sso: string };
-const EMPTY: Draft = { name: "", username: "", password: "", role: "support", team_id: "", sso: "" };
+type Draft = { name: string; username: string; password: string; role: Role; team_id: string; sso: string; email: string };
+const EMPTY: Draft = { name: "", username: "", password: "", role: "support", team_id: "", sso: "", email: "" };
 
 function lastSeen(iso: string | null) {
   if (!iso) return "还没登录过";
@@ -115,7 +116,7 @@ function Members({ me, notify }: Props) {
     if (!adding) return;
     const { sso, ...body } = adding;
     const ok = await run(async () => {
-      const s = await addStaff({ ...body, team_id: body.team_id || null });
+      const s = await addStaff({ ...body, team_id: body.team_id || null, email: body.email.trim() || null });
       if (sso.trim()) await bindSsoAccount(sso.trim(), s.id);
     }, `已添加${adding.name}，把账号和初始密码发给对方就能登录${adding.sso.trim() ? "，也能用网易账号登录" : ""}`);
     if (ok) setAdding(null);
@@ -132,6 +133,7 @@ function Members({ me, notify }: Props) {
           role: draft.role,
           ...(draft.team_id ? { team_id: draft.team_id } : { clear_team: true }),
           active,
+          email: draft.email.trim(),
           ...(draft.password ? { password: draft.password } : {}),
         });
         // 公司账号：换了就绑新的（旧的自动解除），清空就解除
@@ -155,6 +157,7 @@ function Members({ me, notify }: Props) {
         ))}
       </select>
     ),
+    email: <input value={d.email} maxLength={128} placeholder="公司邮箱" onChange={(e) => set({ ...d, email: e.target.value })} />,
     sso: (
       <input value={d.sso} maxLength={64} placeholder="邮箱前缀，可不填" onChange={(e) => set({ ...d, sso: e.target.value })} />
     ),
@@ -198,6 +201,7 @@ function Members({ me, notify }: Props) {
                 {showSso && <th>公司账号</th>}
                 <th>角色</th>
                 <th>分组</th>
+                <th title="提到 EP、泡泡通知要用；没填时用绑定的公司账号的邮箱">公司邮箱</th>
                 <th>{adding || editing ? "状态 / 密码" : "状态"}</th>
                 <th />
               </tr>
@@ -212,6 +216,7 @@ function Members({ me, notify }: Props) {
                     {showSso && <td>{f.sso}</td>}
                     <td>{f.role}</td>
                     <td>{f.team}</td>
+                    <td>{f.email}</td>
                     <td>
                       <input type="password" value={adding.password} maxLength={128} autoComplete="new-password" placeholder="初始密码，至少 8 位" onChange={(e) => setAdding({ ...adding, password: e.target.value })} />
                     </td>
@@ -232,6 +237,7 @@ function Members({ me, notify }: Props) {
                       {showSso && <td>{f.sso}</td>}
                       <td>{f.role}</td>
                       <td>{f.team}</td>
+                      <td>{f.email}</td>
                       <td>
                         <div className="edit-extra">
                           <input type="password" value={editing.draft.password} maxLength={128} autoComplete="new-password" placeholder={s.has_password ? "重设密码，不改就留空" : "设初始密码，至少 8 位"} onChange={(e) => setEditing({ ...editing, draft: { ...editing.draft, password: e.target.value } })} />
@@ -261,6 +267,14 @@ function Members({ me, notify }: Props) {
                     {showSso && <td>{s.sso_subject ?? <span className="muted">未绑定</span>}</td>}
                     <td><span className={`role ${s.role}`}>{ROLE_LABEL[s.role]}</span></td>
                     <td>{s.team?.name ?? <span className="muted">不分组</span>}</td>
+                    <td>
+                      {s.email ||
+                        (accounts.find((a) => a.staff_id === s.id)?.email ? (
+                          <span className="muted" title="来自绑定的公司账号">{accounts.find((a) => a.staff_id === s.id)!.email}</span>
+                        ) : (
+                          <span className="muted">未填</span>
+                        ))}
+                    </td>
                     <td><StatusCell s={s} /></td>
                     <td className="row-actions">
                       <button
@@ -271,7 +285,7 @@ function Members({ me, notify }: Props) {
                             id: s.id,
                             active: s.active,
                             sso: s.sso_subject ?? "",
-                            draft: { name: s.name, username: s.username, password: "", role: s.role, team_id: s.team?.id ?? "", sso: s.sso_subject ?? "" },
+                            draft: { name: s.name, username: s.username, password: "", role: s.role, team_id: s.team?.id ?? "", sso: s.sso_subject ?? "", email: s.email ?? "" },
                           });
                         }}
                       >
@@ -281,6 +295,49 @@ function Members({ me, notify }: Props) {
                   </tr>
                 );
               })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-head">
+          <div>
+            <h3>组长</h3>
+            <p className="sub">组里的工单超时了提醒组长；没设组长的组提醒管理员。组长能看、能改、能转交本组所有工单。</p>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table className="t">
+            <thead>
+              <tr>
+                <th>分组</th>
+                <th>组长</th>
+              </tr>
+            </thead>
+            <tbody>
+              {teams.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.name}</td>
+                  <td>
+                    <select
+                      value={t.lead_id ?? ""}
+                      disabled={busy}
+                      onChange={(e) => {
+                        const id = e.target.value || null;
+                        const who = staff.find((s) => s.id === id);
+                        run(() => setTeamLead(t.id, id), id ? `${t.name}的组长设为${who?.name ?? ""}` : `${t.name}不设组长，超时提醒管理员`);
+                      }}
+                    >
+                      <option value="">不设（提醒管理员）</option>
+                      {staff
+                        .filter((s) => s.active && (s.team?.id === t.id || s.id === t.lead_id))
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                    </select>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
