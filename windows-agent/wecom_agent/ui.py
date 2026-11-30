@@ -50,6 +50,10 @@ class UIError(Exception):
     """操作没完成、消息没有发出。文字直接显示给工作台的用户。"""
 
 
+class GroupNotFound(UIError):
+    """这个号的企业微信里搜不到这个群（多半不在群里）。工作台会改派给群里的其他号。"""
+
+
 @dataclass
 class Window:
     hwnd: int
@@ -562,6 +566,7 @@ class WeComDriver:
         self._result_lines: list[OcrLine] = []
         self._in_popup = False  # 这次的搜索结果是不是在搜索下拉面板里找的
         self._pressed = False
+        self._ever_pressed = False  # 这次发送有没有按过发送键（没按过 = 肯定什么都没发出去）
         self._win: Window | None = None  # 上次找到的企业微信主窗口
         self._header_seen: tuple[str, object] | None = None  # (群名, 已经识字核对过的标题截图)
         self._marks: list[tuple[str, float]] = []  # 分步计时
@@ -888,7 +893,7 @@ class WeComDriver:
             if cut := truncated_name(self._result_texts, name):
                 raise UIError(f"搜索结果里群名显示不全（只看到「{cut}」），无法确认是不是「{name}」，未发送。"
                               "请在发送电脑的 config.ini 里把 window_width 调大后重新校准")
-            raise UIError(f"在企业微信里搜不到群「{name}」（客服账号可能不在这个群里，或群名改了），未发送")
+            raise GroupNotFound(f"在企业微信里搜不到群「{name}」（这个号可能不在这个群里，或群名改了），未发送")
         if len(hits) > 1:
             self._search_failed()
             raise UIError(f"搜索「{name}」有 {len(hits)} 个同名结果，无法确定是哪个群，未发送")
@@ -905,6 +910,7 @@ class WeComDriver:
         """先逐个发图片、文件（各算一条消息），再发文字。mentions 是文字里要真正 @ 的人，按出现的先后。"""
         done: list[str] = []
         self._pressed = False  # 是否已按下发送键、还没核对结果
+        self._ever_pressed = False
         self._marks, self._notes, self._warnings = [("开始", time.monotonic())], [], []
         self.ocr.spent = 0.0
         try:
@@ -914,7 +920,8 @@ class WeComDriver:
             shot = save_screen("failed")
             log.warning("未发送：%s（截图 %s）", exc, shot)
             prefix = f"已发出：{'、'.join(done)}；后面的没有发送。" if done else ""
-            return SendResult(False, prefix + str(exc))
+            return SendResult(False, prefix + str(exc), nothing_sent=self._nothing_sent(done),
+                              reason="group_not_found" if isinstance(exc, GroupNotFound) else None)
         except self.gui.FailSafeException:
             return SendResult(False, "发送被人工中止（鼠标移到了屏幕角落），请到群里确认是否已发出")
         except Exception as exc:  # noqa: BLE001  程序自身出错（如剪贴板写入失败）
@@ -924,10 +931,15 @@ class WeComDriver:
             if self._pressed:
                 return SendResult(False, f"{prefix}发送程序出错，未确认最后一条是否发出，请到群里确认：{exc}")
             # 还没按发送键就出错了，这一条肯定没有发出去
-            return SendResult(False, f"{prefix}发送程序出错，{'后面的' if done else ''}没有发送：{exc}")
+            return SendResult(False, f"{prefix}发送程序出错，{'后面的' if done else ''}没有发送：{exc}",
+                              nothing_sent=self._nothing_sent(done))
         finally:
             if timing := self.timing():
                 log.info("用时%s", timing)
+
+    def _nothing_sent(self, done: list[str]) -> bool:
+        """一个发送键都没按过：这个群里肯定什么都没发出去，工作台可以放心换别的号再发。"""
+        return not done and not self._ever_pressed
 
     def _press_send(self, rect: Rect, name: str, ix: int, iy: int):
         """按发送键前再核对一次群名（防止期间有弹窗或切换），对不上就清空输入框。
@@ -940,7 +952,7 @@ class WeComDriver:
         except UIError:
             self._clear_input(ix, iy)
             raise
-        self._pressed = True
+        self._pressed = self._ever_pressed = True
         self._keys(self.cfg.send_key)
         return pane
 
