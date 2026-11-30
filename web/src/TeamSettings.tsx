@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { addStaff, editStaff, fetchStaff, fetchTeams, ROLE_LABEL, type Role, type Staff, type Team } from "./api";
+import { addStaff, editStaff, fetchStaff, fetchTeams, ROLE_LABEL, setTeamLead, type Role, type Staff, type Team } from "./api";
 import GroupOwners from "./GroupOwners";
 import Colleagues from "./Colleagues";
 import GroupProducts from "./GroupProducts";
@@ -9,8 +9,8 @@ interface Props {
   notify: (text: string) => void;
 }
 
-type Draft = { name: string; username: string; password: string; role: Role; team_id: string };
-const EMPTY: Draft = { name: "", username: "", password: "", role: "support", team_id: "" };
+type Draft = { name: string; username: string; password: string; role: Role; team_id: string; email: string };
+const EMPTY: Draft = { name: "", username: "", password: "", role: "support", team_id: "", email: "" };
 
 function lastSeen(iso: string | null) {
   if (!iso) return "还没登录过";
@@ -94,7 +94,10 @@ function Members({ me, notify }: Props) {
 
   const saveNew = async () => {
     if (!adding) return;
-    const ok = await run(() => addStaff({ ...adding, team_id: adding.team_id || null }), `已添加${adding.name}，把账号和初始密码发给对方就能登录`);
+    const ok = await run(
+      () => addStaff({ ...adding, team_id: adding.team_id || null, email: adding.email.trim() || null }),
+      `已添加${adding.name}，把账号和初始密码发给对方就能登录`,
+    );
     if (ok) setAdding(null);
   };
 
@@ -108,6 +111,7 @@ function Members({ me, notify }: Props) {
           role: draft.role,
           ...(draft.team_id ? { team_id: draft.team_id } : { clear_team: true }),
           active,
+          email: draft.email.trim(),
           ...(draft.password ? { password: draft.password } : {}),
         }),
       draft.password ? "已保存，密码已重设" : "已保存",
@@ -127,6 +131,7 @@ function Members({ me, notify }: Props) {
         ))}
       </select>
     ),
+    email: <input value={d.email} maxLength={128} placeholder="公司邮箱" onChange={(e) => set({ ...d, email: e.target.value })} />,
     team: (
       <select value={d.team_id} onChange={(e) => set({ ...d, team_id: e.target.value })}>
         <option value="">不分组</option>
@@ -159,6 +164,7 @@ function Members({ me, notify }: Props) {
                 <th>账号</th>
                 <th>角色</th>
                 <th>分组</th>
+                <th title="提到 EP、泡泡通知都靠公司邮箱；接上公司单点登录后会自动对上">公司邮箱</th>
                 <th>{adding || editing ? "状态 / 密码" : "状态"}</th>
                 <th />
               </tr>
@@ -172,6 +178,7 @@ function Members({ me, notify }: Props) {
                     <td>{f.username}</td>
                     <td>{f.role}</td>
                     <td>{f.team}</td>
+                    <td>{f.email}</td>
                     <td>
                       <input type="password" value={adding.password} maxLength={128} autoComplete="new-password" placeholder="初始密码，至少 8 位" onChange={(e) => setAdding({ ...adding, password: e.target.value })} />
                     </td>
@@ -191,6 +198,7 @@ function Members({ me, notify }: Props) {
                       <td className="muted">{s.username}</td>
                       <td>{f.role}</td>
                       <td>{f.team}</td>
+                      <td>{f.email}</td>
                       <td>
                         <div className="edit-extra">
                           <input type="password" value={editing.draft.password} maxLength={128} autoComplete="new-password" placeholder={s.has_password ? "重设密码，不改就留空" : "设初始密码，至少 8 位"} onChange={(e) => setEditing({ ...editing, draft: { ...editing.draft, password: e.target.value } })} />
@@ -219,6 +227,7 @@ function Members({ me, notify }: Props) {
                     <td className="muted">{s.username}</td>
                     <td><span className={`role ${s.role}`}>{ROLE_LABEL[s.role]}</span></td>
                     <td>{s.team?.name ?? <span className="muted">不分组</span>}</td>
+                    <td>{s.email || <span className="muted">未填</span>}</td>
                     <td><StatusCell s={s} /></td>
                     <td className="row-actions">
                       <button
@@ -228,7 +237,7 @@ function Members({ me, notify }: Props) {
                           setEditing({
                             id: s.id,
                             active: s.active,
-                            draft: { name: s.name, username: s.username, password: "", role: s.role, team_id: s.team?.id ?? "" },
+                            draft: { name: s.name, username: s.username, password: "", role: s.role, team_id: s.team?.id ?? "", email: s.email ?? "" },
                           });
                         }}
                       >
@@ -238,6 +247,49 @@ function Members({ me, notify }: Props) {
                   </tr>
                 );
               })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-head">
+          <div>
+            <h3>组长</h3>
+            <p className="sub">组里的工单超时了提醒组长；没设组长的组提醒管理员。组长能看、能改、能转交本组所有工单。</p>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table className="t">
+            <thead>
+              <tr>
+                <th>分组</th>
+                <th>组长</th>
+              </tr>
+            </thead>
+            <tbody>
+              {teams.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.name}</td>
+                  <td>
+                    <select
+                      value={t.lead_id ?? ""}
+                      disabled={busy}
+                      onChange={(e) => {
+                        const id = e.target.value || null;
+                        const who = staff.find((s) => s.id === id);
+                        run(() => setTeamLead(t.id, id), id ? `${t.name}的组长设为${who?.name ?? ""}` : `${t.name}不设组长，超时提醒管理员`);
+                      }}
+                    >
+                      <option value="">不设（提醒管理员）</option>
+                      {staff
+                        .filter((s) => s.active && (s.team?.id === t.id || s.id === t.lead_id))
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                    </select>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
