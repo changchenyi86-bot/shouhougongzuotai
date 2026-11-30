@@ -491,6 +491,16 @@ function build(): Room[] {
     reason: "纠错卡写明新账号要单独授权看板（卡片还是草稿）",
     knowledge: [kn("K1", "card", "知数", "新账号看不到看板：需要给账号或角色授权", true, null, "draft")],
   });
+  // 客户只是说自己去处理：AI 判断可能不用回复（话不短，没有自动标掉），建议卡上「无需回复」成了主按钮
+  m = say(factory, "t7Wd", 9, 58, "好的，那我先让管理员下午统一给新同事开一下权限，弄完了再跟你们说");
+  suggest(factory, m, "ready", {
+    content: "好的，开完权限后让新同事重新登录就能看到，有问题随时找我们。",
+    can_answer: true,
+    confidence: "high",
+    needs_reply: false,
+    reason: "客户只是告知自己会去处理，暂时不需要回复",
+    knowledge_note: "寒暄、确认类消息，没查知识库",
+  });
 
   const retail = room("feishu", "g3", "零售客户-有数运维群", true, 98);
   m = say(retail, "k2Rn", 9, 20, "昨天的数据和系统对不上，麻烦看下");

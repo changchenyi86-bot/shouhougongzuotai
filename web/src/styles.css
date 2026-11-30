@@ -1165,7 +1165,9 @@ button.chip-status.merged:hover { color: var(--accent-text); }
   overflow-y: auto;
 }
 .ai-panel.failed { background: var(--danger-soft); border-color: transparent; box-shadow: none; }
-.ai-head { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+/* 第一块：AI 建议的标题栏，和下面的内容用细线隔开 */
+.ai-head { display: flex; gap: 10px; align-items: center; font-size: 13px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.ai-panel.failed .ai-head { border-bottom-color: rgba(214, 60, 60, .15); }
 .ai-head > b {
   display: inline-flex;
   align-items: center;
@@ -1194,7 +1196,6 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 .ai-nav .link { margin: 0 4px; font-size: 16px; }
 .ai-text { margin: 8px 0 0; white-space: pre-wrap; font-size: 14px; line-height: 1.7; color: var(--text); }
 
-.sug-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; margin-top: 8px; }
 /* AI 结合上下文补全的问题 */
 .ai-question { display: flex; gap: 8px; align-items: baseline; margin: 8px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
 .ai-question b { flex: none; font-weight: 500; color: var(--text-3); }
@@ -1204,8 +1205,6 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 .ai-product-name { font-weight: 500; color: var(--accent-text); background: var(--accent-soft); border-radius: 4px; padding: 0 6px; }
 .ai-product-how { color: var(--text-3); min-width: 0; }
 .ai-product select { font-size: 12px; padding: 1px 4px; height: auto; }
-.conf { color: var(--text-2); }
-.reason { color: var(--text-3); flex-basis: 100%; }
 .by { color: var(--text-3); font-size: 12px; margin-left: 8px; }
 
 /* AI 建议引用的售后数字人知识 */
@@ -1234,6 +1233,134 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 .kn-error { margin: 8px 0 0; font-size: 12px; color: var(--warn); }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* ============ AI 建议卡：能否直接用 / 客户问题 / 建议回复，左边小标题、右边内容 ============ */
+.ai-panel { --sug-label: 64px; }
+.sug-state { margin: 10px 0 0; font-size: 13px; line-height: 1.6; color: var(--text-2); }
+.sug-state.ok { color: var(--ok); }
+.sug-state.err { color: var(--danger); }
+.sug-state.pending::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 8px; border-radius: 50%; background: var(--ai-mark); animation: pulse 1.2s ease-in-out infinite; vertical-align: 1px; }
+
+.sug-grid {
+  display: grid;
+  grid-template-columns: var(--sug-label) minmax(0, 1fr);
+  column-gap: 14px;
+  row-gap: 12px;
+  margin-top: 12px;
+  align-items: start;
+}
+.sug-label { font-size: 12px; line-height: 22px; color: var(--text-3); white-space: nowrap; }
+.sug-label.at-box { padding-top: 10px; } /* 和回复框里第一行字对齐 */
+.sug-cell { min-width: 0; }
+
+/* 第二块：一个结论 + 把握格数 + 有没有知识依据，理由收在「详情」里 */
+.sug-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 22px; font-size: 12.5px; }
+.verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.verdict::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.verdict.ok { background: var(--ok-soft); color: var(--ok); }
+.verdict.mid { background: var(--accent-soft); color: var(--accent-text); }
+.verdict.warn { background: var(--warn-soft); color: var(--warn); }
+.verdict.idle { background: var(--hover); color: var(--text-2); }
+.meter { display: inline-flex; align-items: baseline; gap: 2px; color: var(--text-2); white-space: nowrap; }
+.meter i { display: inline-block; width: 3px; border-radius: 1px; background: var(--border-strong); }
+.meter i:nth-child(1) { height: 5px; }
+.meter i:nth-child(2) { height: 8px; }
+.meter i:nth-child(3) { height: 11px; margin-right: 5px; }
+.meter.lv3 i { background: var(--ok); }
+.meter.lv2 i:nth-child(-n + 2) { background: var(--accent); }
+.meter.lv1 i:nth-child(1) { background: var(--warn); }
+.basis { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); white-space: nowrap; }
+.basis::before { content: ""; flex: none; }
+.basis.ok::before {
+  width: 13px;
+  height: 13px;
+  background: var(--ok);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.basis.warn { color: var(--warn); }
+.basis.warn::before { content: "!"; display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--warn-soft); font-size: 10px; font-weight: 700; }
+.basis.muted { color: var(--text-3); }
+.sug-verdict button.sug-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 0 auto;
+  padding: 0 2px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.sug-verdict button.sug-more::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform .15s;
+}
+.sug-verdict button.sug-more.on::after { transform: translateY(1px) rotate(-135deg); }
+.sug-verdict button.sug-more:hover:not(:disabled) { color: var(--accent-text); text-decoration: none; }
+.sug-detail { margin-top: 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--sunken); border: 1px solid var(--border); font-size: 12.5px; }
+.sug-reason { display: flex; gap: 8px; margin: 0; line-height: 1.6; color: var(--text-2); }
+.sug-reason b, .sug-detail .ai-product b { flex: none; width: 4.5em; font-weight: 500; color: var(--text-3); }
+.sug-detail .ai-product { margin: 4px 0 0; }
+.sug-detail .ai-product:first-child { margin-top: 0; }
+.sug-detail .knowledge { margin-top: 4px; padding-top: 0; border-top: 0; }
+.sug-detail .knowledge:empty { display: none; }
+.sug-detail .kn-error { margin-top: 0; }
+.knowledge button.kn-more { margin: 2px 0 0; font-size: 12px; }
+.sug-cell .inner-warn, .sug-cell .note { margin-top: 8px; }
+
+/* 第三块：AI 总结的客户问题 */
+.sug-question { margin: 0; font-size: 13.5px; line-height: 22px; color: var(--text); }
+.sug-question.muted { color: var(--text-3); }
+
+/* 第四块：建议回复，灰底框里是要发出去的字 */
+.sug-reply {
+  min-width: 0;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.sug-reply .ai-text { margin: 0; }
+.sug-reply .copy-btn { float: right; height: 24px; margin: -1px -4px 0 10px; color: var(--text-2); }
+
+/* 按钮：采纳（主）、修改；无需回复是靠右的文字按钮。内容长、卡片要滚动时按钮贴在卡片底部，不用往下翻找 */
+.ai-panel > .actions {
+  position: sticky;
+  bottom: -12px;
+  z-index: 1;
+  margin: 0 -14px;
+  padding: 12px 14px;
+  background: linear-gradient(to bottom, transparent, var(--panel) 10px);
+}
+.ai-panel > .actions:last-child { margin-bottom: -12px; }
+.ai-panel.failed > .actions { background: none; }
+.sug-grid + .actions { padding-left: calc(var(--sug-label) + 28px); }
+.sug-state-row { display: flex; align-items: center; gap: 12px; }
+.sug-state-row .sug-state { flex: 1; min-width: 0; }
+.sug-state-row .actions { margin-top: 10px; }
+.actions button.ghost { margin-left: auto; border-color: transparent; background: none; color: var(--text-2); font-weight: 400; }
+.actions button.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+@media (max-width: 900px) {
+  .sug-grid { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+  .sug-grid .sug-label { line-height: 18px; margin-top: 6px; }
+  .sug-grid .sug-label:first-child { margin-top: 0; }
+  .sug-grid .sug-label.at-box { padding-top: 0; }
+  .sug-grid + .actions { padding-left: 14px; }
+}
 
 .reply-to {
   font-size: 12.5px;
@@ -1652,6 +1779,7 @@ table.t select { width: auto; min-width: 150px; }
 
 /* ============ 和 AI 对话润色 ============ */
 .actions button.ai-chat-toggle { color: var(--accent-text); border-color: var(--ai-border); }
+[data-theme="aurora"] .actions button.ai-chat-toggle { border-color: var(--border-strong); }
 .actions button.ai-chat-toggle.on { background: var(--accent-soft); border-color: transparent; }
 .ai-chat {
   margin-top: 10px;
@@ -2415,3 +2543,4 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
 
 /* 运营看板顶部的两页切换 */
 .ops-hub-tabs { display: flex; margin: 0 0 12px; }
+.ai-panel > .actions + .ai-chat { margin-top: 0; }

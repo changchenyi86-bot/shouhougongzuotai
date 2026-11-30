@@ -40,19 +40,24 @@ function Item({ k }: { k: KnowledgeRef }) {
   );
 }
 
-/** AI 建议下方：这条建议依据了哪些知识（售后数字人、工作台知识、历史回复）；没有依据时明确标出来。 */
+/** 建议卡「能否直接用」一行里的一句话：依据了几条知识，或者为什么没有依据 */
+export function knowledgeBasis(s: Suggestion): { tone: "ok" | "warn" | "muted"; text: string; title: string } {
+  const list = s.knowledge ?? [];
+  const cited = list.filter((k) => k.cited).length;
+  if (cited > 0) return { tone: "ok", text: `依据知识 ${cited} 条`, title: "AI 写回复时用了这些知识，点「详情」查看" };
+  const check = "AI 没有可以对照的资料，发送前请核对内容";
+  if (s.knowledge_error) return { tone: "warn", text: "知识库没查成", title: `${s.knowledge_error}。${check}` };
+  if (s.knowledge_note) return { tone: "muted", text: "没查知识库", title: `${s.knowledge_note}，这条建议只依据聊天记录` };
+  if (list.length) return { tone: "warn", text: "查到的资料都不相关", title: `这条建议没有依据知识库。${check}` };
+  return { tone: "warn", text: "知识库没查到依据", title: `知识库里没查到相关资料，这条建议没有依据知识库。${check}` };
+}
+
+/** 建议卡「详情」里：这条建议依据了哪些知识（售后数字人、工作台知识、历史回复），没采用的也能展开看。 */
 export default function Knowledge({ s }: { s: Suggestion }) {
   const [showAll, setShowAll] = useState(false);
   const list = s.knowledge ?? [];
   const cited = list.filter((k) => k.cited);
   const rest = list.filter((k) => !k.cited);
-
-  let none: string | null = null;
-  if (cited.length === 0 && !s.knowledge_error) {
-    if (s.knowledge_note) none = `${s.knowledge_note}，这条建议只依据聊天记录`;
-    else if (rest.length) none = "查到的资料都不相关，这条建议没有依据知识库";
-    else none = "知识库里没查到相关资料，这条建议没有依据知识库";
-  }
 
   return (
     <div className="knowledge">
@@ -63,28 +68,15 @@ export default function Knowledge({ s }: { s: Suggestion }) {
           <span className="kn-title">{s.profile.summary}</span>
         </p>
       )}
-      {(cited.length > 0 || none || rest.length > 0) && (
-        <div className="kn-head">
-          {cited.length > 0 ? (
-            <span>依据知识 {cited.length} 条</span>
-          ) : (
-            none && (
-              <span className="kn-none" title="AI 没有可以对照的资料，发送前请核对内容">
-                {none}
-              </span>
-            )
-          )}
-          {rest.length > 0 && (
-            <button className="link" onClick={() => setShowAll((v) => !v)} aria-expanded={showAll}>
-              {showAll ? "收起" : `${cited.length > 0 ? "另" : ""}查到 ${rest.length} 条未采用`}
-            </button>
-          )}
-        </div>
-      )}
       {cited.length > 0 && (
         <ul>
           {cited.map((k) => <Item key={k.ref} k={k} />)}
         </ul>
+      )}
+      {rest.length > 0 && (
+        <button className="link kn-more" onClick={() => setShowAll((v) => !v)} aria-expanded={showAll}>
+          {showAll ? "收起没采用的" : `${cited.length > 0 ? "另" : ""}查到 ${rest.length} 条没采用`}
+        </button>
       )}
       {showAll && rest.length > 0 && (
         <ul className="kn-rest">
