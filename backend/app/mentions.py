@@ -11,7 +11,7 @@ from datetime import timedelta
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from app.models import Channel, Message, SendStatus, SendTask
+from app.models import Channel, Message, SendAgent, SendStatus, SendTask
 from app.schemas import MemberOut, MentionIn
 
 MAX_MENTIONS = 20
@@ -52,7 +52,10 @@ def agent_accounts(session: Session, channel: Channel) -> set[str]:
         .where(Message.channel == channel, SendTask.status == SendStatus.SENT, SendTask.content != "")
         .order_by(SendTask.created_at.desc()).limit(200)
     )
-    return {sender for sender, sent, created in rows if sent - created <= timedelta(minutes=10)}
+    matched = {sender for sender, sent, created in rows if sent - created <= timedelta(minutes=10)}
+    if channel == Channel.WECOM:
+        matched.update(session.scalars(select(SendAgent.account_id).where(SendAgent.account_id.is_not(None))))
+    return matched
 
 
 def group_members(session: Session, channel: Channel, group_id: str,

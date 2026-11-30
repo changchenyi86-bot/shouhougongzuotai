@@ -349,10 +349,10 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
         reflow.record(session, sug, plain, body.via_chat)
     try:
         task = send_queue.enqueue(session, body.channel, body.group_id, content, body.attachment_ids,
-                                  staff.name, sug, at)
+                                  staff.name, sug, at, staff=staff, agent_id=body.agent_id)
     except send_queue.SendRejected as exc:
         session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc
     session.commit()
     if sug is not None:
         worker.submit(reflow.after_reply, sug.id)

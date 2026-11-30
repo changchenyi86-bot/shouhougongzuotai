@@ -161,6 +161,7 @@ class Suggestion(Base):
     # 自动发送进度（取最近一次发送任务的状态，或 manual：改为人工发送）
     send_status: Mapped[SendStatus | None] = mapped_column(Enum(SendStatus, native_enum=False, length=16), index=True)
     send_error: Mapped[str | None] = mapped_column(Text)
+    send_agent: Mapped[str | None] = mapped_column(String(160))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     note: Mapped[str | None] = mapped_column(Text, comment="处理备注（早期转人工时填的）")
     # AI 没答上：进「待补知识」，用来补知识、提高命中率。记第一次的原因和触发的人
@@ -196,6 +197,10 @@ class SendTask(Base):
         Enum(SendStatus, native_enum=False, length=16), default=SendStatus.QUEUED, index=True
     )
     agent_id: Mapped[str | None] = mapped_column(String(64), comment="领取任务的发送程序")
+    assigned_agent: Mapped[str | None] = mapped_column(String(64))
+    team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
+    tried_agents: Mapped[list | None] = mapped_column(JSON)
+    handoff: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     warning: Mapped[str | None] = mapped_column(Text, comment="发出去了、但有没做到的（如有人没 @ 上）")
     timed_out: Mapped[bool] = mapped_column(Boolean, default=False, comment="发送中超时、结果未知")
@@ -216,6 +221,34 @@ class SendAgent(Base):
     wecom_ready: Mapped[bool] = mapped_column(Boolean, default=False, comment="企业微信已登录且窗口可用")
     detail: Mapped[str | None] = mapped_column(Text)
     version: Mapped[str | None] = mapped_column(String(32))
+    unready_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    account_id: Mapped[str | None] = mapped_column(String(128))
+    account_name: Mapped[str | None] = mapped_column(String(128))
+    account_source: Mapped[str | None] = mapped_column(String(16))
+    team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class GroupSendAgent(Base):
+    __tablename__ = "group_send_agents"
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    team_key: Mapped[str] = mapped_column(String(36), primary_key=True, default="")
+    agent_id: Mapped[str] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class SendMembership(Base):
+    __tablename__ = "send_memberships"
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    member: Mapped[bool] = mapped_column(Boolean)
+    source: Mapped[str] = mapped_column(String(16))
+    account_id: Mapped[str | None] = mapped_column(String(128))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
 class GroupName(Base):

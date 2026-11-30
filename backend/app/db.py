@@ -28,7 +28,7 @@ def init_db() -> None:
 
 # 早期版本建的表缺少的列（create_all 不会给已有表加列）
 _NEW_COLUMNS = {
-    "suggestions": {"send_status": "VARCHAR(16)", "send_error": "TEXT", "sent_at": "TIMESTAMP WITH TIME ZONE",
+    "suggestions": {"send_status": "VARCHAR(16)", "send_error": "TEXT", "send_agent": "VARCHAR(160)", "sent_at": "TIMESTAMP WITH TIME ZONE",
                     "knowledge": "JSON", "knowledge_error": "TEXT", "knowledge_note": "TEXT",
                     "needs_reply": "BOOLEAN", "auto_dismissed": "BOOLEAN NOT NULL DEFAULT FALSE",
                     "reopened_by": "VARCHAR(64)", "adoption": "VARCHAR(16)", "adoption_score": "DOUBLE PRECISION",
@@ -44,13 +44,28 @@ _NEW_COLUMNS = {
                     "extract_error": "TEXT", "extract_model": "VARCHAR(128)",
                     "extracted_at": "TIMESTAMP WITH TIME ZONE"},
     "messages": {"attachment_id": "UUID REFERENCES attachments(id) ON DELETE SET NULL", "media_error": "TEXT"},
-    "send_tasks": {"attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT"},
+    "send_tasks": {"attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT", "assigned_agent": "VARCHAR(64)",
+                   "team_id": "UUID", "tried_agents": "JSON", "handoff": "TEXT"},
+    "send_agents": {"account_id": "VARCHAR(128)", "account_name": "VARCHAR(128)",
+                    "account_source": "VARCHAR(16)", "team_id": "UUID", "created_at": "TIMESTAMP WITH TIME ZONE",
+                    "unready_since": "TIMESTAMP WITH TIME ZONE", "retry_claimed_at": "TIMESTAMP WITH TIME ZONE"},
 }
 # 早期版本的非空约束需要放开
 _DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"]}
 
 
 def _add_missing_columns() -> None:
+    if engine.dialect.name == "sqlite":
+        from sqlalchemy import inspect
+        with engine.begin() as conn:
+            inspector = inspect(conn)
+            for table, columns in _NEW_COLUMNS.items():
+                existing = {column["name"] for column in inspector.get_columns(table)}
+                for name, ddl in columns.items():
+                    if name not in existing:
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} "
+                                          f"{ddl.replace('TIMESTAMP WITH TIME ZONE', 'DATETIME')}"))
+        return
     if engine.dialect.name != "postgresql":
         return
     with engine.begin() as conn:

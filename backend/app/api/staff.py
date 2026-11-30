@@ -11,7 +11,7 @@ from app import auth, routing
 from app.db import get_session
 from app.models import Role, Staff, Team
 from app.schemas import (AuthState, LoginIn, PasswordIn, SetupIn, StaffIn, StaffOut, StaffPatch, StatusIn,
-                         TeamOut)
+                         TeamIn, TeamOut)
 
 router = APIRouter(prefix="/api")
 
@@ -93,6 +93,20 @@ def change_password(body: PasswordIn, staff: Staff = Depends(auth.current_staff)
 @router.get("/teams", response_model=list[TeamOut], dependencies=[Depends(auth.current_staff)])
 def list_teams(session: Session = Depends(get_session)) -> list[Team]:
     return list(session.scalars(select(Team).order_by(Team.sort, Team.name)))
+
+
+@router.post("/teams", response_model=TeamOut, status_code=status.HTTP_201_CREATED)
+def add_team(body: TeamIn, _: Staff = Depends(auth.require_admin), session: Session = Depends(get_session)) -> Team:
+    if session.scalar(select(Team.id).where(Team.name == body.name)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "分组名称已存在")
+    team = Team(name=body.name)
+    session.add(team)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "分组名称已存在") from exc
+    return team
 
 
 @router.get("/staff", response_model=list[StaffOut], dependencies=[Depends(auth.current_staff)])
