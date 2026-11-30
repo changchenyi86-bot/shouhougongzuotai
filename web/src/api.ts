@@ -821,6 +821,66 @@ export interface EvalSet {
   updated_at: string | null;
   /** 标了待复核、暂不参与评测的题 */
   reviewing: number;
+  /** 当前版本号：题库每次新增或淘汰题记一版；没有记录时为空 */
+  version?: number | null;
+  /** 后台自动维护的滚动题库（每天补题、总量封顶、每周自动评测） */
+  rolling?: boolean;
+  /** 滚动题库每块最多几道 */
+  caps?: Partial<Record<EvalArea, number>> | null;
+  /** 滚动题库上次补题的时间 */
+  last_refresh_at?: string | null;
+  schedule?: EvalSchedule | null;
+  /** 在用的题按来源计数：import 文件导入 / seed 初始化时复制 / auto 自动补题 */
+  sources?: Partial<Record<EvalSource, number>>;
+}
+
+export type EvalSource = "import" | "seed" | "auto";
+
+export interface EvalSchedule {
+  /** 每天北京时间几点补题 */
+  refresh_hour: number;
+  /** 每周几（0 = 周一）几点自动评测 */
+  weekly_weekday: number;
+  weekly_hour: number;
+  refresh_enabled: boolean;
+  weekly_enabled: boolean;
+}
+
+/** 题库的一版：这次加了、淘汰了哪些题 */
+export interface EvalSetVersion {
+  version: number;
+  created_at: string;
+  /** 自动补题 / 初始化 / 导入的管理员 */
+  by: string;
+  added: number;
+  retired: number;
+  total: number;
+  areas: Partial<Record<EvalArea, number>>;
+  note: string | null;
+  changes: { code: string; area: EvalArea; action: "added" | "retired"; reason: string | null; question: string }[] | null;
+}
+
+/** 得分趋势里的一轮（跑了全部分块、已结束的） */
+export interface EvalTrendPoint {
+  run_id: string;
+  started_at: string;
+  started_by: string | null;
+  set_version: number | null;
+  model: string | null;
+  note: string | null;
+  total: number;
+  done: number;
+  passed: number;
+  areas: { area: EvalArea; done: number; passed: number }[];
+}
+
+export interface EvalRefreshResult {
+  version: number | null;
+  added: { code: string; question: string }[];
+  retired: { code: string; question: string }[];
+  duplicate: number;
+  skipped: number;
+  pending: number;
 }
 
 export interface EvalBucket {
@@ -853,6 +913,8 @@ export interface EvalRun {
   finished_at: string | null;
   model: string | null;
   note: string | null;
+  /** 跑的是题库第几版 */
+  set_version?: number | null;
   summary: EvalBucket[];
 }
 
@@ -875,7 +937,15 @@ export interface EvalResult {
   must_not: string;
   reference: string;
   expect_reply: boolean | null;
-  data: { source?: string; signal?: string; basis?: string[]; alt_questions?: string[]; audience?: string; card?: string } | null;
+  data: {
+    source?: string; signal?: string; basis?: string[]; alt_questions?: string[]; audience?: string; card?: string;
+    /** 自动补题：知识库里整理后的通用答案、知识标题 */
+    general_answer?: string; knowledge_title?: string;
+  } | null;
+  /** 题目来源：import 文件导入 / seed 初始化时复制 / auto 自动补题 */
+  source?: EvalSource;
+  /** 题目进这个题库的时间 */
+  added_at?: string | null;
   done: boolean;
   error: string | null;
   reply: string | null;
@@ -901,6 +971,11 @@ export const fetchEvalResults = (id: string) => call<EvalResult[]>(`/api/eval/ru
 export const startEval = (set_name: string, areas: EvalArea[] | null, note: string) =>
   post<EvalRun>("/api/eval/runs", { set_name, areas, note: note || null });
 export const stopEval = (id: string) => post<EvalRun>(`/api/eval/runs/${id}/stop`);
+export const fetchEvalVersions = (name: string, limit = 30) =>
+  call<EvalSetVersion[]>(`/api/eval/sets/${encodeURIComponent(name)}/versions?limit=${limit}`);
+export const fetchEvalTrend = (name: string, limit = 26) =>
+  call<EvalTrendPoint[]>(`/api/eval/trend?set_name=${encodeURIComponent(name)}&limit=${limit}`);
+export const refreshEvalSet = (name: string) => post<EvalRefreshResult>(`/api/eval/sets/${encodeURIComponent(name)}/refresh`);
 
 export async function importEvalSet(name: string, file: File) {
   const form = new FormData();

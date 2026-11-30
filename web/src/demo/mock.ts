@@ -1155,7 +1155,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   }
 
   if (path.startsWith("eval/")) {
-    const out = handleEval(path, method, data);
+    const out = handleEval(path, method, data, query);
     if (out !== undefined) return out;
   }
 
