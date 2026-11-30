@@ -675,6 +675,8 @@ def claim_recall(session: Session, agent_id: str, features: list[str] | None) ->
     """发送程序领撤回任务（比发送任务优先，也不受两次发送的间隔限制：撤回有时限，而且不是在群里发消息）。"""
     if RECALL_FEATURE not in (features or []):
         return None
+    expire_recalls(session)  # 过了企业微信时限还没领走的，不再交出去
+    session.commit()
     task = session.scalar(
         select(SendTask).where(SendTask.recall_status == "queued", SendTask.agent_id == agent_id)
         .order_by(SendTask.recall_requested_at).limit(1).with_for_update(skip_locked=True))
