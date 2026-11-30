@@ -262,7 +262,7 @@ export default function App() {
             onKnowledgeChanged={loadCounts}
           />
         </div>
-        {current === "知识库" && <KnowledgePage me={me.name} notify={notify} onCountsChanged={loadCounts} />}
+        {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}
         {current === "评测" && <EvalPage me={me} notify={notify} />}
         {current === "运营看板" && <OpsHub />}

@@ -7,6 +7,7 @@
 import hmac
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -14,7 +15,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import cards
+from app import cards, knowledge_owners
 from app.ai import auto_review, similar, worker
 from app.ai.embedding import EmbeddingError
 from app.auth import current_staff
@@ -37,15 +38,43 @@ VIEWS: dict[str, list[CandidateStatus]] = {
 }
 
 
-def _out(session: Session, cand: KnowledgeCandidate) -> CandidateOut:
+def _where(session: Session, cands: list[KnowledgeCandidate]) -> dict[uuid.UUID, tuple]:
+    """候选知识从哪个群来：{suggestion_id: (channel, group_id, message_id)}。"""
+    ids = [c.suggestion_id for c in cands]
+    if not ids:
+        return {}
+    rows = session.execute(
+        select(Suggestion.id, Message.channel, Message.group_id, Message.id)
+        .join(Message, Message.id == Suggestion.message_id).where(Suggestion.id.in_(ids)))
+    return {sid: (ch, gid, mid) for sid, ch, gid, mid in rows}
+
+
+def _responsible(owners: knowledge_owners.Owners, cand: KnowledgeCandidate, where: tuple | None) -> Staff | None:
+    channel, group_id = (where[0], where[1]) if where else (None, None)
+    return owners.responsible(channel, group_id, knowledge_owners.line_of_branch(cand.branch))
+
+
+def _out(session: Session, cand: KnowledgeCandidate, where: dict | None = None,
+         owners: knowledge_owners.Owners | None = None) -> CandidateOut:
     out = CandidateOut.model_validate(cand)
-    row = session.execute(
-        select(Message.channel, Message.group_id, Message.id)
-        .join(Suggestion, Suggestion.message_id == Message.id).where(Suggestion.id == cand.suggestion_id)
-    ).first()
+    where = where if where is not None else _where(session, [cand])
+    row = where.get(cand.suggestion_id)
     if row:
         out.channel, out.group_id, out.message_id = row
+    owners = owners or knowledge_owners.Owners.load(session)
+    who = _responsible(owners, cand, row)
+    out.assignee = who.name if who else None
     return out
+
+
+def _check(session: Session, cand: KnowledgeCandidate, staff: Staff, review: bool = False) -> None:
+    """知识按来源群分给负责人：看要是分给自己的或自己回复的，审核要是分给自己的（管理员都行）。"""
+    who = _responsible(knowledge_owners.Owners.load(session), cand, _where(session, [cand]).get(cand.suggestion_id))
+    if review and not knowledge_owners.can_review(staff, who):
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            f"这条知识分给{who.name}审核" if who else "这个群还没有负责人，请管理员审核")
+    if not knowledge_owners.can_see(staff, who, cand.author):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "这条知识不是你负责的群里的")
 
 
 def _get(session: Session, candidate_id: uuid.UUID) -> KnowledgeCandidate:
@@ -78,36 +107,45 @@ def _edit(cand: KnowledgeCandidate, body: CandidateEdit, who: str) -> None:
         cand.title = cand.question.strip()[:80]
 
 
+def _visible(session: Session, staff: Staff, cands: list[KnowledgeCandidate]):
+    """[(候选知识, 来源群, 负责人)]，只留这个人能看的。"""
+    where = _where(session, cands)
+    owners = knowledge_owners.Owners.load(session)
+    out = []
+    for c in cands:
+        who = _responsible(owners, c, where.get(c.suggestion_id))
+        if knowledge_owners.can_see(staff, who, c.author):
+            out.append((c, who))
+    return out, where, owners
+
+
 @router.get("/candidates", response_model=list[CandidateOut])
 def list_candidates(
     view: Literal["proposed", "pending", "approved", "rejected", "skipped"] = "pending",
     author: str | None = Query(None, max_length=64, description="只看这个人回复的"),
     limit: int = Query(100, ge=1, le=500),
+    staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> list[CandidateOut]:
+    """管理员看全部；其他人看来源群分给自己的，和自己回复的。"""
     stmt = select(KnowledgeCandidate).where(KnowledgeCandidate.status.in_(VIEWS[view]))
     if author:
         stmt = stmt.where(KnowledgeCandidate.author == author)
     order = KnowledgeCandidate.reviewed_at if view in ("approved", "rejected") else KnowledgeCandidate.created_at
-    stmt = stmt.order_by(order.desc().nulls_last(), KnowledgeCandidate.created_at.desc()).limit(limit)
-    return [_out(session, c) for c in session.scalars(stmt)]
+    stmt = stmt.order_by(order.desc().nulls_last(), KnowledgeCandidate.created_at.desc())
+    seen, where, owners = _visible(session, staff, list(session.scalars(stmt)))
+    return [_out(session, c, where, owners) for c, _ in seen[:limit]]
 
 
 @router.get("/candidates/counts", response_model=CandidateCounts)
 def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get_session)) -> CandidateCounts:
-    by_status = {s.value: n for s, n in session.execute(
-        select(KnowledgeCandidate.status, func.count()).group_by(KnowledgeCandidate.status))}
-    me = staff.name
+    """只数这个人能看的。pending：分给我审核的（管理员另算没人负责的群）。"""
+    seen, _, _ = _visible(session, staff, list(session.scalars(select(KnowledgeCandidate))))
+    by_status = dict(Counter(c.status.value for c, _ in seen))
     # 早期版本等回复的人确认的；分级审核后观察中的不用谁确认
-    mine = session.scalar(select(func.count()).where(
-        KnowledgeCandidate.status == C.PROPOSED, KnowledgeCandidate.author == me,
-        KnowledgeCandidate.auto_state.is_(None))) or 0
-    pending = session.scalar(select(func.count()).where(
-        KnowledgeCandidate.status == C.PENDING,
-        func.coalesce(KnowledgeCandidate.author, "") != me,
-        func.coalesce(KnowledgeCandidate.confirmed_by, "") != me)) or 0
-    auto = session.scalar(select(func.count()).where(
-        KnowledgeCandidate.status == C.APPROVED, KnowledgeCandidate.auto_state == "auto")) or 0
+    mine = sum(c.status == C.PROPOSED and c.author == staff.name and c.auto_state is None for c, _ in seen)
+    pending = sum(c.status == C.PENDING and knowledge_owners.is_mine(staff, who) for c, who in seen)
+    auto = sum(c.status == C.APPROVED and c.auto_state == "auto" for c, _ in seen)
     return CandidateCounts(mine=mine, pending=pending, by_status=by_status, observing=by_status.get("proposed", 0),
                            auto=auto)
 
@@ -119,6 +157,7 @@ def confirm(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends
 
     观察中（等自动收录）的：只保存修改，照旧等客户反应后自动收录。"""
     cand = _get(session, candidate_id)
+    _check(session, cand, staff)
     _need(cand, C.PROPOSED, C.NOT_GENERAL, C.DECLINED)
     _edit(cand, body, staff.name)
     now = datetime.now(timezone.utc)
@@ -137,16 +176,12 @@ def decline(candidate_id: uuid.UUID, staff: Staff = Depends(current_staff),
             session: Session = Depends(get_session)) -> CandidateOut:
     """不用沉淀：回复的人觉得不用，或观察中的（等自动收录）有同事觉得不该收。"""
     cand = _get(session, candidate_id)
+    _check(session, cand, staff)
     _need(cand, C.PROPOSED)
     cand.status, cand.confirmed_by, cand.confirmed_at = C.DECLINED, staff.name, datetime.now(timezone.utc)
     cand.auto_due_at = None
     session.commit()
     return _out(session, cand)
-
-
-def _ensure_reviewer(cand: KnowledgeCandidate, who: str) -> None:
-    if who in {cand.author, cand.confirmed_by}:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "不能审核自己回复或提交的知识，请其他同事审核")
 
 
 def _reindex(candidate_id: uuid.UUID) -> None:
@@ -171,7 +206,7 @@ def approve(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends
     """审核通过：工作台之后生成建议时会用；有数和通用的写入售后数字人（BI 纠错卡），知数、数据中台暂时只在工作台用。"""
     cand = _get(session, candidate_id)
     _need(cand, C.PENDING)
-    _ensure_reviewer(cand, staff.name)
+    _check(session, cand, staff, review=True)
     _edit(cand, body, staff.name)
     cand.status, cand.reviewer, cand.reviewed_at = C.APPROVED, staff.name, datetime.now(timezone.utc)
     cand.review_note = (body.note or "").strip() or None
@@ -186,7 +221,7 @@ def reject(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends(
            session: Session = Depends(get_session)) -> CandidateOut:
     cand = _get(session, candidate_id)
     _need(cand, C.PENDING)
-    _ensure_reviewer(cand, staff.name)
+    _check(session, cand, staff, review=True)
     cand.status, cand.reviewer, cand.reviewed_at = C.REJECTED, staff.name, datetime.now(timezone.utc)
     cand.review_note = (body.note or "").strip() or None
     session.commit()
@@ -198,6 +233,7 @@ def retire(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends(
            session: Session = Depends(get_session)) -> CandidateOut:
     """停用审核通过的知识（答案过时或有误）：工作台不再用，售后数字人里的卡同步为停用。"""
     cand = _get(session, candidate_id)
+    _check(session, cand, staff, review=True)
     _need(cand, C.APPROVED)
     cand.status, cand.updated_by = C.RETIRED, staff.name
     cand.review_note = (body.note or "").strip() or cand.review_note
@@ -238,14 +274,21 @@ def _gap(sug: Suggestion, message: Message, texts: dict[uuid.UUID, str], state: 
 def list_gaps(
     view: Literal["todo", "filled", "skipped", "all"] = "todo",
     limit: int = Query(100, ge=1, le=500),
+    staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> GapsOut:
-    """AI 没答上的问题，最近的在前。整理成的知识审核通过算已补上；个案、无需回复的算不用补。"""
+    """AI 没答上的问题，最近的在前。整理成的知识审核通过算已补上；个案、无需回复的算不用补。
+
+    和候选知识一样按群分：管理员看全部，其他人看来源群（按问题所属产品线）分给自己的，和自己经手的。"""
     rows = session.execute(
         select(Suggestion, Message).join(Message, Message.id == Suggestion.message_id)
         .where(Suggestion.missed.is_not(None), Suggestion.status != SuggestionStatus.MERGED)
         .order_by(Suggestion.missed_at.desc())
     ).all()
+    owners = knowledge_owners.Owners.load(session)
+    rows = [(sug, msg) for sug, msg in rows if knowledge_owners.can_see(
+        staff, owners.responsible(msg.channel, msg.group_id, knowledge_owners.line_of_products(sug.products)), None)
+        or staff.name in (sug.handled_by, sug.missed_by)]
     states = [(sug, msg, _gap_state(sug)) for sug, msg in rows]
     counts = {k: sum(st == k for *_, st in states) for k in ("todo", "filled", "skipped")}
     picked = [(s, m, st) for s, m, st in states if view == "all" or st == view][:limit]

@@ -12,7 +12,7 @@ from app.ai.llm import LLMError
 from app.config import settings
 from app.models import CandidateStatus, KnowledgeCandidate, Suggestion
 
-from .test_feedback import FakeEmbedding, _adopt, _msg, _sug, wangwu  # noqa: F401  wangwu 是 fixture
+from .test_feedback import FakeEmbedding, _adopt, _msg, _sug, support, wangwu  # noqa: F401  wangwu 是 fixture
 
 CLEAN = Assessment(customer_specific=False, sensitive=False, messy=False, confidence="high", relation="none",
                    reason="通用的导出做法")
@@ -92,8 +92,8 @@ def test_customer_still_asking_goes_to_review(client, auto, wangwu):  # noqa: F8
     assert auto_review.sweep() == {"manual": 1}
     listed = client.get("/api/candidates", params={"view": "pending"}).json()
     assert listed[0]["auto_flags"] == ["still_asking"] and "还是转圈" in listed[0]["auto_note"]
-    # 回复的人不能审自己的，同事可以
-    assert client.post(f"/api/candidates/{brief['id']}/approve", json={}).status_code == 403
+    # 分给群负责人王五审核，别的技术支持不行
+    assert support(client, "赵六", "zl").post(f"/api/candidates/{brief['id']}/approve", json={}).status_code == 403
     assert wangwu.get("/api/candidates/counts").json()["pending"] == 1
     out = wangwu.post(f"/api/candidates/{brief['id']}/approve", json={}).json()
     assert out["status"] == "approved" and out["reviewer"] == "王五"
