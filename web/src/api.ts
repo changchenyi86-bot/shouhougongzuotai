@@ -161,12 +161,51 @@ export const MISSED_LABEL: Record<Missed, string> = {
 
 export type SendStatus = "queued" | "sending" | "sent" | "failed" | "cancelled" | "manual";
 
+/** 一台发送电脑上的发送程序，登录着一个企业微信号 */
 export interface SendAgent {
   agent_id: string;
   last_seen: string;
   wecom_ready: boolean;
   detail: string | null;
   version: string | null;
+  /** 登录的企业微信号（userid） */
+  account_id?: string | null;
+  account_name?: string | null;
+  /** admin 管理员指定 / learned 按发出的消息自动认出 */
+  account_source?: "admin" | "learned" | null;
+  /** 这个号属于哪个组：回复由处理这个问题的同事所在组的号发 */
+  team_id?: string | null;
+  team_name?: string | null;
+  /** 显示用：电脑名（号的名字） */
+  label?: string;
+  online?: boolean;
+  /** 在线且企业微信已登录 */
+  ready?: boolean;
+  created_at?: string | null;
+}
+
+export const agentLabel = (a: Pick<SendAgent, "agent_id" | "label">) => a.label || a.agent_id;
+
+/** 这个群这条回复由哪个号发（按当前同事所在的组） */
+export interface SendRoute {
+  team_id: string | null;
+  team_name: string | null;
+  agent: { agent_id: string; label: string; ready: boolean } | null;
+  /** 本组的号都不在线时，可以改用的别组的号（要同事确认） */
+  confirm: { agent_id: string; label: string } | null;
+  /** 选不出号的原因 */
+  message: string | null;
+  accounts: {
+    agent_id: string;
+    label: string;
+    team_id: string | null;
+    team_name: string | null;
+    /** 在不在这个群里：null 表示不知道 */
+    member: boolean | null;
+    ready: boolean;
+    /** 是这个群它那个组的主发送号 */
+    primary: boolean;
+  }[];
 }
 
 export interface SendState {
@@ -183,10 +222,26 @@ export interface InboxItem {
 /** 登录过期或没登录：页面收到这个事件后回到登录页 */
 export const AUTH_REQUIRED = "auth-required";
 
+/** 处理这个问题的组的发送号都不在线（或都没发出），问同事要不要改用别组在群里的号 */
+export class ConfirmAgentError extends Error {
+  constructor(message: string, readonly agentId: string, readonly label: string) {
+    super(message);
+  }
+}
+
+/** 工作台给的原因（「…不在线。要改用 X 发吗？」）只留前半句，问句由页面自己写 */
+export const reasonOf = (message: string) => {
+  const reason = message.split("。要改用")[0].replace(/[。，；\s]+$/, "");
+  return reason ? `${reason}。` : "";
+};
+
 async function failure(res: Response): Promise<Error> {
   let detail = `${res.status}`;
   try {
     const d = (await res.json()).detail;
+    if (d && typeof d === "object" && !Array.isArray(d) && d.code === "confirm_agent") {
+      return new ConfirmAgentError(String(d.message ?? ""), String(d.agent_id), String(d.label ?? d.agent_id));
+    }
     // FastAPI 校验错误的 detail 是数组，去掉开头的 "Value error, "
     detail = Array.isArray(d)
       ? d.map((x: { msg?: string }) => (x.msg ?? "").replace(/^Value error, /, "")).join("；")
@@ -291,6 +346,13 @@ export interface SendTask {
   error: string | null;
   /** 发出去了，但有没做到的（如有人没 @ 上） */
   warning?: string | null;
+  /** 实际发送（领取）的发送程序 */
+  agent_id?: string | null;
+  /** 由哪个号发：已领取的是实际发的，还在排队的是派给的 */
+  agent_label?: string | null;
+  assigned_agent?: string | null;
+  /** 中途换过号的说明 */
+  handoff?: string | null;
   created_by: string | null;
   created_at: string;
   finished_at: string | null;
@@ -353,13 +415,30 @@ export const sendToGroup = (body: {
   suggestion_id: string | null;
   via_chat?: boolean;
   mentions?: MentionRef[];
+  /** 同事同意改用的别组的号 */
+  agent_id?: string | null;
 }) => post<SendTask>("/api/conversations/send", body);
+
+export const fetchSendRoute = (channel: Channel, group_id: string) =>
+  call<SendRoute>(`/api/send/route?channel=${channel}&group_id=${encodeURIComponent(group_id)}`);
+/** 管理员：指定这个群这个组的主发送号（agent_id 为 null 是恢复自动） */
+export const setSendRoute = (channel: Channel, group_id: string, team_id: string | null, agent_id: string | null) =>
+  call<void>("/api/send/route", { method: "PUT", body: JSON.stringify({ channel, group_id, team_id, agent_id }) });
+export const fetchSendAgents = () => call<SendAgent[]>("/api/send/agents");
+export const editSendAgent = (agent_id: string, body: { account_id?: string | null; team_id?: string | null }) =>
+  call<SendAgent>(`/api/send/agents/${encodeURIComponent(agent_id)}`, { method: "PATCH", body: JSON.stringify(body) });
+export const removeSendAgent = (agent_id: string) =>
+  call<void>(`/api/send/agents/${encodeURIComponent(agent_id)}`, { method: "DELETE" });
+/** 会话存档里出现过的本企业员工号，给「这台电脑登录的是哪个号」下拉用 */
+export const fetchSendAccounts = () =>
+  call<{ account_id: string; name: string | null; last_seen: string | null }[]>("/api/send/accounts");
 
 /** 结束会话：没回复的客户消息不再算待处理，客户再发消息时重新回到待处理 */
 export const endConversation = (channel: Channel, group_id: string) =>
   post<ConversationEnd>("/api/conversations/end", { channel, group_id });
 
-export const resendTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/resend`);
+export const resendTask = (id: string, agentId?: string) =>
+  post<SendTask>(`/api/send-tasks/${id}/resend`, agentId ? { agent_id: agentId } : {});
 export const cancelTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/cancel`);
 export const dismissTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/mark-manual-sent`);
 export const fetchMedia = (messageId: string) => post<Message>(`/api/messages/${messageId}/fetch-media`);
@@ -416,6 +495,7 @@ export const changePassword = (old_password: string, new_password: string) =>
   put<void>("/api/auth/me/password", { old_password, new_password });
 
 export const fetchTeams = () => call<Team[]>("/api/teams");
+export const addTeam = (name: string) => post<Team>("/api/teams", { name });
 export const fetchStaff = () => call<Staff[]>("/api/staff");
 export const addStaff = (body: { name: string; username: string; password: string; role: Role; team_id: string | null }) =>
   post<Staff>("/api/staff", body);

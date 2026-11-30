@@ -8,13 +8,18 @@ import {
   PRODUCT_LABEL,
   productLabel,
   regenerate,
+  ConfirmAgentError,
+  fetchSendRoute,
+  reasonOf,
   sendToGroup,
+  setSendRoute,
   setSuggestionProduct,
   uploadAttachment,
   type Attachment,
   type InboxItem,
   type Member,
   type ProductCode,
+  type SendRoute,
   type Suggestion,
 } from "./api";
 import AiChat from "./AiChat";
@@ -69,7 +74,12 @@ interface Props {
   notify: (text: string) => void;
   /** 客户档案里只给内部看的提醒（如这个群对应产品线的维保已过期），显示在 AI 建议下方，不会进回复 */
   alerts?: string[];
+  /** 管理员可以改这个群的主发送号 */
+  admin?: boolean;
 }
+
+/** 本组的发送号发不了，问同事要不要改用别组在群里的号（不静默换组） */
+type AltAgent = { agentId: string; label: string; message: string };
 
 /** 会话底部：AI 建议 + 输入框（文字、图片、文件），确认后由发送电脑发到群里。 */
 export default function Composer(props: Props) {
@@ -83,6 +93,9 @@ export default function Composer(props: Props) {
   const [filledChat, setFilledChat] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 这个群由哪个企业微信号发（几台发送电脑各登录一个号，按处理同事所在的组选）
+  const [route, setRoute] = useState<SendRoute | null>(null);
+  const [alt, setAlt] = useState<AltAgent | null>(null);
   const [dragging, setDragging] = useState(false);
   const [sendKey, setSendKey] = useState<SendKey>(loadSendKey);
   const [keyMenu, setKeyMenu] = useState(false);
@@ -278,17 +291,44 @@ export default function Composer(props: Props) {
     if (basis === "typed" && !unlinked) setLinked(focus);
   }, [focusId]); // 只在换消息时执行
 
-  const send = () =>
+  const loadRoute = () => {
+    if (!canAutoSend || channel !== "wecom") return setRoute(null);
+    fetchSendRoute(channel, groupId)
+      .then(setRoute)
+      .catch(() => setRoute(null)); // 查不到就不显示由哪个号发，发送时由工作台决定
+  };
+  useEffect(loadRoute, [channel, groupId, canAutoSend]);
+  // 打开确认条时再查一次：发送电脑可能刚上线或掉线
+  useEffect(() => {
+    if (confirming) loadRoute();
+    else setAlt(null);
+  }, [confirming]);
+  useEffect(() => {
+    if (route && !route.agent && route.confirm) {
+      setAlt({ agentId: route.confirm.agent_id, label: route.confirm.label, message: route.message ?? "" });
+    } else if (route?.agent) setAlt(null);
+  }, [route]);
+
+  const send = (agentId?: string) =>
     run(async () => {
-      await sendToGroup({
-        channel,
-        group_id: groupId,
-        content: text.trim(),
-        attachment_ids: ready.map((a) => a.id),
-        suggestion_id: linked?.suggestion?.id ?? null,
-        via_chat: basis === "chat",
-        mentions: toRefs(spans),
-      });
+      try {
+        await sendToGroup({
+          channel,
+          group_id: groupId,
+          content: text.trim(),
+          attachment_ids: ready.map((a) => a.id),
+          suggestion_id: linked?.suggestion?.id ?? null,
+          via_chat: basis === "chat",
+          mentions: toRefs(spans),
+          agent_id: agentId ?? null,
+        });
+      } catch (e) {
+        if (!(e instanceof ConfirmAgentError)) throw e;
+        // 确认的这一下，本组的号刚好发不了：问要不要改用别组的号
+        setAlt({ agentId: e.agentId, label: e.label, message: e.message });
+        setConfirming(true);
+        return;
+      }
       reset();
       notify("已确认，正在发送到群里");
     });
@@ -375,6 +415,7 @@ export default function Composer(props: Props) {
     if (!hasContent) return;
     if (uploading) return notify("图片或文件还在上传，传完再发");
     if (!groupName) return notify("还不知道这个群的名字，无法自动发送");
+    if (confirming && alt) return notify(`要改用「${alt.label}」发，请点确认条上的按钮`);
     if (confirming) send();
     else setConfirming(true);
   };
@@ -424,6 +465,14 @@ export default function Composer(props: Props) {
   const linkedLabel = roundLabel(roundOf(linked));
   // AI 结合上下文补全的问题：和客户原话一样就不用再显示
   const question = s?.question?.trim() && s.question.trim() !== focusLabel.text.trim() ? s.question.trim() : null;
+  // 管理员：指定这个群、这个组以后固定由哪个号发（空 = 自动，取最近在群里回复过的号）
+  const pickPrimary = (agentId: string | null) =>
+    run(async () => {
+      await setSendRoute(channel, groupId, route?.team_id ?? null, agentId);
+      loadRoute();
+      notify(agentId ? "已改好这个群的主发送号" : "这个群改回自动选发送号");
+    });
+
   const what = [
     text.trim() && "文字",
     readyImages.length && `${readyImages.length} 张图片`,
@@ -641,18 +690,30 @@ export default function Composer(props: Props) {
       />
       </div>
 
-      {confirming && (
+      {confirming && alt && (
+        <div className="confirm-send alt">
+          <span>
+            {reasonOf(alt.message)}
+            要改用「<b>{alt.label}</b>」把{what}发到「<b>{groupName}</b>」吗？
+            <small className="confirm-warn">这个号不是你们组的，客户会看到由它回复。</small>
+          </span>
+          <button className="primary" disabled={busy} onClick={() => send(alt.agentId)}>改用它发送</button>
+          <button disabled={busy} onClick={() => setConfirming(false)}>取消</button>
+        </div>
+      )}
+      {confirming && !alt && (
         <div className="confirm-send">
           <span>
-            将以客服账号把{what}发到企业微信群「<b>{groupName}</b>」
+            {route?.agent ? <>将由「<b>{route.agent.label}</b>」</> : "将以客服账号"}把{what}发到企业微信群「<b>{groupName}</b>」
             {atNames.length > 0 && <>，并 @ {atNames.join("、")}</>}，确认发送？
+            {route && !route.agent && route.message && <small className="confirm-warn">{route.message}</small>}
             {atDup.length > 0 && (
               <small className="confirm-warn">
                 群里不止一个人叫「{atDup.join("」「")}」，发送电脑分不清时会按普通文字发出，对方收不到 @ 提醒。
               </small>
             )}
           </span>
-          <button className="primary" disabled={busy} onClick={send}>确认发送</button>
+          <button className="primary" disabled={busy} onClick={() => send()}>确认发送</button>
           <button disabled={busy} onClick={() => setConfirming(false)}>取消</button>
         </div>
       )}
@@ -681,7 +742,12 @@ export default function Composer(props: Props) {
             @ 群成员
           </button>
         )}
-        <span className="spacer" />
+        {/* 由哪个号发：占住中间剩下的地方，放不下就省略，不把按钮挤到下一行 */}
+        {route && route.accounts.length > 1 ? (
+          <RouteChip route={route} admin={!!props.admin} busy={busy} onPick={pickPrimary} />
+        ) : (
+          <span className="spacer" />
+        )}
         {(text || files.length > 0) && (
           <button className="plain" disabled={busy} onClick={reset}>清空</button>
         )}
@@ -732,6 +798,49 @@ export default function Composer(props: Props) {
   );
 }
 
+
+/** 「客服电脑1（BI技术支持）」里的号名，没有号名就用电脑名 */
+const accountOf = (label: string) => label.match(/（(.+)）$/)?.[1] ?? label;
+
+/** 输入框下方：这个群由哪个号发。几个号都在群里时鼠标停上去能看到全部；管理员可以改主号。 */
+function RouteChip({ route, admin, busy, onPick }: { route: SendRoute; admin: boolean; busy: boolean; onPick: (agentId: string | null) => void }) {
+  const inGroup = route.accounts.filter((a) => a.member === true);
+  const unsure = route.accounts.filter((a) => a.member === null).length;
+  const tip = [
+    route.team_name ? `按处理这个群的「${route.team_name}」选号。` : "",
+    inGroup.length
+      ? `这个群里的发送号：${inGroup
+          .map((a) => `${a.label}${a.team_name ? `（${a.team_name}）` : ""}${a.ready ? "" : " 不在线"}`)
+          .join("、")}`
+      : "",
+    unsure ? `另有 ${unsure} 个号还不确定在不在这个群里` : "",
+  ].filter(Boolean).join("\n");
+  // 管理员可选的主号：这个组里、可能在群里的号
+  const sameTeam = route.accounts.filter((a) => a.member !== false && a.team_id === route.team_id);
+  return (
+    <span className={`send-route ${route.agent ? "" : "off"}`} title={[route.agent ? `由 ${route.agent.label} 发` : route.message, tip].filter(Boolean).join("\n")}>
+      {route.agent ? <>由 <b>{accountOf(route.agent.label)}</b> 发</> : route.confirm ? `${route.team_name ?? "本组"}的号不在线` : "群里的发送号都不在线"}
+      {admin && sameTeam.length > 1 && (
+        <select
+          aria-label="这个群的主发送号"
+          title="管理员：这个群、这个组以后固定由哪个号发"
+          value=""
+          disabled={busy}
+          onChange={(e) => onPick(e.target.value === "auto" ? null : e.target.value)}
+        >
+          <option value="">换主号…</option>
+          <option value="auto">自动（最近在群里回复过的号）</option>
+          {sameTeam.map((a) => (
+            <option key={a.agent_id} value={a.agent_id}>
+              {a.label}
+              {a.primary ? "（现在的主号）" : ""}
+            </option>
+          ))}
+        </select>
+      )}
+    </span>
+  );
+}
 
 const PRODUCT_SOURCE: Record<string, string> = {
   manual: "管理员给这个群指定的",

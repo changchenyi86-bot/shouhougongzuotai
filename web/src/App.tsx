@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, agentLabel, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type SendState, type Staff } from "./api";
 import Conversations from "./Conversations";
 import EvalPage from "./EvalPage";
 import KnowledgePage from "./KnowledgePage";
@@ -264,14 +264,24 @@ export default function App() {
 }
 
 function SendIndicator({ state }: { state: SendState }) {
-  const agent = state.agents[0];
+  const ready = state.agents.filter((a) => a.wecom_ready);
+  const notReady = state.agents.filter((a) => !a.wecom_ready);
   let text = "发送电脑离线：只能复制文字后手动发送";
-  if (state.ready) text = `发送电脑在线（${state.agents.filter((a) => a.wecom_ready).map((a) => a.agent_id).join("、")}）`;
-  else if (agent) text = `发送电脑：${agent.detail || "企业微信未就绪"}`;
+  // 几台一起在线时只报台数，各是哪个号鼠标停上去看
+  if (state.ready) text = ready.length > 1 ? `${ready.length} 台发送电脑在线` : `发送电脑在线（${agentLabel(ready[0])}）`;
+  else if (notReady[0]) text = `发送电脑：${notReady[0].detail || "企业微信未就绪"}`;
+  // 有的在线、有的企业微信没就绪：鼠标停上去能看到是哪台
+  const detail = state.agents
+    .map((a) => `${agentLabel(a)}${a.team_name ? ` · ${a.team_name}` : ""}：${a.wecom_ready ? "可以发送" : a.detail || "企业微信未就绪"}`)
+    .join("\n");
   return (
-    <span className={`send-indicator ${state.ready ? "on" : "off"}`} title="电脑端发送程序操作企业微信客户端，把确认后的消息发到群里">
+    <span
+      className={`send-indicator ${state.ready ? "on" : "off"}`}
+      title={`电脑端发送程序操作企业微信客户端，把确认后的消息发到群里${detail ? `\n${detail}` : ""}`}
+    >
       <i />
       {text}
+      {state.ready && notReady.length > 0 && <small className="send-indicator-more">，{notReady.length} 台没就绪</small>}
     </span>
   );
 }

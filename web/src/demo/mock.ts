@@ -14,6 +14,8 @@ import type {
   Member,
   Message,
   SenderKind,
+  SendAgent,
+  SendRoute,
   SendTask,
   Staff,
   Suggestion,
@@ -36,6 +38,7 @@ let seq = 0;
 const TEAMS: Team[] = [
   { id: "team-bi", name: "BI 组" },
   { id: "team-zt", name: "中台组" },
+  { id: "team-ops", name: "中台运维" },
 ];
 const seen = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 function member(name: string, username: string, role: Staff["role"], team: Team | null, online: boolean, extra: Partial<Staff> = {}): Staff {
@@ -54,6 +57,39 @@ const brief = (name: string) => {
   return { id: s.id, name: s.name };
 };
 const key = (channel: string, groupId: string) => `${channel}:${groupId}`;
+
+/** 接口返回非 200（比如要同事确认改用别组的号） */
+class MockHttpError {
+  constructor(readonly status: number, readonly detail: unknown) {}
+}
+
+// 三台发送电脑，各登录一个企业微信号：BI 技术支持号、中台技术支持号（这会儿掉线了）、中台运维号
+function agent(id: string, account: string, name: string, team: Team, ready: boolean, extra: Partial<SendAgent> = {}): SendAgent {
+  return {
+    agent_id: id, account_id: account, account_name: name, account_source: "learned", team_id: team.id, team_name: team.name,
+    label: `${id}（${name}）`, online: ready, ready, wecom_ready: ready, detail: ready ? "企业微信已就绪" : null,
+    last_seen: seen(ready ? 0 : 47), version: "0.4.0", created_at: seen(60 * 24 * 10), ...extra,
+  };
+}
+const AGENTS: SendAgent[] = [
+  agent("客服电脑1", "bi-support", "BI技术支持", TEAMS[0], true),
+  agent("客服电脑2", "zt-support", "中台技术支持", TEAMS[1], false),
+  agent("客服电脑3", "zt-ops", "中台运维", TEAMS[2], true, { account_source: "admin" }),
+];
+const SEND_ACCOUNTS = [
+  { account_id: "bi-support", name: "BI技术支持", last_seen: seen(3) },
+  { account_id: "zt-support", name: "中台技术支持", last_seen: seen(50) },
+  { account_id: "zt-ops", name: "中台运维", last_seen: seen(120) },
+  { account_id: "lisi", name: "李四", last_seen: seen(200) },
+];
+// 每个群里有哪几个号（BD 群里三个号都在）
+const IN_GROUP: Record<string, string[]> = {
+  g1: ["客服电脑1"],
+  g4: ["客服电脑1", "客服电脑2", "客服电脑3"],
+  g5: ["客服电脑1", "客服电脑2", "客服电脑3"],
+  wrOgQ1cDEMO7Fk3a: ["客服电脑1"],
+};
+const PRIMARY = new Map<string, string>(); // 群:组 → 管理员指定的主号
 
 interface Room {
   group: Group;
@@ -503,7 +539,9 @@ function build(): Room[] {
     content: "新的许可证文件已经发到您邮箱，替换后重启服务即可生效。",
     attachments: [],
     status: "failed",
-    error: "没有在企业微信里找到这个群，请确认客服账号还在群里",
+    error: "客服电脑2（中台技术支持）没发出（发送电脑的屏幕已锁定），同组没有别的号能发，可以改用 客服电脑3（中台运维）重新发送",
+    agent_id: "客服电脑2",
+    agent_label: "客服电脑2（中台技术支持）",
     created_by: "王五",
     created_at: at(8, 55),
     finished_at: at(8, 56),
@@ -608,6 +646,53 @@ const handled = (s: Suggestion, status: Suggestion["status"]) => {
   return s;
 };
 
+/** 演示版的选号：按处理同事（演示里是管理员李四，没分组，就按群负责人）所在的组，组里的号都不在线就问要不要改用别组的号 */
+function routeOf(groupId: string): SendRoute {
+  const r = rooms.find((x) => x.group.group_id === groupId);
+  const ownerTeam = STAFF.find((x) => x.id === r?.group.owner?.id)?.team ?? null;
+  const team = ME.team ?? ownerTeam;
+  const members = AGENTS.filter((a) => (IN_GROUP[groupId] ?? []).includes(a.agent_id));
+  const mine = members.filter((a) => a.team_id === team?.id);
+  const pickFrom = (list: SendAgent[]) =>
+    list.find((a) => PRIMARY.get(`${groupId}:${a.team_id}`) === a.agent_id) ?? list[0];
+  const accounts = AGENTS.map((a) => ({
+    agent_id: a.agent_id, label: a.label!, team_id: a.team_id ?? null, team_name: a.team_name ?? null,
+    member: members.includes(a), ready: !!a.ready,
+    primary: pickFrom(members.filter((m) => m.team_id === a.team_id)) === a,
+  }));
+  const base = { team_id: team?.id ?? null, team_name: team?.name ?? null, accounts };
+  const ready = (mine.length ? mine : members).filter((a) => a.ready);
+  if (ready.length) {
+    const a = pickFrom(ready);
+    return { ...base, agent: { agent_id: a.agent_id, label: a.label!, ready: true }, confirm: null, message: null };
+  }
+  const other = mine.length ? pickFrom(members.filter((a) => a.ready && !mine.includes(a)).reverse()) : undefined;
+  const names = (mine.length ? mine : members).map((a) => a.label).join("、");
+  return {
+    ...base,
+    agent: null,
+    confirm: other ? { agent_id: other.agent_id, label: other.label! } : null,
+    message: mine.length ? `${team?.name}的发送号 ${names} 现在不在线` : `群里的发送号 ${names || "没有"} 都不在线`,
+  };
+}
+
+function routeFor(groupId: string, agentId: unknown) {
+  const route = routeOf(groupId);
+  if (typeof agentId === "string" && agentId) {
+    const a = AGENTS.find((x) => x.agent_id === agentId)!;
+    return { agent_id: a.agent_id, label: a.label! };
+  }
+  if (route.agent) return route.agent;
+  if (route.confirm)
+    throw new MockHttpError(409, {
+      code: "confirm_agent",
+      message: `${route.message}。要改用 ${route.confirm.label} 发吗？`,
+      agent_id: route.confirm.agent_id,
+      label: route.confirm.label,
+    });
+  throw new MockHttpError(409, `${route.message}，请复制后手动发送`);
+}
+
 async function handle(path: string, query: URLSearchParams, method: string, body: unknown): Promise<unknown> {
   const data = (body && typeof body === "object" && !(body instanceof FormData) ? body : {}) as Record<string, unknown>;
 
@@ -617,6 +702,11 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     ME.status = data.status as Staff["status"];
     ME.online = ME.status === "online";
     return ME;
+  }
+  if (path === "teams" && method === "POST") {
+    const t = { id: `team-${++seq}`, name: String(data.name).trim() };
+    TEAMS.push(t);
+    return t;
   }
   if (path === "teams") return TEAMS;
   if (path === "staff" && method === "GET")
@@ -644,11 +734,36 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   if (path === "updates") return { version: "demo" };
 
   if (path === "send/status")
-    return {
-      enabled: true,
-      ready: true,
-      agents: [{ agent_id: "客服电脑", last_seen: new Date().toISOString(), wecom_ready: true, detail: null, version: "demo" }],
-    };
+    return { enabled: true, ready: AGENTS.some((a) => a.ready), agents: AGENTS.filter((a) => a.online) };
+  if (path === "send/agents") return AGENTS;
+  if (path === "send/accounts") return SEND_ACCOUNTS;
+  if (path === "send/route" && method === "GET") return routeOf(query.get("group_id") ?? "");
+  if (path === "send/route" && method === "PUT") {
+    const k = `${data.group_id}:${data.team_id}`;
+    if (data.agent_id) PRIMARY.set(k, String(data.agent_id));
+    else PRIMARY.delete(k);
+    return undefined;
+  }
+  const agentEdit = path.match(/^send\/agents\/(.+)$/);
+  if (agentEdit) {
+    const id = decodeURIComponent(agentEdit[1]);
+    const a = AGENTS.find((x) => x.agent_id === id)!;
+    if (method === "DELETE") {
+      AGENTS.splice(AGENTS.indexOf(a), 1);
+      return undefined;
+    }
+    if ("team_id" in data) {
+      const t = TEAMS.find((x) => x.id === data.team_id);
+      Object.assign(a, { team_id: t?.id ?? null, team_name: t?.name ?? null });
+    }
+    if ("account_id" in data) {
+      const acc = SEND_ACCOUNTS.find((x) => x.account_id === data.account_id);
+      Object.assign(a, acc
+        ? { account_id: acc.account_id, account_name: acc.name, account_source: "admin", label: `${a.agent_id}（${acc.name}）` }
+        : { account_source: "learned" });
+    }
+    return a;
+  }
 
   if (path === "groups") {
     const view = query.get("view");
@@ -734,6 +849,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "conversations/send") {
     const r = rooms.find((x) => x.group.group_id === data.group_id)!;
+    const by = r.group.channel === "wecom" ? routeFor(r.group.group_id, data.agent_id) : null;
     const s = typeof data.suggestion_id === "string" ? findSuggestion(data.suggestion_id) : undefined;
     if (s) handled(s, "adopted").final_content = String(data.content ?? "");
     const mentions = (data.mentions as SendTask["mentions"]) ?? [];
@@ -750,6 +866,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       created_by: ME.name,
       created_at: new Date().toISOString(),
       finished_at: null,
+      agent_id: by?.agent_id ?? null,
+      agent_label: by?.label ?? null,
+      assigned_agent: by?.agent_id ?? null,
+      handoff: null,
     };
     r.outbox.push(task);
     deliver(r, task, dup.length
@@ -905,8 +1025,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     const found = findTask(hit[1])!;
     const { room: r, task } = found;
     if (hit[2] === "resend") {
+      const by = r.group.channel === "wecom" ? routeFor(r.group.group_id, data.agent_id) : null;
       task.status = "queued";
       task.error = null;
+      if (by) Object.assign(task, { agent_id: by.agent_id, agent_label: by.label, assigned_agent: by.agent_id });
       deliver(r, task);
     } else if (hit[2] === "cancel") task.status = "cancelled";
     else r.outbox = r.outbox.filter((t) => t !== task);
@@ -945,7 +1067,14 @@ export function installMock() {
         /* 不是 JSON 就按原样处理 */
       }
     }
-    const result = await handle(hit[1], url.searchParams, init?.method ?? "GET", body);
+    let result: unknown;
+    try {
+      result = await handle(hit[1], url.searchParams, init?.method ?? "GET", body);
+    } catch (e) {
+      if (!(e instanceof MockHttpError)) throw e;
+      return new Response(JSON.stringify({ detail: e.detail }), { status: e.status, headers: { "Content-Type": "application/json" } });
+    }
+    if (result === undefined) return new Response(null, { status: 204 });
     if (hit[1] === "attachments") uploaded.set((result as Attachment).id, result as Attachment);
     // 深拷贝一份，页面拿到的数据不会被后面的模拟步骤悄悄改掉
     return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
