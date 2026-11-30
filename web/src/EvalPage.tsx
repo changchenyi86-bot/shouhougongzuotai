@@ -429,7 +429,7 @@ export default function EvalPage({ me, notify }: { me: Staff; notify: (t: string
             <Tile
               label="数据中台 · 答对"
               value={ed ? pct(ed.passed, ed.done) : "—"}
-              sub={sub(ed, (b) => `${b.done} 道里答对 ${b.passed} 道；中台知识还没接上，单独看`)}
+              sub={sub(ed, (b) => `${b.done} 道里答对 ${b.passed} 道；和有数、知数分开算`)}
               tone="aside"
             />
             <Tile

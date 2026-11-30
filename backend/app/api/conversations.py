@@ -9,15 +9,17 @@ from sqlalchemy.orm import Session
 
 from datetime import datetime, timedelta, timezone
 
-from app import mentions, routing, send_queue
-from app.ai import reflow, worker
+from app import knowledge_owners, mentions, routing, send_queue
+from app.ai import products, reflow, worker
 from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, require_admin
 from app.db import get_session
-from app.models import (Attachment, Channel, Conversation, GroupName, GroupOwner, Message, SendStatus, SendTask,
+from app.models import (Attachment, Channel, Conversation, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
+                        Message, SendStatus, SendTask,
                         Staff, Suggestion, SuggestionStatus)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, EndIn, GroupNameIn, GroupNameOut, GroupOut,
+                         LineOwnerIn,
                          InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, StaffBrief, SuggestionOut)
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
@@ -48,7 +50,9 @@ def updates(session: Session = Depends(get_session)) -> dict:
     页面每两秒问一次，版本号变了才去刷新群列表和聊天记录，新消息入库后几秒内就能看到。
     只比较几个最大时间戳，查询很轻。
     """
-    columns = [Message.received_at, Suggestion.updated_at,
+    from app.models import Ticket
+
+    columns = [Message.received_at, Suggestion.updated_at, Ticket.updated_at,
                Conversation.opened_at, Conversation.assigned_at, Conversation.ended_at]
     stamps = session.execute(select(*(select(func.max(c)).scalar_subquery() for c in columns))).one()
     return {"version": "|".join(str(t or "") for t in stamps)}
@@ -104,10 +108,15 @@ def list_groups(
     if keys is not None:
         groups = {k: g for k, g in groups.items() if k in keys}
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
+    line_owners = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))}
+    manual_products = {(p.channel, p.group_id): p.products for p in session.scalars(select(GroupProduct))}
     open_convs = {(c.channel, c.group_id): c for c in session.scalars(
         select(Conversation).where(Conversation.ended_at.is_(None)))}
     for key, g in groups.items():
         g.owner = _brief(owners.get(key))
+        codes = products.normalize(manual_products.get(key)) or products.by_name(g.group_name)
+        g.mixed = knowledge_owners.is_mixed(codes)
+        g.line_owners = {line: _brief(line_owners.get((*key, line))) for line in knowledge_owners.LINES}
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
         g.assignee = _brief(conv.assignee) if conv else None
@@ -154,6 +163,29 @@ def set_owner(body: OwnerIn, staff: Staff = Depends(require_admin), session: Ses
     conv = routing.current(session, body.channel, body.group_id, lock=True)
     if conv is not None and conv.assignee_id is None:
         routing.assign(conv, routing.pick(session, body.channel, body.group_id))
+    session.commit()
+
+
+@router.put("/groups/line-owner", status_code=status.HTTP_204_NO_CONTENT)
+def set_line_owner(body: LineOwnerIn, staff: Staff = Depends(require_admin),
+                   session: Session = Depends(get_session)) -> None:
+    """混合群按产品线指定负责人（管理员）：BI（有数、知数）/ 中台。知识库按它分给人审核；不设的用群负责人。"""
+    exists = session.scalar(
+        select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1))
+    if exists is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
+    row = session.get(GroupLineOwner, (body.channel, body.group_id, body.line))
+    if body.owner_id is None:
+        if row:
+            session.delete(row)
+    else:
+        owner = session.get(Staff, body.owner_id)
+        if owner is None or not owner.active:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在或已停用")
+        if row is None:
+            row = GroupLineOwner(channel=body.channel, group_id=body.group_id, line=body.line, owner_id=owner.id)
+            session.add(row)
+        row.owner_id, row.updated_by = owner.id, staff.name
     session.commit()
 
 

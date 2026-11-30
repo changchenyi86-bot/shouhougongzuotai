@@ -1,0 +1,325 @@
+// 内部工单的接口和类型（后端见 backend/app/api/tickets.py）
+import { call, post, type Channel, type SenderKind, type StaffBrief } from "../api";
+
+export type TicketStatus = "new" | "doing" | "wait_customer" | "wait_rd" | "to_reply" | "solved" | "closed";
+export const STATUS_LABEL: Record<TicketStatus, string> = {
+  new: "待受理",
+  doing: "处理中",
+  wait_customer: "等客户",
+  wait_rd: "等研发",
+  to_reply: "待回复客户",
+  solved: "已解决",
+  closed: "已关闭",
+};
+export const OPEN_STATUSES: TicketStatus[] = ["new", "doing", "wait_customer", "wait_rd", "to_reply"];
+
+export type TicketKind = "follow_up" | "rd_support" | "suggestion";
+export const KIND_LABEL: Record<TicketKind, string> = {
+  follow_up: "问题跟进",
+  rd_support: "研发支持",
+  suggestion: "产品建议",
+};
+export type Priority = "P0" | "P1" | "P2";
+export type TicketSource = "conversation" | "suggestion" | "end" | "manual";
+export const SOURCE_LABEL: Record<TicketSource, string> = {
+  conversation: "会话里转的",
+  suggestion: "AI 建议建单",
+  end: "结束会话时建的",
+  manual: "工单页新建",
+};
+export type CloseReason = "auto" | "manual" | "duplicate" | "mistake";
+export const CLOSE_LABEL: Record<CloseReason, string> = {
+  auto: "3 天没再提，自动关闭",
+  manual: "手动关闭",
+  duplicate: "重复，已取消",
+  mistake: "误建，已取消",
+};
+
+export type SlaState = "ok" | "warning" | "overdue" | "paused" | "done";
+export interface Sla {
+  state: SlaState;
+  /** 还没接单时看首次响应，接单后看给客户答复 */
+  kind: "first_response" | "resolve";
+  due_at: string | null;
+  remaining_seconds: number | null;
+  /** 「剩 2 小时」「超时 1 小时」「暂停计时」「已解决」 */
+  label: string;
+}
+
+/** 列表里的提醒标签（只对负责人算；被 @ 的人有 mentioned） */
+export type Attention = "new" | "overdue" | "warning" | "to_reply" | "customer_replied" | "ep_stale" | "mentioned";
+export const ATTENTION_LABEL: Record<Attention, string> = {
+  new: "分给你了，还没接单",
+  overdue: "已超时",
+  warning: "快到时限",
+  to_reply: "待回复客户",
+  customer_replied: "客户回了",
+  ep_stale: "EP 好几天没动静",
+  mentioned: "有人 @ 你",
+};
+
+export interface TicketBrief {
+  id: string;
+  number: string;
+  title: string;
+  kind: TicketKind;
+  priority: Priority;
+  product: string;
+  module: string;
+  customer: string;
+  group_name: string | null;
+  status: TicketStatus;
+  ep_number: string | null;
+  assignee: StaffBrief | null;
+  team_name: string | null;
+  /** 我是协作人 */
+  is_collaborator: boolean;
+  sla: Sla;
+  /** 有我还没看过的新动态 */
+  unread: boolean;
+  attention: Attention[];
+  created_at: string;
+  updated_at: string;
+  solved_at: string | null;
+  closed_at: string | null;
+}
+
+export type EventKind =
+  | "created"
+  | "accepted"
+  | "assigned"
+  | "transferred"
+  | "collaborator_added"
+  | "collaborator_removed"
+  | "comment"
+  | "status"
+  | "field_changed"
+  | "ep_filed"
+  | "linked"
+  | "solved"
+  | "reopened"
+  | "closed"
+  | "sla_warning"
+  | "sla_overdue"
+  | "ep_stale"
+  | "customer_replied";
+
+export interface TicketEvent {
+  id: string;
+  at: string;
+  /** 姓名；系统动作是「系统」 */
+  actor: string;
+  kind: EventKind;
+  /** 给人看的一句话 */
+  text: string;
+  data: Record<string, unknown> | null;
+}
+
+export interface TicketMessage {
+  id: string;
+  sender_name: string | null;
+  sender_kind: SenderKind;
+  content: string;
+  sent_at: string;
+  msg_type: string;
+  attachment_id: string | null;
+}
+
+export interface TicketAttachment {
+  id: string;
+  file_name: string;
+  mime: string;
+  size?: number;
+}
+
+export interface TicketDetail extends TicketBrief {
+  category: string;
+  customer_version: string;
+  environment: string;
+  body: string;
+  /** 正文里还写着「待补充」的段 */
+  missing: string[];
+  source: TicketSource;
+  channel: Channel | null;
+  group_id: string | null;
+  conversation_id: string | null;
+  source_suggestion_id: string | null;
+  close_reason: CloseReason | null;
+  merged_into: { id: string; number: string } | null;
+  creator: StaffBrief | null;
+  accepted_at: string | null;
+  first_response_due: string | null;
+  resolve_due: string | null;
+  ep_status: string | null;
+  ep_filed_at: string | null;
+  ep_filed_by: string | null;
+  ep_url: string | null;
+  solution: string | null;
+  replied_customer: boolean;
+  candidate: { id: string; status: string } | null;
+  collaborators: StaffBrief[];
+  links: { id: string; channel: Channel; group_id: string; group_name: string | null; linked_by: string; linked_at: string }[];
+  messages: TicketMessage[];
+  attachments: TicketAttachment[];
+  events: TicketEvent[];
+  permissions: { can_edit: boolean; can_transfer: boolean; can_accept: boolean };
+}
+
+/** AI 预填的工单草稿；人改过以后原样交给新建接口 */
+export interface TicketDraft {
+  title: string;
+  kind: TicketKind;
+  priority: Priority;
+  priority_reason?: string;
+  product: string;
+  module: string;
+  category: string;
+  customer: string;
+  customer_version: string;
+  environment: string;
+  /** 档案卡 / 聊天 / 空 */
+  customer_source?: string;
+  body: string;
+  missing: string[];
+  /** 给客户的回执草稿 */
+  receipt: string;
+  assignee: StaffBrief | null;
+  assignee_reason: string;
+  channel: Channel | null;
+  group_id: string | null;
+  group_name: string | null;
+  source_message_ids: string[];
+  attachment_ids: string[];
+  attachments: TicketAttachment[];
+  duplicates: (TicketBrief & { reason?: string })[];
+}
+
+export interface TicketOptions {
+  kinds: { value: TicketKind; label: string }[];
+  priorities: { value: Priority; label: string; desc: string; first_response: string; resolve: string }[];
+  statuses: { value: TicketStatus; label: string }[];
+  products: string[];
+  modules: Record<string, string[]>;
+  categories: string[];
+  environments: string[];
+  ep_targets: Record<string, { ticket: string; suggestion: string } | null>;
+}
+
+export interface EpDraft {
+  title: string;
+  body: string;
+  classification: { label: string; value: string }[];
+  target: { name: string; kind: string; url: string } | null;
+  missing: string[];
+  ready: boolean;
+}
+
+export type TicketView = "mine" | "team" | "unassigned" | "all";
+export type TicketState = "open" | "done" | "all";
+
+export interface TicketList {
+  items: TicketBrief[];
+  total: number;
+  counts: { mine: number; team: number; unassigned: number; all: number | null };
+}
+
+export interface TicketSummary {
+  attention: number;
+  mine_open: number;
+  team_overdue: number;
+  unassigned: number;
+}
+
+const patch = <T>(url: string, body: unknown) => call<T>(url, { method: "PATCH", body: JSON.stringify(body) });
+const q = (params: Record<string, string | number | null | undefined>) =>
+  new URLSearchParams(
+    Object.entries(params).flatMap(([k, v]) => (v === null || v === undefined || v === "" ? [] : [[k, String(v)]])),
+  ).toString();
+
+export const fetchTickets = (p: { view: TicketView; state: TicketState; q?: string; limit?: number; offset?: number }) =>
+  call<TicketList>(`/api/tickets?${q(p)}`);
+export const fetchTicketSummary = () => call<TicketSummary>("/api/tickets/summary");
+export const fetchTicket = (id: string) => call<TicketDetail>(`/api/tickets/${id}`);
+export const fetchGroupTickets = (channel: Channel, group_id: string) =>
+  call<TicketBrief[]>(`/api/tickets/by-group?${q({ channel, group_id })}`);
+export const fetchEndCheck = (channel: Channel, group_id: string) =>
+  call<{ ask: boolean; reason: string; open_tickets: TicketBrief[] }>(`/api/tickets/end-check?${q({ channel, group_id })}`);
+
+let optionsCache: Promise<TicketOptions> | null = null;
+export const fetchTicketOptions = () => {
+  optionsCache ??= call<TicketOptions>("/api/tickets/options").catch((e) => {
+    optionsCache = null;
+    throw e;
+  });
+  return optionsCache;
+};
+
+export interface PrefillRequest {
+  channel?: Channel | null;
+  group_id?: string | null;
+  suggestion_id?: string | null;
+  message_ids?: string[];
+  text?: string;
+  attachment_ids?: string[];
+  kind?: TicketKind | null;
+  /** 从哪建的单：后台按它算默认负责人，和保存时一致 */
+  source?: TicketSource;
+}
+export const prefillTicket = (body: PrefillRequest) => post<TicketDraft>("/api/tickets/prefill", body);
+
+export interface CreateTicket {
+  title: string;
+  kind: TicketKind;
+  priority: Priority;
+  product: string;
+  module: string;
+  category: string;
+  customer: string;
+  customer_version: string;
+  environment: string;
+  body: string;
+  source: TicketSource;
+  channel: Channel | null;
+  group_id: string | null;
+  source_suggestion_id: string | null;
+  source_message_ids: string[];
+  attachment_ids: string[];
+  /** 不传按规则分；null 是待分配 */
+  assignee_id?: string | null;
+  /** 不新建，挂到这张已有工单下 */
+  link_to?: string | null;
+}
+export const createTicket = (body: CreateTicket) => post<TicketDetail>("/api/tickets", body);
+
+export type TicketEdit = Partial<
+  Pick<TicketDetail, "title" | "kind" | "priority" | "product" | "module" | "category" | "customer" | "customer_version" | "environment" | "body">
+>;
+export const editTicket = (id: string, body: TicketEdit) => patch<TicketDetail>(`/api/tickets/${id}`, body);
+export const acceptTicket = (id: string) => post<TicketDetail>(`/api/tickets/${id}/accept`);
+export const setTicketStatus = (
+  id: string,
+  body: { to: Exclude<TicketStatus, "new" | "solved">; note?: string; close_reason?: CloseReason; merged_into?: string },
+) => post<TicketDetail>(`/api/tickets/${id}/status`, body);
+export const transferTicket = (id: string, to_staff_id: string, reason: string) =>
+  post<TicketDetail>(`/api/tickets/${id}/transfer`, { to_staff_id, reason });
+export const addCollaborator = (id: string, staff_id: string) =>
+  post<TicketDetail>(`/api/tickets/${id}/collaborators`, { staff_id });
+/** 只回 {ok}：把自己移出协作后可能就看不到这张工单了，前端自己重新加载 */
+export const removeCollaborator = (id: string, staff_id: string) =>
+  call<{ ok: boolean }>(`/api/tickets/${id}/collaborators/${staff_id}`, { method: "DELETE" });
+export const commentTicket = (id: string, text: string, mention_ids: string[]) =>
+  post<TicketDetail>(`/api/tickets/${id}/comments`, { text, mention_ids });
+export const fileEp = (id: string, ep_number: string, ep_status = "") =>
+  post<TicketDetail>(`/api/tickets/${id}/ep`, { ep_number, ep_status });
+export const fetchEpDraft = (id: string) => call<EpDraft>(`/api/tickets/${id}/ep-draft`);
+export const solutionDraft = (id: string) => post<{ solution: string }>(`/api/tickets/${id}/solution-draft`);
+export const replyDraft = (id: string) => post<{ reply: string }>(`/api/tickets/${id}/reply-draft`);
+export const solveTicket = (id: string, solution: string, replied_customer: boolean) =>
+  post<TicketDetail>(`/api/tickets/${id}/solve`, { solution, replied_customer });
+export const batchTransfer = (ticket_ids: string[], to_staff_id: string, reason: string) =>
+  post<{ items: TicketBrief[] }>("/api/tickets/batch-transfer", { ticket_ids, to_staff_id, reason });
+
+/** 正文里的「【待补充：…】」：显示时标出来 */
+export const TODO_RE = /【待补充[^】]*】/g;
+
+export const isOpen = (s: TicketStatus) => OPEN_STATUSES.includes(s);

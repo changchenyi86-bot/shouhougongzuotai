@@ -1,0 +1,708 @@
+{
+  "schema_version": 1,
+  "version": "1.3-pilot",
+  "verified_at": "2026-09-07",
+  "source": "BI业务分类依据用户菜单及后续修订：合并大屏、去掉知数、补充抽取/项目中心/其他；三个产品的EP原生模块来自2026-09-07只读核查。",
+  "classification_storage": "visible_description_block_EP-SUPPORT/1",
+  "products": [
+    {
+      "code": "bi",
+      "name": "有数BI",
+      "status": "pilot",
+      "routes": {
+        "ticket": 932,
+        "advice": 241
+      },
+      "business_modules": [
+        {
+          "code": "bi-home",
+          "name": "主页",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "report",
+          "name": "报告",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "data-source",
+          "name": "数据源",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "bi-metrics-entry",
+          "name": "指标平台",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "bi-module-712",
+          "name": "数据填报",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "bi-module-708",
+          "name": "驾驶舱",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "bi-module-2159",
+          "name": "数据表格",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "dashboard",
+          "name": "数据大屏",
+          "types": [
+            "ticket",
+            "advice"
+          ],
+          "aliases": [
+            "大屏",
+            "可视化大屏",
+            "数据大屏Pro",
+            "数据大屏 Pro",
+            "大屏Pro",
+            "大屏 Pro"
+          ]
+        },
+        {
+          "code": "bi-module-709",
+          "name": "数据门户",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "bi-module-710",
+          "name": "自助取数",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "bi-module-711",
+          "name": "智能决策",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "data-extract",
+          "name": "抽取",
+          "types": [
+            "ticket",
+            "advice"
+          ],
+          "aliases": [
+            "数据抽取"
+          ]
+        },
+        {
+          "code": "bi-module-1512",
+          "name": "项目中心",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "bi-module-961",
+          "name": "其他",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        }
+      ],
+      "modules": {
+        "ticket": [
+          {
+            "id": 2022,
+            "name": "其他"
+          },
+          {
+            "id": 2021,
+            "name": "后端"
+          },
+          {
+            "id": 2020,
+            "name": "前端"
+          }
+        ],
+        "advice": [
+          {
+            "id": 2180,
+            "name": "智能数据助手"
+          },
+          {
+            "id": 2178,
+            "name": "指标管理"
+          },
+          {
+            "id": 2159,
+            "name": "数据表格",
+            "business_code": "bi-module-2159"
+          },
+          {
+            "id": 1888,
+            "name": "数据报表"
+          },
+          {
+            "id": 1844,
+            "name": "自研复杂报表"
+          },
+          {
+            "id": 1824,
+            "name": "ChatBI"
+          },
+          {
+            "id": 1513,
+            "name": "企业域管理"
+          },
+          {
+            "id": 1512,
+            "name": "项目中心",
+            "business_code": "bi-module-1512"
+          },
+          {
+            "id": 1132,
+            "name": "数据准备"
+          },
+          {
+            "id": 962,
+            "name": "DE"
+          },
+          {
+            "id": 961,
+            "name": "其他",
+            "business_code": "bi-module-961"
+          },
+          {
+            "id": 960,
+            "name": "专项测试"
+          },
+          {
+            "id": 959,
+            "name": "数据模型"
+          },
+          {
+            "id": 958,
+            "name": "权限"
+          },
+          {
+            "id": 957,
+            "name": "小程序"
+          },
+          {
+            "id": 956,
+            "name": "api接口"
+          },
+          {
+            "id": 955,
+            "name": "集成"
+          },
+          {
+            "id": 954,
+            "name": "后台管理"
+          },
+          {
+            "id": 953,
+            "name": "抽取",
+            "business_code": "data-extract"
+          },
+          {
+            "id": 952,
+            "name": "推送"
+          },
+          {
+            "id": 951,
+            "name": "复杂报表"
+          },
+          {
+            "id": 760,
+            "name": "控制台"
+          },
+          {
+            "id": 759,
+            "name": "有数SaaS"
+          },
+          {
+            "id": 713,
+            "name": "移动端"
+          },
+          {
+            "id": 712,
+            "name": "数据填报",
+            "business_code": "bi-module-712"
+          },
+          {
+            "id": 711,
+            "name": "智能决策",
+            "business_code": "bi-module-711"
+          },
+          {
+            "id": 710,
+            "name": "自助取数",
+            "business_code": "bi-module-710"
+          },
+          {
+            "id": 709,
+            "name": "数据门户",
+            "business_code": "bi-module-709"
+          },
+          {
+            "id": 708,
+            "name": "驾驶舱",
+            "business_code": "bi-module-708"
+          },
+          {
+            "id": 707,
+            "name": "数据大屏",
+            "business_code": "dashboard"
+          },
+          {
+            "id": 706,
+            "name": "报告",
+            "business_code": "report"
+          },
+          {
+            "id": 705,
+            "name": "数据源",
+            "business_code": "data-source"
+          },
+          {
+            "id": 704,
+            "name": "私有部署"
+          },
+          {
+            "id": 703,
+            "name": "NEV"
+          },
+          {
+            "id": 702,
+            "name": "Insight"
+          },
+          {
+            "id": 701,
+            "name": "Dc"
+          },
+          {
+            "id": 700,
+            "name": "Da"
+          },
+          {
+            "id": 699,
+            "name": "Controller"
+          },
+          {
+            "id": 698,
+            "name": "后端"
+          },
+          {
+            "id": 697,
+            "name": "前端"
+          }
+        ]
+      },
+      "field_notes": {
+        "advice_project_required": true,
+        "ticket_support_type_is_resolution_category": true
+      },
+      "business_module_source": "user_menu",
+      "taxonomy_version": "bi-menu-2026-09-07-r2",
+      "taxonomy_notes": [
+        "用户菜单及补充共14类：数据大屏Pro与数据大屏合并，BI去掉知数，补充抽取、项目中心、其他。",
+        "指标平台作为BI菜单分类时主产品仍为bi；独立知数和指标平台继续使用各自EP模块。",
+        "EP原生模块单独保留，无同名映射时按实际提单明确选择，禁止凭菜单名称猜ID。",
+        "抽取、项目中心、其他沿用旧同名编码；旧权限/数据模型等不再作为新BI业务选项，历史值不自动改名。",
+        "BI工单业务其他须说明具体类别并保存other_module_detail；原生处理模块其他不触发该规则。"
+      ]
+    },
+    {
+      "code": "zhishu",
+      "name": "知数",
+      "status": "pilot",
+      "routes": {
+        "ticket": 1077,
+        "advice": 1067
+      },
+      "business_modules": [
+        {
+          "code": "zhishu-module-2190",
+          "name": "业务监测",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "zhishu-module-2189",
+          "name": "推送管理",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "zhishu-module-2188",
+          "name": "后台管理",
+          "types": [
+            "advice",
+            "ticket"
+          ]
+        },
+        {
+          "code": "zhishu-module-2187",
+          "name": "工作流",
+          "types": [
+            "advice",
+            "ticket"
+          ]
+        },
+        {
+          "code": "zhishu-module-2186",
+          "name": "首页展示",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "zhishu-module-2185",
+          "name": "报告库",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "zhishu-module-2184",
+          "name": "业务助手",
+          "types": [
+            "advice",
+            "ticket"
+          ]
+        },
+        {
+          "code": "zhishu-module-2183",
+          "name": "自助问答（包含移动端）",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "zhishu-module-2218",
+          "name": "首页",
+          "types": [
+            "ticket"
+          ]
+        },
+        {
+          "code": "zhishu-module-2216",
+          "name": "智能问答",
+          "types": [
+            "ticket"
+          ]
+        }
+      ],
+      "modules": {
+        "ticket": [
+          {
+            "id": 2219,
+            "name": "后台管理",
+            "business_code": "zhishu-module-2188"
+          },
+          {
+            "id": 2218,
+            "name": "首页",
+            "business_code": "zhishu-module-2218"
+          },
+          {
+            "id": 2217,
+            "name": "工作流",
+            "business_code": "zhishu-module-2187"
+          },
+          {
+            "id": 2216,
+            "name": "智能问答",
+            "business_code": "zhishu-module-2216"
+          },
+          {
+            "id": 2215,
+            "name": "业务助手",
+            "business_code": "zhishu-module-2184"
+          }
+        ],
+        "advice": [
+          {
+            "id": 2190,
+            "name": "业务监测",
+            "business_code": "zhishu-module-2190"
+          },
+          {
+            "id": 2189,
+            "name": "推送管理",
+            "business_code": "zhishu-module-2189"
+          },
+          {
+            "id": 2188,
+            "name": "后台管理",
+            "business_code": "zhishu-module-2188"
+          },
+          {
+            "id": 2187,
+            "name": "工作流",
+            "business_code": "zhishu-module-2187"
+          },
+          {
+            "id": 2186,
+            "name": "首页展示",
+            "business_code": "zhishu-module-2186"
+          },
+          {
+            "id": 2185,
+            "name": "报告库",
+            "business_code": "zhishu-module-2185"
+          },
+          {
+            "id": 2184,
+            "name": "业务助手",
+            "business_code": "zhishu-module-2184"
+          },
+          {
+            "id": 2183,
+            "name": "自助问答（包含移动端）",
+            "business_code": "zhishu-module-2183"
+          }
+        ]
+      },
+      "verified_at": "2026-09-07",
+      "field_notes": {
+        "advice_project_required": false,
+        "advice_promise_required": true,
+        "ticket_find_version_required": true,
+        "ticket_find_version_type": "native_version_id",
+        "ticket_support_type_is_resolution_category": true
+      },
+      "business_module_source": "ep_modules"
+    },
+    {
+      "code": "metrics",
+      "name": "指标平台",
+      "status": "pilot",
+      "routes": {
+        "ticket": 1078,
+        "advice": 1068
+      },
+      "business_modules": [
+        {
+          "code": "metrics-market",
+          "name": "指标市场",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "metrics-graph",
+          "name": "指标图谱",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "metrics-alert",
+          "name": "指标预警",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "common-dimension",
+          "name": "公共维度",
+          "types": [
+            "ticket",
+            "advice"
+          ]
+        },
+        {
+          "code": "project-center",
+          "name": "项目中心",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "data-source-model",
+          "name": "数据源及模型",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "other",
+          "name": "其它",
+          "types": [
+            "advice"
+          ]
+        },
+        {
+          "code": "metrics-management",
+          "name": "指标管理",
+          "types": [
+            "ticket"
+          ]
+        },
+        {
+          "code": "metrics-materialization",
+          "name": "指标物化",
+          "types": [
+            "ticket"
+          ]
+        }
+      ],
+      "modules": {
+        "ticket": [
+          {
+            "id": 2223,
+            "name": "指标物化",
+            "business_code": "metrics-materialization"
+          },
+          {
+            "id": 2222,
+            "name": "指标管理",
+            "business_code": "metrics-management"
+          },
+          {
+            "id": 2221,
+            "name": "公共维度",
+            "business_code": "common-dimension"
+          },
+          {
+            "id": 2220,
+            "name": "指标预警",
+            "business_code": "metrics-alert"
+          }
+        ],
+        "advice": [
+          {
+            "id": 2197,
+            "name": "其它",
+            "business_code": "other"
+          },
+          {
+            "id": 2196,
+            "name": "数据源及模型",
+            "business_code": "data-source-model"
+          },
+          {
+            "id": 2195,
+            "name": "项目中心",
+            "business_code": "project-center"
+          },
+          {
+            "id": 2194,
+            "name": "公共维度",
+            "business_code": "common-dimension"
+          },
+          {
+            "id": 2193,
+            "name": "指标预警",
+            "business_code": "metrics-alert"
+          },
+          {
+            "id": 2192,
+            "name": "指标图谱",
+            "business_code": "metrics-graph"
+          },
+          {
+            "id": 2191,
+            "name": "指标市场",
+            "business_code": "metrics-market"
+          }
+        ]
+      },
+      "verified_at": "2026-09-07",
+      "field_notes": {
+        "advice_project_required": false,
+        "advice_promise_required": true,
+        "ticket_find_version_required": true,
+        "ticket_find_version_type": "native_version_id",
+        "ticket_support_type_is_resolution_category": true
+      },
+      "business_module_source": "ep_modules"
+    }
+  ],
+  "issue_categories": [
+    {
+      "code": "functional-issue",
+      "name": "功能异常",
+      "types": [
+        "ticket"
+      ]
+    },
+    {
+      "code": "performance",
+      "name": "性能问题",
+      "types": [
+        "ticket"
+      ]
+    },
+    {
+      "code": "usage-help",
+      "name": "使用咨询",
+      "types": [
+        "ticket"
+      ]
+    },
+    {
+      "code": "deployment-integration",
+      "name": "部署与集成支持",
+      "types": [
+        "ticket"
+      ]
+    },
+    {
+      "code": "feature-request",
+      "name": "功能增强",
+      "types": [
+        "advice"
+      ]
+    },
+    {
+      "code": "experience",
+      "name": "体验优化",
+      "types": [
+        "advice"
+      ]
+    }
+  ],
+  "notes": [
+    "问题类别为团队试行统计口径，不对应EP工单支持类型枚举。",
+    "BI业务分类按用户菜单及补充14项，数据大屏与Pro合并、去掉知数，EP原生模块只用于处理归属。",
+    "知数、指标平台按EP两类单据模块并集，只按完全同名合并，不共用两侧原生ID。",
+    "知数首页/首页展示、智能问答/自助问答，以及指标平台指标管理/指标市场/指标物化暂不合并。",
+    "旧BI业务分类记录保留原含义；不按新菜单静默迁移历史数据。",
+    "三个产品的工单与建议均要求明确客户和客户实际版本；环境默认生产不代表版本默认最新版。"
+  ]
+}

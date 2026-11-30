@@ -142,8 +142,8 @@ def search(session: Session, question: str, exclude_messages: set[uuid.UUID] | N
     branches = allowed_branches(products)
     knowledge = _nearest(session, vectors[0], "knowledge", exclude, top, floor, branches=branches)
     # 已经整理成工作台知识的那条回复，不再作为历史回复重复给模型
-    distilled = set(session.scalars(select(KnowledgeCandidate.suggestion_id).where(
-        KnowledgeCandidate.id.in_([e.candidate_id for e, _ in knowledge]))))
+    distilled = {suggestion_id for suggestion_id in session.scalars(select(KnowledgeCandidate.suggestion_id).where(
+        KnowledgeCandidate.id.in_([e.candidate_id for e, _ in knowledge]))) if suggestion_id is not None}
     replies = _nearest(session, vectors[0], "reply", exclude, top, floor, distilled, branches)
     if exclude_same_question:
         same = question.strip()

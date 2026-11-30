@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app import auth, sso
 from app.config import settings
 from app.db import get_session
-from app.models import LoginToken, SsoAccount, SsoState, Staff
+from app.models import LoginToken, Role, SsoAccount, SsoState, Staff
 from app.schemas import SsoAccountOut, SsoBindIn
 
 log = logging.getLogger(__name__)
@@ -86,11 +86,20 @@ def _take_state(session: Session, state: str, cookie: str | None) -> SsoState:
 
 
 def _auto_match(session: Session, identity: sso.Identity) -> Staff | None:
-    """第一次用公司账号登录时，工作台账号和公司账号一样、姓名也和公司登记的一样，才自动认作同一个人。"""
-    if not identity.fullname:
-        return None
-    return session.scalar(_unbound_staff().where(func.lower(Staff.username) == identity.subject,
-                                                 Staff.name == identity.fullname))
+    """第一次用公司账号登录时，自动认出是哪位还没绑定的成员。
+
+    工作台登录账号和公司账号一样，或者姓名和公司登记的一样，都算对上；
+    两条指向不同的人（账号对上一个、姓名对上另一个）就不猜，留给管理员绑定。
+    """
+    found = {}
+    by_account = session.scalar(_unbound_staff().where(func.lower(Staff.username) == identity.subject))
+    if by_account is not None:
+        found[by_account.id] = by_account
+    if identity.fullname:
+        by_name = session.scalar(_unbound_staff().where(Staff.name == identity.fullname))
+        if by_name is not None:
+            found[by_name.id] = by_name
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 @router.get("/auth/sso/callback")
@@ -213,6 +222,32 @@ def bind_account(subject: str, body: SsoBindIn, _: Staff = Depends(auth.require_
         _revoke(session, staff.id, wb_session)
     account.staff_id = staff.id
     session.commit()
+    return _out(session, account, _free_names(session))
+
+
+@router.post("/sso/accounts/{subject}/staff", response_model=SsoAccountOut, status_code=status.HTTP_201_CREATED)
+def create_staff_for_account(subject: str, _: Staff = Depends(auth.require_admin),
+                             session: Session = Depends(get_session)) -> SsoAccountOut:
+    """新同事：用公司登记的姓名新建一个成员并绑上这个公司账号。
+
+    角色是普通技术支持，不进任何组、不分配群，等管理员在团队设置里安排；没有密码，只能用网易账号登录。
+    """
+    account = session.get(SsoAccount, _subject(subject))
+    if account is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个公司账号")
+    if account.staff_id is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "这个公司账号已经绑定成员了")
+    name = (account.fullname or account.subject)[:32]
+    if session.scalar(select(Staff.id).where(Staff.name == name)) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"已经有叫「{name}」的成员了，请直接绑定到这位成员")
+    if session.scalar(select(Staff.id).where(func.lower(Staff.username) == account.subject)) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"工作台账号 {account.subject} 已经有人用了，请直接绑定")
+    staff = Staff(name=name, username=account.subject[:64], password_hash="", role=Role.SUPPORT, team_id=None)
+    session.add(staff)
+    session.flush()
+    account.staff_id = staff.id
+    session.commit()
+    log.info("用公司账号 %s 新建成员 %s", account.subject, name)
     return _out(session, account, _free_names(session))
 
 

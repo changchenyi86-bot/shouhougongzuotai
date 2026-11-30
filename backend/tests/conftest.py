@@ -17,6 +17,7 @@ from app.ai.suggest import RoundQuery  # noqa: E402
 from app.ai.refine import RefinedReply  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
+from app.tickets.schemas import TicketPrefill, TicketKnowledge, SolutionDraft, ReplyDraft  # noqa: E402
 
 
 class FakeLLM:
@@ -35,6 +36,14 @@ class FakeLLM:
             Judgement: Judgement(general=True, reason="导出问题，别的客户也会遇到", title="报表导出一直转圈",
                                  question="报表导出一直转圈怎么办？", answer="请先清理浏览器缓存再重新导出。",
                                  module="报表导出", branch="有数", kind="troubleshoot"),
+            TicketPrefill: TicketPrefill(title="【客户】【知数/智能问答】问答报错", kind="rd_support", priority="P1",
+                                         product="知数", module="智能问答", category="功能异常",
+                                         body="场景：问答\n实际现象：报错\n影响范围：【待补充：影响范围】",
+                                         receipt="问题已登记，我们正在排查。"),
+            TicketKnowledge: TicketKnowledge(general=True, reason="通用", title="问答报错", question="如何处理？",
+                                             answer="检查配置", branch="知数", kind="troubleshoot", module="智能问答"),
+            SolutionDraft: SolutionDraft(solution="问题：报错\n原因：待补充\n处理办法：检查配置\n适用产品和版本：待补充"),
+            ReplyDraft: ReplyDraft(reply="请检查配置后重试。"),
         }
         self.generated: list[tuple[type, str]] = []
         self.images: list = []  # 每次 draft 附带的原图（None 表示没附）

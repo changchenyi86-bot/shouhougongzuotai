@@ -203,3 +203,59 @@ def test_messages_api_is_admin_only(client):
     _, jy_c = _member(client, "姜瑜", "BI 组")
     assert jy_c.get("/api/messages").status_code == 403
     assert jy_c.post("/api/messages", json={}).status_code == 403
+
+
+def _admin(client, name, team):
+    sid, c = _member(client, name, team)
+    assert client.patch(f"/api/staff/{sid}", json={"role": "admin"}).status_code == 200
+    return sid, c
+
+
+def test_admin_owner_never_gets_conversations(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    boss, _ = _admin(client, "管理员甲", "BI 组")
+    jy, _ = _member(client, "姜瑜", "BI 组")
+    _owner(client, "wrAdm", boss)
+    _msg(client, "wrAdm")
+    assert _assignee(client, "wrAdm") == "姜瑜"  # 负责人是管理员（在线也不给），给同组在线的技术支持
+
+
+def test_admin_owner_team_offline_still_goes_to_support(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    boss, _ = _admin(client, "管理员乙", "BI 组")
+    _member(client, "宋奔", "BI 组", online=False)
+    _owner(client, "wrAdm2", boss)
+    _msg(client, "wrAdm2")
+    assert _assignee(client, "wrAdm2") == "宋奔"  # 同组都不在线，也不留给管理员
+
+
+def test_becoming_admin_hands_over_open_conversations(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    yy, _ = _member(client, "易永洁", "BI 组")
+    _member(client, "陆宣任", "BI 组")
+    _owner(client, "wrAdm3", yy)
+    _msg(client, "wrAdm3")
+    assert _assignee(client, "wrAdm3") == "易永洁"
+    assert client.patch(f"/api/staff/{yy}", json={"role": "admin"}).status_code == 200
+    assert _assignee(client, "wrAdm3") == "陆宣任"
+
+
+def test_release_script_moves_admin_conversations(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "release_admin", Path(__file__).resolve().parents[1] / "scripts" / "release_admin_conversations.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    boss, _ = _admin(client, "管理员丙", "BI 组")
+    hm, _ = _member(client, "何焕鑫", "BI 组")
+    _owner(client, "wrAdm4", hm)
+    _msg(client, "wrAdm4")
+    assert client.post("/api/conversations/assign",
+                       json={"channel": "wecom", "group_id": "wrAdm4", "staff_id": boss}).status_code == 200
+    assert _assignee(client, "wrAdm4") == "管理员丙"
+    assert script.run(apply=False) >= 1 and _assignee(client, "wrAdm4") == "管理员丙"  # 预览不改
+    script.run(apply=True)
+    assert _assignee(client, "wrAdm4") == "何焕鑫"

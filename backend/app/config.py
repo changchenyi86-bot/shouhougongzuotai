@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     ops_repurchase_refresh_seconds: int = 600
     ops_popo_relay_url: str = ""
 
+    ticket_sweep_seconds: int = 60
+    ticket_duplicate_threshold: float = 0.80
+    ticket_holidays: str = ""
+    ticket_workdays: str = ""
+
     # ---- 登录 ----
     login_days: int = 30  # 登录一次保持多少天
     cookie_secure: bool = False  # 部署到 https 后设为 true，Cookie 只走加密连接
