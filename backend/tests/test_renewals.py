@@ -88,3 +88,17 @@ def test_seed_import(client):
     assert items["江苏农信"]["next_on"] == "2027-01-04" and items["江苏农信"]["product"] == "BI"
     # 再导一次全部跳过
     assert seed.load(data, apply=True) == {"added": [], "skipped": ["中原证券", "江苏农信"], "applied": True}
+
+
+def test_seed_main(client, tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+
+    f = tmp_path / "seed.json"
+    f.write_text(json.dumps({"items": [{"customer": "甲", "stage": "待定"}]}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["seed", str(f)])
+    seed.main()
+    assert "预演，会导入 1 家" in capsys.readouterr().out and client.get(BASE).json()["items"] == []
+    monkeypatch.setattr(sys, "argv", ["seed", str(f), "--apply"])
+    seed.main()
+    assert [i["customer"] for i in client.get(BASE).json()["items"]] == ["甲"]
