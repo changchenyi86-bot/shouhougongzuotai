@@ -146,3 +146,14 @@ class SolutionDraft(BaseModel):
 
 class ReplyDraft(BaseModel):
     reply: str
+
+
+class EPSubmitIn(BaseModel):
+    module_id: int | None = None
+    handler_email: str = ""
+    customer_id: int | None = None
+    customer_label: str = ""
+    version_id: int | None = None
+    version_text: str | None = None
+    notify: bool = True
+    ignore_duplicates: bool = False

@@ -57,3 +57,28 @@ def pack_response(data, content_type):
         except UnicodeDecodeError:
             pass
     return base64.b64encode(data).decode('ascii'), True, truncated
+
+
+_USER_KEYS = ('id', 'email', 'realname', 'nick')
+
+
+def _scrub(value):
+    # EP 的员工对象（模块默认负责人、工单的负责人/报告人、状态记录里的操作人等，可能嵌在任意层）带密码、手机号，只留身份字段
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    if 'password' in value or 'mobile' in value:
+        return {k: value.get(k) for k in _USER_KEYS if k in value}
+    return {k: _scrub(v) for k, v in value.items()}
+
+
+def sanitize_response(path, raw):
+    """EP 返回写进 EP 队列前，去掉所有员工对象里的敏感字段；不是 JSON 的原样保留（如附件下载）。"""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return raw
+    if not isinstance(data, (dict, list)):
+        return raw
+    return json.dumps(_scrub(data), ensure_ascii=False).encode('utf-8')

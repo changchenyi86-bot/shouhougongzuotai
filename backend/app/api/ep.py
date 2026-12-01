@@ -14,7 +14,7 @@ from app import attachments, auth, send_queue
 from app.config import settings
 from app.db import get_session
 from app.ep import client, queue
-from app.ep.codec import MAX_RESPONSE, pack_response
+from app.ep.codec import MAX_RESPONSE, pack_response, sanitize_response
 from app.models import Attachment, EpJob, SendAgent, Staff
 from app.api.sending import agent_router
 
@@ -91,11 +91,12 @@ def file(job_id: uuid.UUID, index: int, agent_id: str = Query(..., min_length=1,
 
 @agent_router.post('/ep/jobs/{job_id}/result')
 def result(job_id: uuid.UUID, body: Result, session: Session = Depends(get_session)):
-    authorized(session, job_id, body.agent_id)
+    job = authorized(session, job_id, body.agent_id)
     try:
         raw = base64.b64decode(body.body or '', validate=True) if body.body_base64 else (body.body or '').encode('utf-8')
     except ValueError:
         raise HTTPException(422, '响应内容编码不正确') from None
+    raw = sanitize_response(job.path, raw)
     # 发送程序已经做过编码，仍在服务端重新限制大小，防止旧程序或异常输入写入过大数据。
     if body.body_base64:
         truncated = len(raw) > MAX_RESPONSE

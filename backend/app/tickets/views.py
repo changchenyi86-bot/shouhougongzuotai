@@ -93,6 +93,9 @@ def brief(session, ticket, staff, *, events=None, now=None):
         for kind in ("customer_replied", "ep_stale"):
             if any(e.kind == kind for e in newer):
                 attention.append(kind)
+        # EP 状态同步：研发已解决、已关闭或驳回时提醒处理人
+        if any(e.kind == "ep_status_changed" and (e.data or {}).get("state") in (3, 4, 8) for e in newer):
+            attention.append("ep_updated")
     if any(e.kind == "comment" and str(staff.id) in (e.data or {}).get("mention_ids", []) for e in newer):
         attention.append("mentioned")
     assignee = session.get(Staff, ticket.assignee_id) if ticket.assignee_id else None
@@ -133,7 +136,7 @@ def detail(session, ticket, staff):
                    "creator": person(creator) or {"id": ticket.creator_id, "name": ticket.created_by},
                    "accepted_at": ticket.accepted_at, "first_response_due": ticket.first_response_due,
                    "resolve_due": ticket.resolve_due, "ep_status": ticket.ep_status, "ep_filed_at": ticket.ep_filed_at,
-                   "ep_filed_by": ticket.ep_filed_by, "rd_contact": ticket.rd_contact,
+                   "ep_filed_by": ticket.ep_filed_by, "rd_contact": ticket.rd_contact, "ep_submit_state": ticket.ep_submit_state,
                    "ep_url": f"https://overmind-project.netease.com/v2/my_workbench/{ep_path}/{ticket.ep_number}" if ticket.ep_number else None,
                    "solution": ticket.solution, "replied_customer": ticket.replied_customer,
                    "candidate": {"id": candidate.id, "status": candidate.status.value} if candidate else None,

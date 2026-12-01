@@ -15,7 +15,7 @@ from sqlalchemy import select, update
 from app import attachments, db
 from app.config import settings
 from app.models import Attachment, EpJob, SendAgent
-from app.ep.codec import encode_request, pack_response, validate, MAX_RESPONSE
+from app.ep.codec import encode_request, pack_response, sanitize_response, validate, MAX_RESPONSE
 
 log = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ def _direct(job_id, timeout):
             except urllib.error.HTTPError as exc:
                 resp = exc
             with resp:
-                raw = resp.read(MAX_RESPONSE + 1)
+                raw = sanitize_response(job.path, resp.read(MAX_RESPONSE + 1))
                 job.response_status = resp.status
                 job.response_type = (resp.headers.get('Content-Type') or '')[:128]
                 job.response_body, job.response_base64, truncated = pack_response(raw, job.response_type)
