@@ -27,6 +27,7 @@ import { handleCustomers } from "./customerMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
 import { handleRepurchase } from "./repurchaseMock";
+import { MockHttpError } from "./httpError";
 import { handleTickets } from "./ticketMock";
 
 const at = (h: number, m: number) => {
@@ -68,10 +69,6 @@ const brief = (name: string) => {
 };
 const key = (channel: string, groupId: string) => `${channel}:${groupId}`;
 
-/** 接口返回非 200（比如要同事确认改用别组的号） */
-class MockHttpError {
-  constructor(readonly status: number, readonly detail: unknown) {}
-}
 
 // 三台发送电脑，各登录一个企业微信号：BI 技术支持号、中台技术支持号（这会儿掉线了）、中台运维号
 function agent(id: string, account: string, name: string, team: Team, ready: boolean, extra: Partial<SendAgent> = {}): SendAgent {

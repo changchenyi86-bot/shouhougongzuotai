@@ -1,7 +1,9 @@
 // 演示模式的工单假数据：客户、内容都是虚构的
 import type { StaffBrief } from "../api";
+import { MockHttpError } from "./httpError";
 import type {
   EpDraft,
+  EpForm,
   TicketBrief,
   TicketDetail,
   TicketDraft,
@@ -124,7 +126,32 @@ function base(over: Partial<TicketDetail>): TicketDetail {
   };
 }
 
+const BODY_PDF = `场景：客户在报告页把「月度经营分析」导出成 PDF
+环境与版本：生产环境，有数 V9.24
+实际现象：点导出后提示「导出失败」，后台日志报 NullPointerException（截图和日志已附上）
+预期结果：能正常导出 PDF
+影响范围：财务部 6 个人每月初都要导这份报告，目前全部导不出
+证据：报错截图 1 张、后台日志 1 份
+处理诉求：定位导出失败原因，月初前恢复导出`;
+
 const TICKETS: TicketDetail[] = [
+  base({
+    id: "t7",
+    number: "GD-261201-002",
+    title: "【保险客户】【有数BI/报告】报告导出 PDF 失败，报 NullPointerException",
+    priority: "P1",
+    customer: "保险客户",
+    customer_version: "V9.24",
+    group_name: "保险客户-有数项目群",
+    group_id: "g2",
+    status: "doing",
+    body: BODY_PDF,
+    attachments: [
+      { id: "demo-img", file_name: "导出失败截图.png", mime: "image/png", size: 182_000 },
+      { id: "demo-log", file_name: "export-error.log", mime: "text/plain", size: 4_200 },
+    ],
+    events: [ev(90, "李四", "created", "李四从会话建单，带 2 条消息、1 张截图和 1 份日志")],
+  }),
   base({
     id: "t1",
     number: "GD-261130-007",
@@ -403,6 +430,34 @@ export function handleTickets(
     t.unread = false;
     return t;
   }
+  if (action === "ep-form") return epForm(t);
+  if (action === "ep-customers") return EP_CUSTOMERS.filter((c) => c.label.includes(query.get("q") ?? "") || (query.get("q") ?? "").includes(c.label)).slice(0, 20);
+  if (action === "ep-submit") {
+    if (!data.ignore_duplicates && t.id === "t7")
+      throw new MockHttpError(409, {
+        duplicates: [
+          { id: 44871, name: "【保险客户-寿险】【有数BI/报告】报告导出 PDF 偶发失败", state: 3, state_name: "已解决", url: "https://overmind-project.netease.com/v2/my_workbench/ticketdetail/Ticket-44871" },
+        ],
+      });
+    const epId = 45100 + numberSeq++;
+    t.ep_number = `Ticket-${epId}`;
+    t.ep_url = `https://overmind-project.netease.com/v2/my_workbench/ticketdetail/${t.ep_number}`;
+    t.ep_filed_by = "李四";
+    t.ep_filed_at = ago(0);
+    t.ep_status = "待受理";
+    t.ep_submit_state = "created";
+    t.status = "wait_rd";
+    const to = String(data.handler_email);
+    t.rd_contact = to;
+    t.events.push(ev(0, "李四", "ep_submitted", `李四一键提到 EP：${t.ep_number}（截图 1 张已嵌进正文，回读核对一致）`));
+    if (data.notify) t.events.push(ev(0, "李四", "rd_notified", `泡泡机器人已给研发 ${to} 发了工单卡片`));
+    return {
+      ...t,
+      submit: { state: "created", ep_number: t.ep_number, url: t.ep_url, elapsed_ms: 8400, warnings: [] },
+      notify: data.notify ? { ok: true, to } : undefined,
+    };
+  }
+  if (action === "ep-reconcile") return t;
   if (action === "ep-draft")
     return {
       title: t.title,
@@ -464,4 +519,56 @@ export function handleTickets(
     return t;
   }
   return t;
+}
+
+const EP_CUSTOMERS = ["保险客户", "保险客户-寿险", "银行客户", "某城商行", "券商客户", "零售客户", "内部-数科"].map((label, i) => ({ id: 59900 + i, label }));
+const EP_MODULES: Record<string, EpForm["modules"]> = {
+  有数BI: [
+    { id: 2020, name: "前端", default_handler_email: "wangyanfa@corp.netease.com", default_handler_name: "王研发" },
+    { id: 2021, name: "后端", default_handler_email: "zhaohouduan@corp.netease.com", default_handler_name: "赵后端" },
+    { id: 2022, name: "其他", default_handler_email: null, default_handler_name: null },
+  ],
+  知数: [
+    { id: 2216, name: "智能问答", default_handler_email: "qianwenda@corp.netease.com", default_handler_name: "钱问答" },
+    { id: 2219, name: "后台管理", default_handler_email: null, default_handler_name: null },
+  ],
+};
+
+function epForm(t: TicketDetail): EpForm {
+  const target = OPTIONS.ep_targets[t.product];
+  const supported = t.kind === "rd_support" && !!target && !!EP_MODULES[t.product];
+  const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const line = (k: string, v: string) => `<p><strong>${esc(k)}：</strong>${esc(v)}</p>`;
+  const images = t.attachments.filter((a) => a.mime.startsWith("image/"));
+  const sections = t.body.split("\n").map((l) => {
+    const [k, ...rest] = l.split("：");
+    const html = line(k, rest.join("："));
+    return k === "证据" ? html + images.map((a) => `<p><img src="/api/attachments/${a.id}" alt="${esc(a.file_name)}"></p>`).join("") : html;
+  });
+  const exact = EP_CUSTOMERS.find((c) => c.label === t.customer) ?? null;
+  return {
+    supported,
+    reason: supported ? null : t.kind === "suggestion" ? "产品建议暂时还要手工提" : "这个产品还不能一键提",
+    target: target ? { sub_product_id: 932, name: target.ticket, kind: "工单" } : null,
+    submitter_email: "lisi@corp.netease.com",
+    title: t.title,
+    priority: t.priority,
+    level: { P0: 1, P1: 2, P2: 3 }[t.priority],
+    modules: EP_MODULES[t.product] ?? [],
+    module_id: null,
+    handler_email: t.rd_contact,
+    customer: { query: t.customer, options: EP_CUSTOMERS.filter((c) => c.label.includes(t.customer)), selected: exact },
+    version: t.product === "知数"
+      ? { mode: "select", value: t.customer_version, options: [{ id: 3101, name: "LTS9.26" }, { id: 3102, name: "V9.25" }], selected_id: null }
+      : { mode: "text", value: t.customer_version, selected_id: null },
+    description_html: [
+      line("客户", t.customer), line("客户实际版本", t.customer_version), line("产品", t.product),
+      line("业务模块", t.module), line("问题类别", t.category), ...sections,
+    ].join(""),
+    images: images.map((a) => ({ attachment_id: a.id, file_name: a.file_name })),
+    files: t.attachments.filter((a) => !a.mime.startsWith("image/")).map((a) => ({ attachment_id: a.id, file_name: a.file_name })),
+    missing: t.missing,
+    submit_state: t.ep_submit_state ?? null,
+    ep_number: t.ep_number,
+  };
 }

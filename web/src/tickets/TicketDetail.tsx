@@ -475,14 +475,14 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
           </section>
         )}
 
-        {(t.ep_number || t.status === "wait_rd") && (
+        {(t.ep_number || t.status === "wait_rd" || t.ep_submit_state === "unknown") && (
           <section className="tk-sec">
             <h4>EP</h4>
             <p className="tk-ep-line">
               {t.ep_url ? (
                 <a href={t.ep_url} target="_blank" rel="noreferrer">{t.ep_number} ↗</a>
               ) : (
-                t.ep_number
+                t.ep_number ?? <span className="muted">单号待核对</span>
               )}
               {t.ep_status && <span className="muted">{t.ep_status}</span>}
               {t.ep_filed_by && <span className="muted">{t.ep_filed_by} {t.ep_filed_at && fmtTime(t.ep_filed_at)} 提的</span>}
@@ -508,7 +508,13 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
                 )}
               </div>
             )}
-            <p className="muted tk-hint">EP 的进度暂时要去 EP 里看；接上 EP 应用密钥后会自动同步过来。</p>
+            <p className="muted tk-hint">
+              {t.ep_submit_state === "unknown"
+                ? "刚才提 EP 时 EP 没及时回话，工作台正在按标题去 EP 核对，核对上会自动记下单号。"
+                : /^Ticket-\d+$/.test(t.ep_number ?? "")
+                  ? "EP 状态每 5 分钟自动同步一次，研发处理完会转成「待回复客户」提醒你。"
+                  : "EP 的进度要去 EP 里看。"}
+            </p>
           </section>
         )}
 

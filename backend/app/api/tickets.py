@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -13,8 +14,9 @@ from app.ai import reflow, worker
 from app.db import get_session
 from app.models import (Attachment, Channel, GroupName, GroupOwner, Message, Role, Staff, Suggestion,
                         SuggestionStatus, Team, Ticket, TicketCollaborator, TicketEvent, TicketLink, TicketRead)
-from app.tickets import service, sla, views
-from app.tickets.schemas import (AttachIn, BatchTransferIn, CollaboratorIn, CommentIn, EPIn, NotifyRdIn, PrefillIn,
+from app.tickets import ep_submit, service, sla, views
+from app.ep import catalog, client as ep_client
+from app.tickets.schemas import (AttachIn, BatchTransferIn, CollaboratorIn, CommentIn, EPIn, EPSubmitIn, NotifyRdIn, PrefillIn,
                                  SolveIn, StatusIn, TicketCreate, TicketPatch, TransferIn)
 from app.tickets.worktime import BEIJING
 
@@ -464,18 +466,24 @@ def comment(ticket_id: uuid.UUID, body: CommentIn, staff: Staff = Depends(auth.c
 def ep(ticket_id: uuid.UUID, body: EPIn, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
     import re
     ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    if ticket.ep_submit_state == "submitting" or (ticket.ep_submit_state == "unverified" and not ticket.ep_number):
+        raise HTTPException(409, "EP 提交或核查正在进行")
     value = body.ep_number.strip()
     if value.isdigit():
         value = ("Advise-" if ticket.kind == "suggestion" else "Ticket-") + value
     if not re.fullmatch(r"(?:Ticket|Advise)-[0-9]+", value):
         raise HTTPException(422, "EP 单号格式应为 Ticket-数字或 Advise-数字")
     contact = _rd_contact(body.rd_contact) if body.rd_contact and body.rd_contact.strip() else None
-    ticket.ep_number, ticket.ep_status, ticket.ep_filed_at, ticket.ep_filed_by = value, body.ep_status, now(), staff.name
-    service.add_event(session, ticket, staff, "ep_filed", f"{staff.name}回填了 EP 单号 {value}")
-    if ticket.status == "doing":
-        service.transition(session, ticket, "wait_rd", staff)
-    if contact:
-        ticket.rd_contact = contact
+    # 工单号记下数字，手工提的单子也能被定时同步 EP 状态；建议（Advise-）不同步
+    ep_id = int(value[7:]) if value.startswith("Ticket-") else None
+    if ticket.ep_submit_state == "unknown":
+        ticket.ep_submit_state = "unverified"
+        ticket.ep_id, ticket.ep_state_code = ep_id, None
+    elif ticket.ep_number != value:
+        # 人工改了单号：换成新单号同步，旧单的提交记录作废
+        ticket.ep_id, ticket.ep_state_code = ep_id, None
+        ticket.ep_submit_state, ticket.ep_submit_context = None, None
+    ep_submit.file_ticket(session, ticket, staff, value, body.ep_status, contact)
     session.commit()
     notice = _notify_rd(session, ticket, staff) if contact else None
     return result(session, ticket, staff) | ({"notify": notice} if notice else {})
@@ -533,6 +541,47 @@ def add_attachments(ticket_id: uuid.UUID, body: AttachIn, staff: Staff = Depends
                           {"attachment_ids": added})
     session.commit()
     return result(session, ticket, staff)
+
+
+@router.get("/{ticket_id}/ep-form")
+def ep_form(ticket_id: uuid.UUID, refresh: bool = False, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    return ep_submit.form(session, get_ticket(session, ticket_id, staff, edit=True), staff, refresh)
+
+
+@router.get("/{ticket_id}/ep-customers")
+def ep_customers(ticket_id: uuid.UUID, q: str = "", staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True)
+    reason = ep_submit.available(session, ticket, staff)
+    if reason:
+        raise HTTPException(422, reason)
+    try:
+        return catalog.customers(ep_submit.ROUTES[ticket.product], q, ep_submit.company_email(staff))
+    except (catalog.EpApiError, ep_client.EpError) as exc:
+        raise HTTPException(422, ep_client.safe(str(exc))) from None
+
+
+@router.post("/{ticket_id}/ep-submit")
+def ep_submit_ticket(ticket_id: uuid.UUID, body: EPSubmitIn, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True)
+    outcome = ep_submit.submit(session, ticket, staff, body)
+    if 'duplicates' in outcome:
+        raise HTTPException(409, detail=outcome)
+    if outcome['state'] == 'unknown':
+        return JSONResponse(status_code=202, content=outcome)
+    notice = outcome.pop('notify')
+    return result(session, ticket, staff) | {'submit': outcome, 'notify': notice}
+
+
+@router.post("/{ticket_id}/ep-reconcile")
+def ep_reconcile(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True)
+    try:
+        state = ep_submit.reconcile(session, ticket)
+    except (catalog.EpApiError, ep_client.EpError) as exc:
+        raise HTTPException(422, ep_client.safe(str(exc))) from None
+    except ValueError:
+        raise HTTPException(422, 'EP 查重结果不完整') from None
+    return result(session, ticket, staff) | {'submit': {'state': state, 'ep_number': ticket.ep_number}}
 
 
 @router.get("/{ticket_id}/ep-draft")

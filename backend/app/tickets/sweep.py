@@ -89,3 +89,9 @@ def sweep(now: datetime | None = None):
                 except Exception:
                     session.rollback()
                     log.exception("工单巡检失败：工单 %s，步骤 %s", ticket_id, step.__name__)
+
+    from app.tickets.ep_submit import sweep_ep
+    try:
+        sweep_ep(now)
+    except Exception:
+        log.exception("EP 提单核查或状态同步出错")

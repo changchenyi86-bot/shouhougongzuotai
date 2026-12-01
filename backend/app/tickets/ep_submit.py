@@ -1,0 +1,463 @@
+"""研发支持工单的 EP 提交、回读和巡检。"""
+import difflib
+import html
+import json
+import logging
+import re
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+
+from fastapi import HTTPException
+from sqlalchemy import select, update
+
+from app import db, popo
+from app.config import settings
+from app.ep import catalog, client
+from app.models import Attachment, SendAgent, Staff, Ticket
+from app.tickets import service, views
+from app.tickets.sla import utc
+
+log = logging.getLogger(__name__)
+ROUTES = {'有数BI': 932, '知数': 1077, '指标平台': 1078, '数据中台': 933}
+LEVELS = {'P0': 1, 'P1': 2, 'P2': 3}
+STATE_NAMES = {1: '新建', 3: '已解决', 4: '关闭', 7: '已受理', 8: '已驳回'}
+TARGET_NAMES = {932: '有数BI-开发支持', 1077: '知数-开发支持', 1078: '指标平台-开发支持', 933: 'EasyData/基础设施-开发支持'}
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def url(number):
+    return f'https://overmind-project.netease.com/v2/my_workbench/ticketdetail/{number}'
+
+
+EMAIL_RE = re.compile(r'[^\s@]+@(?:corp\.)?netease\.com', re.I)
+
+
+def company_email(staff):
+    """同事的公司邮箱：团队设置里填的优先，没填用绑定的公司账号的邮箱。"""
+    if staff is None:
+        return None
+    sso = getattr(staff, 'sso_account', None)
+    for value in (staff.email, sso.email if sso else None):
+        if value and EMAIL_RE.fullmatch(value.strip()):
+            return value.strip().lower()
+    return None
+
+
+def available(session, ticket, staff):
+    if ticket.kind == 'suggestion':
+        return '产品建议暂时手工提'
+    if ticket.product not in ROUTES:
+        return '产品未配置 EP 工单路由'
+    if settings.ep_transport == 'off':
+        return 'EP 对接没开'
+    if settings.ep_transport == 'agent' and not session.scalar(select(SendAgent.agent_id).where(
+            SendAgent.ep_seen_at >= now() - timedelta(seconds=60)).limit(1)):
+        return '发送电脑不在线'
+    if not company_email(staff):
+        return '先在团队设置填你的公司邮箱'
+    return None
+
+
+def version_key(value):
+    return re.sub(r'\s+', '', re.sub(r'^(?:lts|v)', '', (value or '').strip(), flags=re.I)).lower()
+
+
+def attachments(session, ticket, staff):
+    items = views.detail(session, ticket, staff)['attachments']
+    return [session.get(Attachment, item['id']) for item in items]
+
+
+def description(ticket, images):
+    def paragraph(name, value):
+        return f'<p><strong>{html.escape(name)}：</strong>{html.escape(value or "").replace(chr(10), "<br>")}</p>'
+    lines = [paragraph(name, value) for name, value in (
+        ('客户', ticket.customer), ('客户实际版本', ticket.customer_version), ('产品', ticket.product),
+        ('业务模块', ticket.module), ('问题类别', ticket.category))]
+    sections = views.sections(ticket.body)
+    insert_after = '证据' if '证据' in sections else '实际现象' if '实际现象' in sections else None
+    def image_lines():
+        return [f'<p><img src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}"></p>' for src, name in images]
+    for name, value in sections.items():
+        lines.append(paragraph(name, value))
+        if name == insert_after:
+            lines.extend(image_lines())
+    if insert_after is None:
+        lines.extend(image_lines())
+    return ''.join(lines)
+
+
+def form(session, ticket, staff, refresh=False):
+    reason = available(session, ticket, staff)
+    if reason:
+        return {'supported': False, 'reason': reason, 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
+    sp = ROUTES[ticket.product]
+    try:
+        modules = catalog.modules(sp, company_email(staff), refresh)
+        fields = catalog.ticket_fields(sp, company_email(staff), refresh)
+        matches = [m for m in modules if m['name'] == ticket.module]
+        if ticket.product == '有数BI' and ticket.module in ('前端', '后端', '其他'):
+            matches = []
+        module = matches[0] if len(matches) == 1 else None
+        customers = catalog.customers(sp, ticket.customer, company_email(staff), refresh)
+        exact = [c for c in customers if c['label'] == ticket.customer]
+        selected = exact[0] if len(exact) == 1 else None
+        vf = fields.get('version')
+        mode = vf['mode'] if vf else 'text'
+        versions = catalog.versions(sp, refresh) if mode == 'select' else []
+        matches_v = [v for v in versions if version_key(v['name']) and version_key(v['name']) == version_key(ticket.customer_version)]
+        version_id = matches_v[0]['id'] if len(matches_v) == 1 else None
+        handler = (module or {}).get('default_handler_email') or ticket.rd_contact
+        images, files = [], []
+        for a in attachments(session, ticket, staff):
+            (images if a.is_image else files).append({'attachment_id': a.id, 'file_name': a.filename})
+        missing = views.ep_draft(ticket)['missing'][:]
+        for label, value in [('客户', selected), ('版本', version_id if mode == 'select' else ticket.customer_version),
+                             ('模块', module), ('处理人', handler)]:
+            if not value:
+                missing.append(label)
+        return {'supported': True, 'reason': None, 'target': {'sub_product_id': sp, 'name': TARGET_NAMES[sp], 'kind': '工单'},
+                'submitter_email': company_email(staff), 'title': ticket.title, 'priority': ticket.priority, 'level': LEVELS.get(ticket.priority),
+                'modules': modules, 'module_id': module['id'] if module else None, 'handler_email': handler,
+                'customer': {'query': ticket.customer, 'options': customers, 'selected': selected},
+                'version': {'mode': mode, 'value': ticket.customer_version, 'options': versions, 'selected_id': version_id},
+                'description_html': description(ticket, [(f'/api/attachments/{x["attachment_id"]}', x['file_name']) for x in images]),
+                'images': images, 'files': files, 'missing': list(dict.fromkeys(missing)),
+                'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
+    except catalog.EpApiError as exc:
+        return {'supported': False, 'reason': exc.msg, 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
+    except (client.EpError, ValueError, KeyError):
+        return {'supported': False, 'reason': 'EP 暂不可用，请手工回填', 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
+
+
+def list_tickets(sp, name, start, end, email):
+    page = catalog.call('POST', '/api/ticket/listByPage/v2', email=email, purpose='查询相似工单', json={
+        'subProductId': [sp], 'name': name, 'addtimestart': str(int(start.timestamp() * 1000)),
+        'addtimeend': str(int(end.timestamp() * 1000)), 'limit': 20, 'offset': 0})
+    if not isinstance(page, dict) or not isinstance(page.get('list'), list):
+        raise ValueError('EP 查重结果不完整')
+    return page
+
+
+def duplicates(ticket, email):
+    stamp = now()
+    summary = re.sub(r'^(?:【[^】]*】\s*)+', '', ticket.title).strip()[:20]
+    rows = list_tickets(ROUTES[ticket.product], summary, stamp - timedelta(days=90), stamp, email).get('list', [])
+    return [{'id': r['id'], 'name': r.get('name'), 'state': r.get('state'), 'state_name': r.get('stateName'),
+             'url': url('Ticket-' + str(r['id']))} for r in rows if r.get('id') and
+            difflib.SequenceMatcher(None, ticket.title, r.get('name') or '').ratio() >= .6]
+
+
+def custom_values(fields, customer_id, customer_label, body, version_text):
+    def field(fid, value_id, value):
+        return {'customfieldid': str(fid), 'value': [{'customfieldRelationId': 0, 'customfieldvalueid': value_id, 'customvalue': value}]}
+    result = [field(fields['description']['id'], 0, body), field(fields['customer']['id'], customer_id, customer_label)]
+    if fields.get('version', {}).get('mode') == 'text':
+        result.append(field(fields['version']['id'], 0, version_text))
+    return json.dumps(result, ensure_ascii=False)
+
+
+def upload(session, ticket, staff):
+    images, files, warnings = [], [], []
+    for a in attachments(session, ticket, staff):
+        if a.is_image and (a.size > 10 * 1024 * 1024 or len(images) >= 10):
+            warnings.append(f'{a.filename}：超过 10 MB 或图片数量超过 10 张，已跳过')
+            continue
+        result = catalog.call('POST', '/api/upload', email=company_email(staff), purpose='上传工单附件', files=[{
+            'field': 'file', 'filename': a.filename, 'content_type': a.mime, 'attachment_id': str(a.id)}]) or {}
+        address = result.get('url')
+        if not address:
+            raise ValueError('EP 上传未返回地址')
+        if a.is_image:
+            images.append((address, a.filename))
+        else:
+            files.append({'name': a.filename, 'suffix': Path(a.filename).suffix.lstrip('.'), 'size': a.size, 'url': address})
+    return images, files, warnings
+
+
+class ImageCounter(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.count = 0
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == 'img':
+            self.count += 1
+    handle_startendtag = handle_starttag
+
+
+def verify(ep_id, context):
+    result = catalog.call('GET', '/api/ticket/get', email=context['email'], params={'id': ep_id}, purpose='回读工单') or {}
+    ticket = result.get('ticket') or {}
+    relations = result.get('ticketCustomFieldRelationInfoList') or []
+    fields = {str((x.get('productCustomField') or {}).get('id')): x.get('ticketCustomFieldRelation') or {} for x in relations}
+    desc = fields.get(str(context['description_id']), {}).get('customValue') or ''
+    customer = fields.get(str(context['customer_field_id']), {}).get('customFieldValueId')
+    counter = ImageCounter()
+    counter.feed(desc)
+    actual = {'subProductId': ticket.get('subProductId'), 'moduleId': ticket.get('moduleId'), 'name': ticket.get('name'),
+              'level': ticket.get('level'), 'images': counter.count, 'customer_id': customer}
+    expected = {k: context[k] for k in actual}
+    differences = [{'field': k, 'expected': expected[k], 'actual': actual[k]}
+                   for k in expected if str(actual[k]) != str(expected[k])]
+    state = ticket.get('state')
+    return differences, result.get('stateName') or STATE_NAMES.get(state, str(state or '新建')), state
+
+
+def file_ticket(session, ticket, staff, number, status, contact=None):
+    ticket.ep_number, ticket.ep_status, ticket.ep_filed_at, ticket.ep_filed_by = number, status, now(), staff.name if staff else '系统'
+    service.add_event(session, ticket, staff, 'ep_filed', f'{staff.name if staff else "系统"}回填了 EP 单号 {number}')
+    if ticket.status == 'doing':
+        service.transition(session, ticket, 'wait_rd', staff)
+    if contact:
+        ticket.rd_contact = contact
+
+
+def finish(session, ticket, ep_id, context, elapsed_ms, verification=None):
+    if verification is None:
+        try:
+            verification = verify(ep_id, context)
+        except Exception:
+            verification = (['回读失败'], '新建', None)
+    differences, status, state = verification
+    ticket.ep_state_code = state
+    ticket.ep_submit_state = 'unverified' if differences else 'created'
+    ticket.ep_id = ep_id
+    actor = session.get(Staff, uuid.UUID(context['actor_id'])) if context.get('actor_id') else None
+    file_ticket(session, ticket, actor, 'Ticket-' + str(ep_id), status, context['handler'])
+    service.add_event(session, ticket, actor, 'ep_submitted', 'EP 工单已创建' + ('，回读待核对' if differences else ''),
+                      {'ep_id': ep_id, 'elapsed_ms': elapsed_ms, 'images': context['images'],
+                       'verified': not differences, 'differences': differences})
+    session.commit()
+    notice = None
+    if context.get('notify') and actor:
+        from app.api.tickets import _notify_rd
+        try:
+            notice = _notify_rd(session, ticket, actor)
+        except Exception:
+            session.rollback()
+            notice = {'ok': False, 'to': context['handler'], 'error': '泡泡通知失败'}
+    return notice
+
+
+def reconcile(session, ticket):
+    if ticket.ep_submit_state != 'unknown' or not ticket.ep_submit_at or not ticket.ep_submit_context:
+        raise HTTPException(409, '工单不在待核查状态')
+    context = ticket.ep_submit_context
+    stamp = utc(ticket.ep_submit_at)
+    page = list_tickets(context['subProductId'], context['name'], stamp - timedelta(minutes=10), stamp + timedelta(minutes=10), context['email'])
+    rows = [r for r in page.get('list', []) if r.get('name') == context['name'] and r.get('id')]
+    incomplete = (page.get('totalCount') or 0) > len(page.get('list', []))
+    if len(rows) == 1 and not incomplete:
+        ep_id = int(rows[0]['id'])
+        try:
+            verification = verify(ep_id, context)
+        except Exception:
+            verification = (['回读失败'], '新建', None)
+        claimed = session.execute(update(Ticket).where(Ticket.id == ticket.id, Ticket.ep_submit_state == 'unknown',
+                                  Ticket.ep_number.is_(None)).values(ep_submit_state='unverified')).rowcount
+        if claimed:
+            session.refresh(ticket)
+            finish(session, ticket, ep_id, context, int((now() - stamp).total_seconds() * 1000), verification)
+        else:
+            session.rollback()
+            session.refresh(ticket)
+    elif not rows and not incomplete and now() - stamp > timedelta(minutes=5):
+        claimed = session.execute(update(Ticket).where(Ticket.id == ticket.id, Ticket.ep_submit_state == 'unknown',
+                                  Ticket.ep_number.is_(None)).values(ep_submit_state='failed')).rowcount
+        if not claimed:
+            session.rollback()
+            session.refresh(ticket)
+            return ticket.ep_submit_state
+        session.refresh(ticket)
+        service.add_event(session, ticket, None, 'ep_reconcile', '未找到 EP 工单，可重新提交')
+        session.commit()
+    elif len(rows) > 1 or incomplete:
+        ids = [r['id'] for r in rows]
+        service.add_event(session, ticket, None, 'ep_reconcile', '找到多条同名 EP 工单或结果未返回完整，请人工核对回填', {'ep_ids': ids})
+        session.commit()
+    return ticket.ep_submit_state
+
+
+def submit(session, ticket, staff, body):
+    reason = available(session, ticket, staff)
+    if reason:
+        raise HTTPException(422, reason)
+    if ticket.ep_number:
+        raise HTTPException(422, '已回填 EP 单号')
+    if ticket.status != 'doing':
+        raise HTTPException(422, '请先接单并进入处理中')
+    missing = views.ep_draft(ticket)['missing'][:]
+    for label, value in [('模块', body.module_id), ('处理人', body.handler_email),
+                         ('客户', body.customer_id and body.customer_label.strip())]:
+        if not value:
+            missing.append(label)
+    try:
+        handler = popo.normalize(body.handler_email) if body.handler_email.strip() else None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if missing:
+        raise HTTPException(422, '请补充：' + '、'.join(dict.fromkeys(missing)))
+    started = time.monotonic()
+    stamp = now()
+    claimed = session.execute(update(Ticket).where(Ticket.id == ticket.id, Ticket.ep_number.is_(None),
+        (Ticket.ep_submit_state.is_(None) | (Ticket.ep_submit_state == 'failed'))).values(
+            ep_submit_state='submitting', ep_submit_at=stamp, ep_submit_context=None)).rowcount
+    session.commit()
+    session.refresh(ticket)
+    if not claimed:
+        if ticket.ep_submit_state == 'submitting' and ticket.ep_submit_at and now() - utc(ticket.ep_submit_at) > timedelta(minutes=10):
+            ticket.ep_submit_state = 'unknown'
+            session.commit()
+        raise HTTPException(409, '正在提交或提交结果待核查')
+    sent = False
+    ticket_id = ticket.id
+    try:
+        sp = ROUTES[ticket.product]
+        fields = catalog.ticket_fields(sp, company_email(staff))
+        modules = catalog.modules(sp, company_email(staff))
+        if body.module_id not in [m['id'] for m in modules]:
+            raise HTTPException(422, '请选择有效的 EP 模块')
+        customer = [x for x in fields['customer']['options'] if x['id'] == body.customer_id and x['label'] == body.customer_label]
+        if len(customer) != 1:
+            raise HTTPException(422, '请选择有效的客户')
+        if not fields.get('version'):
+            raise HTTPException(422, 'EP 缺少发现版本字段')
+        mode = fields['version']['mode']
+        if mode == 'select':
+            if body.version_id not in [v['id'] for v in catalog.versions(sp)]:
+                raise HTTPException(422, '请选择发现版本')
+        elif not (body.version_text or '').strip():
+            raise HTTPException(422, '请填写发现版本')
+        matches = duplicates(ticket, company_email(staff))
+        if matches and not body.ignore_duplicates:
+            ticket.ep_submit_state = None
+            session.commit()
+            return {'duplicates': matches}
+        images, files, warnings = upload(session, ticket, staff)
+        values = custom_values(fields, body.customer_id, body.customer_label, description(ticket, images), (body.version_text or '').strip())
+        payload = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
+                   'responseEmail': handler, 'submitEmail': company_email(staff), 'projectId': 0, 'customFieldValues': values}
+        if files:
+            payload['attachments'] = json.dumps(files, ensure_ascii=False)
+        if mode == 'select':
+            payload['findVersionId'] = body.version_id
+        context = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
+                   'images': len(images), 'customer_id': body.customer_id, 'description_id': fields['description']['id'],
+                   'customer_field_id': fields['customer']['id'], 'email': company_email(staff), 'handler': handler,
+                   'actor_id': str(staff.id), 'notify': body.notify}
+        ticket.ep_submit_context = context
+        session.commit()
+        sent = True
+        try:
+            ep_id = catalog.call('POST', '/api/ticket/add', email=company_email(staff), json=payload, purpose='创建研发工单')
+        except catalog.EpApiError as exc:
+            # 只有 EP 明确拒绝版本必填时，才补 0 重试；超时等不重试。
+            if mode == 'text' and ('findVersionId' in exc.msg or '发现版本' in exc.msg) and ('必填' in exc.msg or '不能为空' in exc.msg):
+                payload['findVersionId'] = 0
+                ep_id = catalog.call('POST', '/api/ticket/add', email=company_email(staff), json=payload, purpose='创建研发工单')
+            else:
+                raise
+        if isinstance(ep_id, bool) or not str(ep_id).isdigit() or int(ep_id) <= 0:
+            raise ValueError('EP 未返回工单编号')
+        ep_id = int(ep_id)
+        elapsed = int((time.monotonic() - started) * 1000)
+        notice = finish(session, ticket, ep_id, context, elapsed)
+        return {'state': ticket.ep_submit_state, 'ep_number': ticket.ep_number, 'url': url(ticket.ep_number),
+                'elapsed_ms': elapsed, 'warnings': warnings, 'notify': notice}
+    except catalog.EpApiError as exc:
+        session.rollback()
+        session.get(Ticket, ticket_id).ep_submit_state = 'failed'
+        session.commit()
+        raise HTTPException(422, f'EP 返回错误：{exc.msg}') from None
+    except HTTPException:
+        session.rollback()
+        session.get(Ticket, ticket_id).ep_submit_state = 'failed'
+        session.commit()
+        raise
+    except Exception as exc:
+        # 创建请求已发出且结果不明时，绝不能再创建。
+        session.rollback()
+        session.get(Ticket, ticket_id).ep_submit_state = 'unknown' if sent else 'failed'
+        session.commit()
+        if sent:
+            return {'state': 'unknown'}
+        raise HTTPException(422, client.safe(str(exc)) if isinstance(exc, client.EpError) else 'EP 请求失败') from None
+
+
+def sync_email(session, ticket):
+    """查 EP 用谁的邮箱：一键提单时的提交人，手工回填的用处理人。"""
+    email = (ticket.ep_submit_context or {}).get('email')
+    if not email and ticket.assignee_id:
+        email = company_email(session.get(Staff, ticket.assignee_id))
+    return email if email and EMAIL_RE.fullmatch(email.strip()) else None
+
+
+def sync_state(session, ticket):
+    email = sync_email(session, ticket)
+    if not email:
+        return
+    result = catalog.call('GET', '/api/ticket/get', email=email, params={'id': ticket.ep_id}, purpose='同步工单状态') or {}
+    state = (result.get('ticket') or {}).get('state')
+    name = result.get('stateName') or STATE_NAMES.get(state, str(state))
+    if state is None:
+        return
+    changed = ticket.ep_state_code != state
+    if not changed and not (state in (3, 4) and ticket.status == 'wait_rd'):
+        return
+    first = ticket.ep_state_code is None
+    ticket.ep_state_code, ticket.ep_status = state, name
+    if first and state not in (3, 4, 8):
+        # 手工回填的单子第一次同步只记下当前状态，不刷一条“状态变为新建”
+        session.commit()
+        return
+    service.add_event(session, ticket, None, 'ep_status_changed', f'EP 状态变为 {name}', {'state': state})
+    if state in (3, 4) and ticket.status == 'wait_rd':
+        service.transition(session, ticket, 'to_reply', None)
+    session.commit()
+
+
+_last_sync = None
+_sync_offset = 0
+
+
+def sweep_ep(stamp):
+    global _last_sync, _sync_offset
+    with db.SessionLocal() as session:
+        session.execute(update(Ticket).where(Ticket.ep_submit_state == 'submitting',
+                        Ticket.ep_submit_at < stamp - timedelta(minutes=10)).values(ep_submit_state='unknown'))
+        session.commit()
+        ids = list(session.scalars(select(Ticket.id).where(Ticket.ep_submit_state == 'unknown',
+            Ticket.ep_submit_at >= stamp - timedelta(minutes=30))))
+    for ticket_id in ids:
+        with db.SessionLocal() as session:
+            try:
+                ticket = session.get(Ticket, ticket_id)
+                if ticket and ticket.ep_submit_state == 'unknown':
+                    reconcile(session, ticket)
+            except Exception:
+                session.rollback()
+                log.warning('EP 工单核查失败：%s', ticket_id)
+    if _last_sync and stamp - _last_sync < timedelta(minutes=5):
+        return
+    _last_sync = stamp
+    with db.SessionLocal() as session:
+        query = select(Ticket.id).where(Ticket.ep_id.is_not(None), Ticket.status == 'wait_rd').order_by(Ticket.id)
+        ids = list(session.scalars(query.offset(_sync_offset).limit(50)))
+        if not ids and _sync_offset:
+            _sync_offset = 0
+            ids = list(session.scalars(query.limit(50)))
+        _sync_offset = _sync_offset + len(ids) if len(ids) == 50 else 0
+    for ticket_id in ids:
+        with db.SessionLocal() as session:
+            try:
+                ticket = session.get(Ticket, ticket_id)
+                if ticket and ticket.status == 'wait_rd':
+                    sync_state(session, ticket)
+            except Exception:
+                session.rollback()
+                log.warning('EP 工单状态同步失败：%s', ticket_id)

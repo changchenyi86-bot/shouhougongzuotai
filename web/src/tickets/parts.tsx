@@ -2,13 +2,16 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { fetchStaff, type Staff } from "../api";
 import CopyButton, { copyText } from "../CopyButton";
+import { EpOneClick } from "./EpSubmit";
 import {
   fetchEpDraft,
+  fetchEpForm,
   fetchTicketOptions,
   fileEp,
   STATUS_LABEL,
   TODO_RE,
   type EpDraft,
+  type EpForm,
   type Sla,
   type TicketDetail,
   type TicketOptions,
@@ -156,13 +159,25 @@ export function EpDialog({
   const [rd, setRd] = useState(ticket.rd_contact ?? "");
   const [options, setOptions] = useState<TicketOptions | null>(null);
   const [busy, setBusy] = useState(false);
+  // 一键提 EP 的表单；拿不到（老后端、EP 不通）就只走手工
+  const [form, setForm] = useState<EpForm | null>(null);
+  const [formFailed, setFormFailed] = useState<string | null>(null);
+  const [manual, setManual] = useState(false);
 
   useEffect(() => {
     fetchEpDraft(ticket.id)
       .then(setDraft)
       .catch((e: Error) => setError(e.message));
     fetchTicketOptions().then(setOptions).catch(() => {});
-  }, [ticket.id]);
+    if (ticket.kind === "suggestion") return;
+    fetchEpForm(ticket.id)
+      .then(setForm)
+      .catch((e: Error) => setFormFailed(e.message));
+  }, [ticket.id, ticket.kind]);
+
+  const oneClick = !manual && !!form?.supported && !ticket.ep_number;
+  const waitingForm = !manual && ticket.kind !== "suggestion" && !form && !formFailed && !ticket.ep_number;
+  const whyManual = ticket.kind === "suggestion" ? "产品建议暂时还要手工提" : form && !form.supported ? form.reason : formFailed ? `一键提交暂时用不了（${formFailed}）` : null;
 
   const copyAll = async () => {
     if (!draft) return;
@@ -197,9 +212,28 @@ export function EpDialog({
       <div className="dialog tk-dialog tk-ep" role="dialog" aria-label="提到 EP">
         <h3>提到 EP · {ticket.number}</h3>
         {error && <p className="error">生成规范稿失败：{error}</p>}
-        {!draft && !error && <p className="muted">正在按团队提单规范生成…</p>}
-        {draft && (
+        {(waitingForm || (!draft && !error)) && <p className="muted">正在按团队提单规范生成，并从 EP 取模块和客户…</p>}
+        {draft && oneClick && form && (
+          <EpOneClick
+            ticket={ticket}
+            form={form}
+            bodyMissing={draft.missing}
+            popoReady={!!options?.popo_ready}
+            contacts={options?.rd_contacts ?? []}
+            notify={notify}
+            onFiled={onFiled}
+            onEdit={onEdit}
+            onManual={() => setManual(true)}
+          />
+        )}
+        {draft && !oneClick && !waitingForm && (
           <>
+            {whyManual && !ticket.ep_number && <p className="muted tk-hint">{whyManual}，下面复制规范稿到 EP 手工提。</p>}
+            {manual && form?.supported && (
+              <p className="muted tk-hint">
+                <button className="link" onClick={() => setManual(false)}>改回一键提交</button>
+              </p>
+            )}
             <p className="tk-ep-target">
               {draft.target ? (
                 <>

@@ -1,0 +1,354 @@
+"""EP 一键提单：全部请求由假 EP 接管，不访问网络。"""
+import json
+from datetime import timedelta
+from types import SimpleNamespace
+from uuid import UUID
+import pytest
+from app import db, popo
+from app.config import settings
+from app.ep import catalog, client as ep_client
+from app.models import Staff, Ticket
+from app.tickets import ep_submit
+from tests.test_ticket_popo import new_ticket, upload
+
+@pytest.fixture
+def fake_ep(client, monkeypatch):
+    monkeypatch.setattr(settings, 'ep_transport', 'direct')
+    catalog._cache.clear()
+    me = client.get('/api/auth/me').json()['id']
+    with db.SessionLocal() as session:
+        session.get(Staff, UUID(me)).email = 'lisi@corp.netease.com'
+        session.commit()
+    state = {'calls': [], 'list': [], 'error': None, 'read_diff': False, 'state': 1, 'created': None}
+    def request(method, path, **kw):
+        state['calls'].append((method, path, kw))
+        if path == '/api/module/list':
+            result = [{'productModule': {'id': 2219, 'name': '后台管理'}, 'ticketResponseUser': {
+                'email': 'rd@corp.netease.com', 'realname': '研发', 'password': 'secret', 'mobile': 'secret'}}]
+        elif path == '/api/subproduct/customfield/list4Ticket':
+            result = [{'id': 915, 'name': '描述', 'fieldkey': 'description', 'type': 3},
+                      {'id': 1566, 'name': '客户', 'fieldkey': 'customField_10213', 'type': 2,
+                       'productCustomFieldValueVOList': [{'id': 10, 'customlabel': '测试客户'}]},
+                      {'id': 3238, 'name': '发现版本', 'fieldkey': 'findVersionId', 'type': 2}]
+        elif path == '/api/noAuth/version/list':
+            result = [{'id': 99, 'name': '9.26', 'state': 1}]
+        elif path == '/api/ticket/listByPage/v2':
+            result = {'list': state['list']}
+        elif path == '/api/upload':
+            result = {'url': 'https://example.invalid/' + kw['files'][0]['filename']}
+        elif path == '/api/ticket/add':
+            if state['error'] == 'timeout':
+                raise ep_client.EpTimeout('请求超时')
+            if state['error'] == 'api':
+                return SimpleNamespace(json=lambda: {'code': 400, 'msg': '明确错误'})
+            state['created'] = kw['json']
+            result = 123
+        elif path == '/api/ticket/get':
+            payload = state['created']
+            fields = json.loads(payload['customFieldValues'])
+            result = {'ticket': {'subProductId': 1077, 'moduleId': 999 if state['read_diff'] else payload['moduleId'],
+                      'name': payload['name'], 'level': payload['level'], 'state': state['state']},
+                      'stateName': {1: '新建', 3: '已解决', 8: '已驳回'}[state['state']],
+                      'ticketCustomFieldRelationInfoList': [
+                          {'productCustomField': {'id': int(f['customfieldid'])},
+                           'ticketCustomFieldRelation': {'customValue': f['value'][0]['customvalue'],
+                               'customFieldValueId': f['value'][0]['customfieldvalueid']}} for f in fields]}
+        else:
+            raise AssertionError(path)
+        return SimpleNamespace(json=lambda: {'code': 200, 'result': result})
+    monkeypatch.setattr(ep_client, 'request', request)
+    state['notices'] = []
+    monkeypatch.setattr(popo, 'send', lambda to, **card: state['notices'].append((to, card)))
+    yield state
+    catalog._cache.clear()
+
+def params(**extra):
+    return {'module_id': 2219, 'handler_email': 'rd', 'customer_id': 10, 'customer_label': '测试客户',
+            'version_id': 99} | extra
+
+def submit(client, ticket, **extra):
+    return client.post(f"/api/tickets/{ticket['id']}/ep-submit", json=params(**extra))
+
+def set_ticket(ticket, **values):
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(ticket['id']))
+        for key, value in values.items():
+            setattr(row, key, value)
+        session.commit()
+
+def test_form_and_submit_images_and_notify(client, fake_ep):
+    a, b = upload(client), upload(client, '另一个.png')
+    t = new_ticket(client, module='后台管理', attachment_ids=[a, b])
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['supported'] and f['module_id'] == 2219 and f['version']['selected_id'] == 99
+    assert 'secret' not in json.dumps(f) and f['customer']['selected']['id'] == 10
+    r = submit(client, t)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data['submit']['state'] == 'created' and data['ep_number'] == 'Ticket-123' and data['status'] == 'wait_rd'
+    assert data['notify']['ok'] and fake_ep['notices'][0][0] == 'rd@corp.netease.com'
+    assert 'Ticket-123' in fake_ep['notices'][0][1]['body']
+    payload = fake_ep['created']
+    desc = json.loads(payload['customFieldValues'])[0]['value'][0]['customvalue']
+    assert desc.count('<img ') == 2 and 'EP-SUPPORT' not in desc and '<strong>客户：</strong>' in desc
+    assert [x[1] for x in fake_ep['calls']].count('/api/upload') == 2
+    assert submit(client, t).status_code == 422
+
+def test_duplicates_and_ignore(client, fake_ep):
+    t = new_ticket(client, module='后台管理')
+    fake_ep['list'] = [{'id': 8, 'name': t['title'], 'state': 1, 'stateName': '新建'}]
+    r = submit(client, t)
+    assert r.status_code == 409 and r.json()['detail']['duplicates'][0]['id'] == 8
+    assert submit(client, t, ignore_duplicates=True).json()['submit']['state'] == 'created'
+
+def test_lock_failure_and_validation(client, fake_ep):
+    t = new_ticket(client, module='后台管理')
+    set_ticket(t, ep_submit_state='submitting', ep_submit_at=ep_submit.now())
+    assert submit(client, t).status_code == 409
+    set_ticket(t, ep_submit_state=None)
+    for change in ({'module_id': None}, {'handler_email': ''}, {'customer_id': None}, {'version_id': None}):
+        assert submit(client, t, **change).status_code == 422
+    fake_ep['error'] = 'api'
+    r = submit(client, t)
+    assert r.status_code == 422 and r.json()['detail'] == 'EP 返回错误：明确错误'
+    fake_ep['error'] = None
+    assert submit(client, t).json()['submit']['state'] == 'created'
+
+def test_timeout_reconcile_and_failed(client, fake_ep):
+    t = new_ticket(client, module='后台管理')
+    fake_ep['error'] = 'timeout'
+    r = submit(client, t)
+    assert r.status_code == 202 and r.json()['state'] == 'unknown'
+    assert [x[1] for x in fake_ep['calls']].count('/api/ticket/add') == 1
+    set_ticket(t, ep_submit_at=ep_submit.now() - timedelta(minutes=6))
+    r = client.post(f"/api/tickets/{t['id']}/ep-reconcile")
+    assert r.json()['submit']['state'] == 'failed'
+    assert submit(client, t).status_code == 202
+    with db.SessionLocal() as session:
+        ctx = session.get(Ticket, UUID(t['id'])).ep_submit_context
+    fake_ep['created'] = {'name': t['title'], 'moduleId': ctx['moduleId'], 'level': ctx['level'],
+                          'customFieldValues': ep_submit.custom_values({'description': {'id': 915}, 'customer': {'id': 1566}}, 10, '测试客户', '', '')}
+    fake_ep['list'] = [{'id': 123, 'name': t['title']}]
+    r = client.post(f"/api/tickets/{t['id']}/ep-reconcile")
+    assert r.json()['submit']['state'] == 'created' and r.json()['ep_number'] == 'Ticket-123'
+
+def test_unverified_suggestion_and_sync(client, fake_ep):
+    suggestion = new_ticket(client, kind='suggestion')
+    assert not client.get(f"/api/tickets/{suggestion['id']}/ep-form").json()['supported']
+    t = new_ticket(client, module='后台管理')
+    fake_ep['read_diff'] = True
+    r = submit(client, t)
+    assert r.json()['submit']['state'] == 'unverified' and r.json()['ep_number'] == 'Ticket-123'
+    event = next(e for e in r.json()['events'] if e['kind'] == 'ep_submitted')
+    assert {'field': 'moduleId', 'expected': 2219, 'actual': 999} in event['data']['differences']
+    fake_ep['read_diff'] = False
+    fake_ep['state'] = 8
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        ep_submit.sync_state(session, row)
+        assert row.status == 'wait_rd' and row.ep_status == '已驳回'
+    fake_ep['state'] = 3
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        ep_submit.sync_state(session, row)
+        assert row.status == 'to_reply' and row.ep_status == '已解决'
+    items = client.get('/api/tickets?view=all').json()['items']
+    assert 'ep_updated' in next(x for x in items if x['id'] == t['id'])['attention']
+
+
+def test_catalog_cache_customer_matching_and_version_normalization(client, fake_ep):
+    from app.ep import catalog
+    assert ep_submit.version_key(' LTS 9.26 ') == ep_submit.version_key('v9.26')
+    assert catalog.customers(1077, '测试', 'lisi@corp.netease.com') == [{'id': 10, 'label': '测试客户'}]
+    catalog.ticket_fields(1077, 'lisi@corp.netease.com')
+    assert [x[1] for x in fake_ep['calls']].count('/api/subproduct/customfield/list4Ticket') == 1
+    catalog.ticket_fields(1077, 'lisi@corp.netease.com', refresh=True)
+    assert [x[1] for x in fake_ep['calls']].count('/api/subproduct/customfield/list4Ticket') == 2
+
+
+def test_fail_closed_duplicate_lookup(client, fake_ep, monkeypatch):
+    t = new_ticket(client, module='后台管理')
+    original = ep_client.request
+    def request(method, path, **kwargs):
+        if path == '/api/ticket/listByPage/v2':
+            raise ep_client.EpUnavailable('查重失败')
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(ep_client, 'request', request)
+    assert submit(client, t).status_code == 422
+    assert not any(x[1] == '/api/ticket/add' for x in fake_ep['calls'])
+
+
+def test_text_version_and_required_retry(client, fake_ep, monkeypatch):
+    t = new_ticket(client, module='后台管理', body='实际现象：<错误>\n证据：第一行\n第二行')
+    original = ep_client.request
+    attempts = []
+    def request(method, path, **kwargs):
+        if path == '/api/subproduct/customfield/list4Ticket':
+            return SimpleNamespace(json=lambda: {'code': 200, 'result': [
+                {'id': 915, 'name': '描述', 'fieldkey': 'description', 'type': 3},
+                {'id': 1566, 'name': '客户', 'fieldkey': 'x', 'type': 2,
+                 'productCustomFieldValueVOList': [{'id': 10, 'customlabel': '测试客户'}]},
+                {'id': 4345, 'name': '发现版本', 'fieldkey': 'x', 'type': 1}]})
+        if path == '/api/ticket/add':
+            attempts.append(dict(kwargs['json']))
+            if len(attempts) == 1:
+                return SimpleNamespace(json=lambda: {'code': 400, 'msg': '发现版本不能为空'})
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(ep_client, 'request', request)
+    r = submit(client, t, version_id=None, version_text='LTS9.26')
+    assert r.status_code == 200 and len(attempts) == 2
+    assert 'findVersionId' not in attempts[0] and attempts[1]['findVersionId'] == 0
+    fields = json.loads(attempts[1]['customFieldValues'])
+    assert fields[-1]['customfieldid'] == '4345' and fields[-1]['value'][0]['customvalue'] == 'LTS9.26'
+    assert '&lt;错误&gt;' in fields[0]['value'][0]['customvalue'] and '第一行<br>第二行' in fields[0]['value'][0]['customvalue']
+
+
+def test_sensitive_response_removed_before_storage():
+    from app.ep.codec import sanitize_response
+    raw = json.dumps({'code': 200, 'result': [{'productModule': {'id': 1}, 'ticketResponseUser':
+                       {'email': 'a', 'realname': 'b', 'password': 'secret', 'mobile': 'secret'}}]}).encode()
+    result = json.loads(sanitize_response('/api/module/list', raw))
+    assert result['result'][0]['ticketResponseUser'] == {'email': 'a', 'realname': 'b'}
+    raw = json.dumps({'code': 200, 'result': {'ticket': {'id': 1}, 'responseUser': {'email': 'c', 'password': 'secret'},
+                                                'submitUser': {'mobile': 'secret'},
+                                                'stateTimestampInfoList': [{'optUser': {'nick': 'd', 'password': 'secret'}}]}}).encode()
+    cleaned = sanitize_response('/api/ticket/get', raw)
+    assert b'secret' not in cleaned and json.loads(cleaned)['result']['responseUser'] == {'email': 'c'}
+    raw = json.dumps({'code': 200, 'result': {'list': [{'submitUser': {'email': 'e', 'mobile': 'secret'}}]}}).encode()
+    assert b'secret' not in sanitize_response('/api/ticket/listByPage/v2', raw)
+    assert sanitize_response('/api/attachment/x', b'binary secret') == b'binary secret'
+
+
+def test_reconcile_multiple_and_sweep(client, fake_ep):
+    t = new_ticket(client, module='后台管理')
+    fake_ep['error'] = 'timeout'
+    assert submit(client, t).status_code == 202
+    fake_ep['list'] = [{'id': 10, 'name': t['title']}, {'id': 11, 'name': t['title']}]
+    ep_submit._last_sync = ep_submit.now()
+    ep_submit.sweep_ep(ep_submit.now())
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        assert row.ep_submit_state == 'unknown'
+        events = ep_submit.views.events_of(session, row)
+        assert any(e.kind == 'ep_reconcile' and e.data['ep_ids'] == [10, 11] for e in events)
+
+
+def test_files_and_oversize_images(client, fake_ep):
+    big = upload(client, '大图.png')
+    picture = upload(client, '小图.png')
+    r = client.post('/api/attachments', files={'file': ('日志.txt', b'log', 'text/plain')})
+    file_id = r.json()['id']
+    from app.models import Attachment
+    with db.SessionLocal() as session:
+        session.get(Attachment, UUID(big)).size = 10 * 1024 * 1024 + 1
+        session.commit()
+    t = new_ticket(client, module='后台管理', attachment_ids=[big, picture, file_id])
+    r = submit(client, t, notify=False)
+    assert r.status_code == 200 and len(r.json()['submit']['warnings']) == 1
+    assert '大图.png' in r.json()['submit']['warnings'][0]
+    assert not fake_ep['notices']
+    files = json.loads(fake_ep['created']['attachments'])
+    assert len(files) == 1 and files[0]['name'] == '日志.txt' and files[0]['suffix'] == 'txt'
+    assert len([x for x in fake_ep['calls'] if x[1] == '/api/upload']) == 2
+
+
+def test_reconcile_truncated_results_never_unlocks(client, fake_ep, monkeypatch):
+    t = new_ticket(client, module='后台管理')
+    fake_ep['error'] = 'timeout'
+    assert submit(client, t).status_code == 202
+    set_ticket(t, ep_submit_at=ep_submit.now() - timedelta(minutes=6))
+    original = ep_client.request
+    def request(method, path, **kwargs):
+        if path == '/api/ticket/listByPage/v2':
+            return SimpleNamespace(json=lambda: {'code': 200, 'result': {'list': [], 'totalCount': 21}})
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(ep_client, 'request', request)
+    r = client.post(f"/api/tickets/{t['id']}/ep-reconcile")
+    assert r.json()['submit']['state'] == 'unknown'
+
+
+def test_malformed_lookup_never_submits_or_unlocks(client, fake_ep, monkeypatch):
+    t = new_ticket(client, module='后台管理')
+    original = ep_client.request
+    def request(method, path, **kwargs):
+        if path == '/api/ticket/listByPage/v2':
+            return SimpleNamespace(json=lambda: {'code': 200, 'result': None})
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(ep_client, 'request', request)
+    assert submit(client, t).status_code == 422
+    assert not any(x[1] == '/api/ticket/add' for x in fake_ep['calls'])
+
+
+def test_reconcile_malformed_lookup_remains_unknown(client, fake_ep, monkeypatch):
+    t = new_ticket(client, module='后台管理')
+    fake_ep['error'] = 'timeout'
+    assert submit(client, t).status_code == 202
+    set_ticket(t, ep_submit_at=ep_submit.now() - timedelta(minutes=6))
+    original = ep_client.request
+    def request(method, path, **kwargs):
+        if path == '/api/ticket/listByPage/v2':
+            return SimpleNamespace(json=lambda: {'code': 200, 'result': None})
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(ep_client, 'request', request)
+    r = client.post(f"/api/tickets/{t['id']}/ep-reconcile")
+    assert r.status_code == 422 and '不完整' in r.json()['detail']
+    with db.SessionLocal() as session:
+        assert session.get(Ticket, UUID(t['id'])).ep_submit_state == 'unknown'
+
+
+def test_state_sync_compares_code_and_only_flags_actionable_states(client, fake_ep):
+    t = new_ticket(client, module='后台管理')
+    assert submit(client, t).status_code == 200
+    fake_ep['state'] = 3
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        row.ep_status = '已解决'  # 名称相同但代码变化也要处理
+        session.commit()
+        ep_submit.sync_state(session, row)
+        assert row.ep_state_code == 3 and row.status == 'to_reply'
+
+
+def test_manual_change_does_not_sync_old_ep_id(client, fake_ep):
+    t = new_ticket(client, module='后台管理')
+    assert submit(client, t).status_code == 200
+    r = client.post(f"/api/tickets/{t['id']}/ep", json={'ep_number': '456'})
+    assert r.status_code == 200 and r.json()['ep_number'] == 'Ticket-456'
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        assert row.ep_id == 456 and row.ep_state_code is None
+        assert row.ep_submit_state is None and row.ep_submit_context is None
+    # 手工回填的单子按处理人邮箱同步；第一次只记状态不出事件，研发解决后转待回复客户
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        ep_submit.sync_state(session, row)
+        assert row.ep_state_code == 1 and row.status == 'wait_rd'
+        fake_ep['state'] = 3
+        ep_submit.sync_state(session, row)
+        assert row.status == 'to_reply'
+    kinds = [e['kind'] for e in client.get(f"/api/tickets/{t['id']}").json()['events']]
+    assert kinds.count('ep_status_changed') == 1
+    s = new_ticket(client, kind='suggestion')
+    client.post(f"/api/tickets/{s['id']}/ep", json={'ep_number': 'Advise-77'})
+    with db.SessionLocal() as session:
+        assert session.get(Ticket, UUID(s['id'])).ep_id is None
+
+
+def test_sso_email_fallback_and_follow_up(client, fake_ep):
+    from app.models import SsoAccount
+    me = UUID(client.get('/api/auth/me').json()['id'])
+    t = new_ticket(client, module='后台管理', kind='follow_up')
+    with db.SessionLocal() as session:
+        session.get(Staff, me).email = None
+        session.commit()
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert not f['supported'] and '公司邮箱' in f['reason']
+    # 团队设置没填邮箱：用绑定的公司账号的邮箱
+    with db.SessionLocal() as session:
+        session.add(SsoAccount(subject='lisi', staff_id=me, email='LiSi@corp.netease.com'))
+        session.commit()
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['supported'] and f['submitter_email'] == 'lisi@corp.netease.com'
+    r = submit(client, t)
+    assert r.status_code == 200, r.text
+    assert fake_ep['created']['submitEmail'] == 'lisi@corp.netease.com'
+    assert all(kw.get('email') in (None, 'lisi@corp.netease.com') for _, _, kw in fake_ep['calls'])
