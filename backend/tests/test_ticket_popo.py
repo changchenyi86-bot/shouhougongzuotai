@@ -122,7 +122,7 @@ def test_ep_filed_notifies_rd_by_popo_card(client, popo_robot):
     assert card['title'].startswith('【工单请处理】【测试客户】') and card['state'] == 'closed' and card['options'] == []
     assert '打开报表报 500' in card['body'] and '排查原因' in card['body'] and 'LTS9.26' in card['body']
     assert '[Ticket-44957](https://overmind-project.netease.com/v2/my_workbench/ticketdetail/Ticket-44957)' in card['body']
-    assert t['number'] in card['result']
+    assert card['result'].startswith('售后对接人：') and t['number'] not in card['result'] and '工作台工单' not in card['result']
     assert 'https://overmind-project.netease.com/v2/my_workbench/ticketdetail/Ticket-44957' in body['message']['options']['compatibleMessage']
     assert client.get('/api/tickets/options').json()['rd_contacts'] == ['zhangsan@corp.netease.com']
     # 再通知一次（换个人）
@@ -206,3 +206,19 @@ def test_popo_rejects_wrong_robot(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, 'popo_robot_app_id', '123')
     popo.send('a@corp.netease.com', title='t', body='b', footer='f', plain='纯文字', last='l')
     assert sent == [{'receiver': 'a@corp.netease.com', 'msgType': 'text', 'message': {'content': '纯文字'}}]
+
+
+def test_ticket_card_template_has_ep_button(client, popo_robot, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, 'popo_ticket_card_template', 'series_ticket')
+    t = new_ticket(client)
+    r = client.post(f"/api/tickets/{t['id']}/ep", json={'ep_number': 'Ticket-44957', 'rd_contact': 'zhangsan'})
+    assert r.status_code == 200 and r.json()['notify']['ok'], r.text
+    [(_, body, _)] = popo_robot.sends()
+    assert body['msgType'] == 'card' and body['message']['templateUuid'] == 'series_ticket'
+    card = body['message']['publicVariableMap']
+    assert card['url'] == 'https://overmind-project.netease.com/v2/my_workbench/ticketdetail/Ticket-44957'
+    assert card['linkText'] == '打开 EP 工单 Ticket-44957'
+    assert set(card) == {'title', 'body', 'result', 'url', 'linkText'} and '工作台工单' not in card['result']
+    assert 'Ticket-44957' in body['message']['options']['compatibleMessage']

@@ -174,6 +174,7 @@ class Settings(BaseSettings):
     popo_robot_app_id: str = "860826508"  # 取到的令牌必须属于这个机器人，防止挂错凭据
     popo_base_url: str = "https://open.popo.netease.com/open-apis/robots/v1"
     popo_card_template: str = ""  # 消息卡片模板编号（变量 title/body/source/options/state/result）；留空发文字消息
+    popo_ticket_card_template: str = ""  # 工单专用卡片模板（变量 title/body/result/url/linkText，带「打开 EP 工单」按钮）；填了优先用它
     popo_email_domain: str = "corp.netease.com"  # 只填了邮箱前缀时补上的域名
 
     # ---- 登录 ----

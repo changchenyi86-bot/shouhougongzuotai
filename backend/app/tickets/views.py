@@ -199,10 +199,11 @@ def rd_card(ticket, staff):
     lines += [f"**{n}**：{clip(v, 300)}" for n, v in picked]
     word = "建议" if ticket.kind == "suggestion" else "工单"
     title = clip(f"【{word}请处理】{ticket.title}", 120)
-    footer = f"售后对接人：{staff.name}（工作台工单 {ticket.number}），有问题直接在泡泡里找对接人"
+    footer = f"售后对接人：{staff.name}，有问题直接在泡泡里找对接人"
     plain = "\n".join([title, *(l.replace("**", "") for l in lines)]
                       + ([f"EP：{ticket.ep_number} {ep_url}"] if ep_url else []) + [footer])
     if ep_url:
         lines.append(f"**EP**：[{ticket.ep_number}]({ep_url})")
     return {"title": title, "body": "\n\n".join(lines), "footer": footer, "plain": plain,
-            "last": clip(f"【{word}请处理】{ticket.title}", 60)}
+            "last": clip(f"【{word}请处理】{ticket.title}", 60), "url": ep_url,
+            "link_text": f"打开 EP {word} {ticket.ep_number}" if ep_url else ""}
