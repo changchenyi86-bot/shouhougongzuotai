@@ -311,6 +311,11 @@ function RecallBadge({ task, hideRecalled }: { task: SendTask; hideRecalled?: bo
   }[task.recall_status];
 }
 
+/** 确认条一出现就滚到看得见的地方（消息在聊天栏最下面时，确认条常被挡在可视范围外） */
+function reveal(el: HTMLElement | null) {
+  if (el) requestAnimationFrame(() => el.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+}
+
 /** 撤回前的确认 */
 function RecallConfirm({
   busy,
@@ -326,7 +331,7 @@ function RecallConfirm({
   onCancel: () => void;
 }) {
   return (
-    <div className="confirm-send">
+    <div className="confirm-send" ref={reveal}>
       <span>
         撤回这条消息？
         <small className="confirm-note">
@@ -483,7 +488,7 @@ function OutboxBubble({
           />
         )}
         {confirming && !alt && (
-          <div className="confirm-send">
+          <div className="confirm-send" ref={reveal}>
             <span>确认重新发送到群里？</span>
             <button
               className="primary"
@@ -500,7 +505,7 @@ function OutboxBubble({
           </div>
         )}
         {alt && (
-          <div className="confirm-send alt">
+          <div className="confirm-send alt" ref={reveal}>
             <span>
               {reasonOf(alt.message)}要改用「<b>{alt.label}</b>」重新发送吗？
               <small className="confirm-warn">这个号不是你们组的，客户会看到由它回复。</small>
