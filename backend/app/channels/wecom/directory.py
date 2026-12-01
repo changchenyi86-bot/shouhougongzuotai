@@ -11,6 +11,8 @@ log = logging.getLogger(__name__)
 
 API = "https://qyapi.weixin.qq.com/cgi-bin"
 MEMBER_RECHECK = 600  # 发消息的人不在缓存的成员名单里（刚进群）时，同一个群最多每 10 分钟重查一次
+# 两个接口都说群 id 无效（如联调假数据、已解散的群）：重试也查不到，按查询成功一样缓存 1 天，免得每 10 分钟报一次错
+INVALID_ID_ERRCODES = {"externalcontact/groupchat/get": {40050}, "msgaudit/groupchat/get": {301039}}
 
 
 @dataclass
@@ -63,9 +65,11 @@ class GroupDirectory:
             stale = max_age is not None and now - fetched >= max_age
             if now < expires and not (new_member and now - fetched >= MEMBER_RECHECK) and not stale:
                 return info
-        info = self._lookup_external(room_id) or self._lookup_internal(room_id)
-        # 查询成功缓存 1 天（群名、成员可能变）；失败只缓存 10 分钟，之后重试，期间沿用上次查到的
-        ttl = 86400 if info else 600
+        invalid: list[str] = []
+        info = self._lookup_external(room_id, invalid) or self._lookup_internal(room_id, invalid)
+        # 查询成功缓存 1 天（群名、成员可能变）；失败只缓存 10 分钟，之后重试，期间沿用上次查到的。
+        # 两个接口都明确说群 id 无效的，重试没用，也缓存 1 天
+        ttl = 86400 if info or len(invalid) == 2 else 600
         info = info or (cached[0] if cached else GroupInfo(None, None))
         self._cache[room_id] = (info, now + ttl, now)
         return info
@@ -77,7 +81,8 @@ class GroupDirectory:
     def member_ids(self, room_id: str) -> set[str]:
         return self.lookup(room_id, max_age=MEMBER_RECHECK).member_ids
 
-    def _post(self, tokens: _TokenCache, path: str, body: dict, client: httpx.Client | None = None) -> dict | None:
+    def _post(self, tokens: _TokenCache, path: str, body: dict, client: httpx.Client | None = None,
+              invalid: list[str] | None = None) -> dict | None:
         client = client or self._client
         try:
             token = tokens.get(client)
@@ -87,15 +92,17 @@ class GroupDirectory:
             return None
         if data.get("errcode"):
             log.warning("查询群信息失败 %s: %s %s", path, data.get("errcode"), data.get("errmsg"))
+            if invalid is not None and data.get("errcode") in INVALID_ID_ERRCODES.get(path, ()):
+                invalid.append(path)
             return None
         return data
 
-    def _lookup_external(self, room_id: str) -> GroupInfo | None:
+    def _lookup_external(self, room_id: str, invalid: list[str] | None = None) -> GroupInfo | None:
         """外部客户群：需要「客户联系」Secret。need_name=1 时成员名单带每个人的名字。"""
         if not self._contact:
             return None
         data = self._post(self._contact, "externalcontact/groupchat/get", {"chat_id": room_id, "need_name": 1},
-                          self._contact_client)
+                          self._contact_client, invalid)
         if not data:
             return None
         chat = data.get("group_chat", {})
@@ -108,11 +115,11 @@ class GroupDirectory:
         return GroupInfo(chat.get("name") or None, True, members,
                          {m["userid"] for m in chat.get("member_list", []) if m.get("userid")})
 
-    def _lookup_internal(self, room_id: str) -> GroupInfo | None:
+    def _lookup_internal(self, room_id: str, invalid: list[str] | None = None) -> GroupInfo | None:
         """内部群：用会话存档 Secret 查询。"""
         if not self._archive:
             return None
-        data = self._post(self._archive, "msgaudit/groupchat/get", {"roomid": room_id})
+        data = self._post(self._archive, "msgaudit/groupchat/get", {"roomid": room_id}, invalid=invalid)
         if data:
             return GroupInfo(data.get("roomname") or None, False, member_ids={
                 m["memberid"] for m in data.get("members", []) if m.get("memberid")})
