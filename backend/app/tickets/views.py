@@ -205,4 +205,5 @@ def rd_card(ticket, staff):
     if ep_url:
         lines.append(f"**EP**：[{ticket.ep_number}]({ep_url})")
     return {"title": title, "body": "\n\n".join(lines), "footer": footer, "plain": plain,
-            "last": clip(f"【{word}请处理】{ticket.title}", 60)}
+            "last": clip(f"【{word}请处理】{ticket.title}", 60), "url": ep_url,
+            "link_text": f"打开 EP {word} {ticket.ep_number}" if ep_url else ""}
