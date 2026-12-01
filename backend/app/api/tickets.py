@@ -4,18 +4,18 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import auth, routing
+from app import auth, popo, routing
 from app.ai import reflow, worker
 from app.db import get_session
 from app.models import (Attachment, Channel, GroupName, GroupOwner, Message, Role, Staff, Suggestion,
                         SuggestionStatus, Team, Ticket, TicketCollaborator, TicketEvent, TicketLink, TicketRead)
 from app.tickets import service, sla, views
-from app.tickets.schemas import (BatchTransferIn, CollaboratorIn, CommentIn, EPIn, PrefillIn, SolveIn, StatusIn,
-                                 TicketCreate, TicketPatch, TransferIn)
+from app.tickets.schemas import (AttachIn, BatchTransferIn, CollaboratorIn, CommentIn, EPIn, NotifyRdIn, PrefillIn,
+                                 SolveIn, StatusIn, TicketCreate, TicketPatch, TransferIn)
 from app.tickets.worktime import BEIJING
 
 router = APIRouter(prefix="/api/tickets")
@@ -110,8 +110,11 @@ def _allocate_number(session, stamp):
 
 
 @router.get("/options")
-def options(_: Staff = Depends(auth.current_staff)):
-    return views.options()
+def options(_: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    # 最近通知过的研发，提 EP 时可以直接选
+    recent = session.execute(select(Ticket.rd_contact).where(Ticket.rd_contact.is_not(None))
+                             .group_by(Ticket.rd_contact).order_by(func.max(Ticket.updated_at).desc()).limit(50)).scalars()
+    return views.options() | {"popo_ready": popo.ready(), "rd_contacts": list(recent)}
 
 
 @router.get("/by-group")
@@ -466,10 +469,68 @@ def ep(ticket_id: uuid.UUID, body: EPIn, staff: Staff = Depends(auth.current_sta
         value = ("Advise-" if ticket.kind == "suggestion" else "Ticket-") + value
     if not re.fullmatch(r"(?:Ticket|Advise)-[0-9]+", value):
         raise HTTPException(422, "EP 单号格式应为 Ticket-数字或 Advise-数字")
+    contact = _rd_contact(body.rd_contact) if body.rd_contact and body.rd_contact.strip() else None
     ticket.ep_number, ticket.ep_status, ticket.ep_filed_at, ticket.ep_filed_by = value, body.ep_status, now(), staff.name
     service.add_event(session, ticket, staff, "ep_filed", f"{staff.name}回填了 EP 单号 {value}")
     if ticket.status == "doing":
         service.transition(session, ticket, "wait_rd", staff)
+    if contact:
+        ticket.rd_contact = contact
+    session.commit()
+    notice = _notify_rd(session, ticket, staff) if contact else None
+    return result(session, ticket, staff) | ({"notify": notice} if notice else {})
+
+
+def _rd_contact(value: str) -> str:
+    if not popo.ready():
+        raise HTTPException(422, "还没配置泡泡机器人，发不了通知")
+    try:
+        return popo.normalize(value)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+def _notify_rd(session, ticket, staff) -> dict:
+    """泡泡机器人给研发接口人发工单卡片。工单已先保存，发不出去只记一条处理记录，不影响工单。"""
+    to = ticket.rd_contact
+    card = views.rd_card(ticket, staff)
+    try:
+        popo.send(to, **card)
+    except popo.PopoError as exc:
+        service.add_event(session, ticket, staff, "rd_notify_failed", f"泡泡通知研发 {to} 没发出去：{exc}", {"to": to})
+        session.commit()
+        return {"ok": False, "to": to, "error": str(exc)}
+    service.add_event(session, ticket, staff, "rd_notified", f"泡泡机器人已给研发 {to} 发了工单卡片", {"to": to})
+    session.commit()
+    return {"ok": True, "to": to}
+
+
+@router.post("/{ticket_id}/notify-rd")
+def notify_rd(ticket_id: uuid.UUID, body: NotifyRdIn, staff: Staff = Depends(auth.current_staff),
+              session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    ticket.rd_contact = _rd_contact(body.rd_contact)
+    session.commit()
+    notice = _notify_rd(session, ticket, staff)
+    return result(session, ticket, staff) | {"notify": notice}
+
+
+@router.post("/{ticket_id}/attachments")
+def add_attachments(ticket_id: uuid.UUID, body: AttachIn, staff: Staff = Depends(auth.current_staff),
+                    session: Session = Depends(get_session)):
+    """建好工单后补截图或文件。"""
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    wanted = list(dict.fromkeys(body.attachment_ids))
+    found = set(session.scalars(select(Attachment.id).where(Attachment.id.in_(wanted))))
+    if len(found) != len(wanted):
+        raise HTTPException(422, "部分附件不存在")
+    have = [str(v) for v in views.ids(ticket.attachment_ids)]
+    added = [str(v) for v in wanted if str(v) not in have]
+    if added:
+        ticket.attachment_ids = have + added
+        ticket.updated_at = now()
+        service.add_event(session, ticket, staff, "attachments_added", f"{staff.name}补充了 {len(added)} 个截图或文件",
+                          {"attachment_ids": added})
     session.commit()
     return result(session, ticket, staff)
 

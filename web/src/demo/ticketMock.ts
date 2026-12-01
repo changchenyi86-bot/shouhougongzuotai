@@ -40,6 +40,8 @@ const OPTIONS: TicketOptions = {
     指标平台: { ticket: "指标平台-开发支持", suggestion: "指标平台" },
     数据中台: null,
   },
+  popo_ready: true,
+  rd_contacts: ["zhangsan@corp.netease.com", "lisi02@corp.netease.com"],
 };
 
 let evSeq = 0;
@@ -108,6 +110,7 @@ function base(over: Partial<TicketDetail>): TicketDetail {
     ep_filed_at: null,
     ep_filed_by: null,
     ep_url: null,
+    rd_contact: null,
     solution: null,
     replied_customer: false,
     candidate: null,
@@ -319,7 +322,13 @@ const DRAFT: TicketDraft = {
 
 let numberSeq = 10;
 
-export function handleTickets(path: string, query: URLSearchParams, method: string, data: Record<string, unknown>): unknown {
+export function handleTickets(
+  path: string,
+  query: URLSearchParams,
+  method: string,
+  data: Record<string, unknown>,
+  file: (id: string) => { id: string; filename: string; mime: string; size: number } | undefined = () => undefined,
+): unknown {
   if (path === "tickets/options") return OPTIONS;
   if (path === "tickets/summary")
     return {
@@ -333,7 +342,10 @@ export function handleTickets(path: string, query: URLSearchParams, method: stri
     const open = TICKETS.filter((t) => t.group_id === query.get("group_id") && OPEN.includes(t.status));
     return { ask: open.length === 0, reason: open.length ? "" : "还有 1 条客户消息没回复", open_tickets: open.map(brief) };
   }
-  if (path === "tickets/prefill") return { ...DRAFT, group_id: data.group_id ?? DRAFT.group_id };
+  if (path === "tickets/prefill") {
+    const atts = ((data.attachment_ids as string[]) ?? []).map(file).filter((a) => !!a).map((a) => ({ id: a!.id, file_name: a!.filename, mime: a!.mime }));
+    return { ...DRAFT, group_id: data.group_id ?? DRAFT.group_id, attachment_ids: atts.map((a) => a.id), attachments: atts };
+  }
   if (path === "tickets" && method === "POST") {
     if (data.link_to) {
       const t = TICKETS.find((x) => x.id === data.link_to)!;
@@ -424,9 +436,26 @@ export function handleTickets(path: string, query: URLSearchParams, method: stri
     t.events.push(ev(0, "李四", "comment", String(data.text)));
     return t;
   }
-  if (action === "ep") {
-    t.ep_number = String(data.ep_number);
-    t.status = "wait_rd";
+  if (action === "ep" || action === "notify-rd") {
+    if (action === "ep") {
+      t.ep_number = /^\d+$/.test(String(data.ep_number)) ? `Ticket-${data.ep_number}` : String(data.ep_number);
+      t.ep_url = `https://overmind-project.netease.com/v2/my_workbench/ticketdetail/${t.ep_number}`;
+      t.ep_filed_by = "李四";
+      t.ep_filed_at = ago(0);
+      t.status = "wait_rd";
+      t.events.push(ev(0, "李四", "ep_filed", `李四回填了 EP 单号 ${t.ep_number}`));
+    }
+    const raw = String(data.rd_contact ?? "").trim().toLowerCase();
+    if (!raw) return t;
+    const to = raw.includes("@") ? raw : `${raw}@corp.netease.com`;
+    t.rd_contact = to;
+    t.events.push(ev(0, "李四", "rd_notified", `泡泡机器人已给研发 ${to} 发了工单卡片`));
+    return { ...t, notify: { ok: true, to } };
+  }
+  if (action === "attachments") {
+    const add = ((data.attachment_ids as string[]) ?? []).map(file).filter((a) => !!a && !t.attachments.some((x) => x.id === a.id));
+    t.attachments.push(...add.map((a) => ({ id: a!.id, file_name: a!.filename, mime: a!.mime, size: a!.size })));
+    if (add.length) t.events.push(ev(0, "李四", "attachments_added", `李四补充了 ${add.length} 个截图或文件`));
     return t;
   }
   if (action === "solve") {

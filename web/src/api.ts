@@ -482,10 +482,11 @@ export interface DocImage {
 /** 把建议卡上的文档截图存成附件（后台去公开帮助文档下载），好随回复一起发 */
 export const attachFromUrl = (url: string) => post<Attachment>("/api/attachments/from-url", { url });
 
-export async function uploadAttachment(file: File): Promise<Attachment> {
+/** recognize：建工单附的截图，后台先识别出文字给 AI 整理用 */
+export async function uploadAttachment(file: File, recognize = false): Promise<Attachment> {
   const form = new FormData();
   form.append("file", file);
-  const res = await fetch("/api/attachments", { method: "POST", body: form });
+  const res = await fetch(`/api/attachments${recognize ? "?recognize=true" : ""}`, { method: "POST", body: form });
   if (!res.ok) throw await failure(res);
   return res.json();
 }

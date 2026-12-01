@@ -113,6 +113,15 @@ class CommentIn(BaseModel):
 class EPIn(BaseModel):
     ep_number: str
     ep_status: str | None = Field(default=None, max_length=16)
+    rd_contact: str | None = Field(default=None, max_length=128, description="研发接口人的泡泡账号（公司邮箱）；填了就让泡泡机器人给他发卡片")
+
+
+class NotifyRdIn(BaseModel):
+    rd_contact: str = Field(min_length=1, max_length=128)
+
+
+class AttachIn(BaseModel):
+    attachment_ids: list[uuid.UUID] = Field(min_length=1, max_length=20)
 
 
 class SolveIn(BaseModel):

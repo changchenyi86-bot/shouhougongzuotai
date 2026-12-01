@@ -867,6 +867,7 @@ class Ticket(Base):
     ep_status: Mapped[str | None] = mapped_column(String(16))
     ep_filed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ep_filed_by: Mapped[str | None] = mapped_column(String(32))
+    rd_contact: Mapped[str | None] = mapped_column(String(128))  # 研发接口人的泡泡账号（公司邮箱），泡泡卡片发给他
     solution: Mapped[str | None] = mapped_column(Text)
     replied_customer: Mapped[bool] = mapped_column(Boolean, default=False)
     candidate_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("knowledge_candidates.id", ondelete="SET NULL"))

@@ -133,7 +133,7 @@ def detail(session, ticket, staff):
                    "creator": person(creator) or {"id": ticket.creator_id, "name": ticket.created_by},
                    "accepted_at": ticket.accepted_at, "first_response_due": ticket.first_response_due,
                    "resolve_due": ticket.resolve_due, "ep_status": ticket.ep_status, "ep_filed_at": ticket.ep_filed_at,
-                   "ep_filed_by": ticket.ep_filed_by,
+                   "ep_filed_by": ticket.ep_filed_by, "rd_contact": ticket.rd_contact,
                    "ep_url": f"https://overmind-project.netease.com/v2/my_workbench/{ep_path}/{ticket.ep_number}" if ticket.ep_number else None,
                    "solution": ticket.solution, "replied_customer": ticket.replied_customer,
                    "candidate": {"id": candidate.id, "status": candidate.status.value} if candidate else None,
@@ -167,3 +167,39 @@ def ep_draft(ticket):
                       (("产品", ticket.product), ("业务模块", ticket.module), ("问题类别", ticket.category), ("处理模块", "待确认"))]
     return {"title": ticket.title, "body": body, "classification": classification,
             "target": target, "missing": list(dict.fromkeys(missing_fields)), "ready": not missing_fields}
+
+
+def sections(body):
+    """正文按「场景：」「实际现象：」这样的段拆开，返回 {段名: 内容}。"""
+    parts = re.split(SECTION_PATTERN, body or "")
+    return {parts[i].strip(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+
+
+def rd_card(ticket, staff):
+    """泡泡发给研发的工单卡片：标题、正文（Markdown）、底部一行、不支持卡片时的文字版、会话列表里的摘要。"""
+    found = sections(ticket.body)
+    names = ("痛点", "期望效果") if ticket.kind == "suggestion" else ("实际现象", "处理诉求")
+    picked = [(n, found[n]) for n in names if found.get(n) and "待补充" not in found[n]]
+    if not picked:
+        picked = [("问题", re.sub(r"\s+", " ", ticket.body or "").strip())]
+    clip = lambda v, n: v if len(v) <= n else v[:n - 1] + "…"
+    ep_path = "advisedetail" if (ticket.ep_number or "").startswith("Advise-") else "ticketdetail"
+    ep_url = f"https://overmind-project.netease.com/v2/my_workbench/{ep_path}/{ticket.ep_number}" if ticket.ep_number else ""
+    product = "/".join(v for v in (ticket.product, ticket.module) if v)
+    customer = ticket.customer + (f"（{ticket.customer_version}）" if ticket.customer_version else "")
+    head = [f"**优先级**：{ticket.priority}"]
+    if product:
+        head.append(f"**产品**：{product}")
+    if customer:
+        head.append(f"**客户**：{customer}")
+    lines = ["　".join(head)]
+    lines += [f"**{n}**：{clip(v, 300)}" for n, v in picked]
+    word = "建议" if ticket.kind == "suggestion" else "工单"
+    title = clip(f"【{word}请处理】{ticket.title}", 120)
+    footer = f"售后对接人：{staff.name}（工作台工单 {ticket.number}），有问题直接在泡泡里找对接人"
+    plain = "\n".join([title, *(l.replace("**", "") for l in lines)]
+                      + ([f"EP：{ticket.ep_number} {ep_url}"] if ep_url else []) + [footer])
+    if ep_url:
+        lines.append(f"**EP**：[{ticket.ep_number}]({ep_url})")
+    return {"title": title, "body": "\n\n".join(lines), "footer": footer, "plain": plain,
+            "last": clip(f"【{word}请处理】{ticket.title}", 60)}

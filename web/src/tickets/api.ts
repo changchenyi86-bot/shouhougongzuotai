@@ -102,7 +102,10 @@ export type EventKind =
   | "sla_warning"
   | "sla_overdue"
   | "ep_stale"
-  | "customer_replied";
+  | "customer_replied"
+  | "attachments_added"
+  | "rd_notified"
+  | "rd_notify_failed";
 
 export interface TicketEvent {
   id: string;
@@ -154,6 +157,10 @@ export interface TicketDetail extends TicketBrief {
   ep_filed_at: string | null;
   ep_filed_by: string | null;
   ep_url: string | null;
+  /** 研发接口人的泡泡账号（公司邮箱） */
+  rd_contact: string | null;
+  /** 刚才提 EP / 通知研发时，泡泡机器人发卡片的结果 */
+  notify?: { ok: boolean; to: string; error?: string };
   solution: string | null;
   replied_customer: boolean;
   candidate: { id: string; status: string } | null;
@@ -203,6 +210,10 @@ export interface TicketOptions {
   categories: string[];
   environments: string[];
   ep_targets: Record<string, { ticket: string; suggestion: string } | null>;
+  /** 配好了泡泡机器人，提 EP 时可以通知研发 */
+  popo_ready?: boolean;
+  /** 最近通知过的研发 */
+  rd_contacts?: string[];
 }
 
 export interface EpDraft {
@@ -309,8 +320,11 @@ export const removeCollaborator = (id: string, staff_id: string) =>
   call<{ ok: boolean }>(`/api/tickets/${id}/collaborators/${staff_id}`, { method: "DELETE" });
 export const commentTicket = (id: string, text: string, mention_ids: string[]) =>
   post<TicketDetail>(`/api/tickets/${id}/comments`, { text, mention_ids });
-export const fileEp = (id: string, ep_number: string, ep_status = "") =>
-  post<TicketDetail>(`/api/tickets/${id}/ep`, { ep_number, ep_status });
+export const fileEp = (id: string, ep_number: string, rd_contact = "") =>
+  post<TicketDetail>(`/api/tickets/${id}/ep`, { ep_number, rd_contact });
+export const notifyRd = (id: string, rd_contact: string) => post<TicketDetail>(`/api/tickets/${id}/notify-rd`, { rd_contact });
+export const addTicketAttachments = (id: string, attachment_ids: string[]) =>
+  post<TicketDetail>(`/api/tickets/${id}/attachments`, { attachment_ids });
 export const fetchEpDraft = (id: string) => call<EpDraft>(`/api/tickets/${id}/ep-draft`);
 export const solutionDraft = (id: string) => post<{ solution: string }>(`/api/tickets/${id}/solution-draft`);
 export const replyDraft = (id: string) => post<{ reply: string }>(`/api/tickets/${id}/reply-draft`);

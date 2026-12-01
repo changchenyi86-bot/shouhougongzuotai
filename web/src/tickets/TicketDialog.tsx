@@ -1,6 +1,6 @@
 // 新建工单：会话里转工单、AI 建议建单、结束会话时建单、工单页新建都用这个弹窗
-import { useEffect, useMemo, useRef, useState } from "react";
-import { attachmentUrl, fetchGroups, fetchStaff, uploadAttachment, type Attachment, type Channel, type Group, type Staff } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { fetchGroups, fetchStaff, type Channel, type Group, type Staff } from "../api";
 import {
   createTicket,
   fetchTicketOptions,
@@ -13,6 +13,7 @@ import {
   type TicketOptions,
   type TicketSource,
 } from "./api";
+import { FileChips, PASTE_HINT, useDropFiles, usePasteFiles, useTicketUpload } from "./files";
 import { EpDialog, missingSections, PriorityTag, SlaChip, StatusChip } from "./parts";
 
 const TICKET_SECTIONS = ["场景", "环境与版本", "实际现象", "预期结果", "影响范围", "证据", "处理诉求"];
@@ -72,7 +73,7 @@ const groupLabel = (g: Group) => g.group_name ?? `未命名的群 · ${g.group_i
 export default function TicketDialog(props: Props) {
   const { me, source, notify, onClose, onDone } = props;
   const manual = source === "manual";
-  const [phase, setPhase] = useState<"input" | "loading" | "form" | "ep">(manual ? "input" : "loading");
+  const [phase, setPhase] = useState<"loading" | "form" | "ep">(manual ? "form" : "loading");
   const [draft, setDraft] = useState<TicketDraft>(EMPTY);
   const [aiError, setAiError] = useState<string | null>(null);
   const [options, setOptions] = useState<TicketOptions | null>(null);
@@ -80,13 +81,15 @@ export default function TicketDialog(props: Props) {
   const [assignee, setAssignee] = useState<string | null | undefined>(undefined); // undefined：按规则分
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<TicketDetail | null>(null);
-  // 工单页新建：先贴一段话、选群、附截图，再让 AI 整理
+  // 工单页新建：问题说明、选群、附截图和下面的字段在同一页，可以自己填，也可以让 AI 先整理
   const [text, setText] = useState("");
   const [groups, setGroups] = useState<Group[]>([]);
   const [groupKey, setGroupKey] = useState("");
-  const [files, setFiles] = useState<Attachment[]>([]);
-  const [uploading, setUploading] = useState(0);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiDone, setAiDone] = useState(false);
+  // 这个弹窗里自己加的附件可以去掉；从聊天带来的不能去掉（详情页照样能看到聊天里的图）
+  const [mine, setMine] = useState<string[]>([]);
+  const { uploading, upload } = useTicketUpload(notify, true);
 
   useEffect(() => {
     fetchTicketOptions().then(setOptions).catch(() => {});
@@ -94,79 +97,75 @@ export default function TicketDialog(props: Props) {
     if (manual) fetchGroups("all").then(setGroups).catch(() => {});
   }, [manual]);
 
-  const runPrefill = async (req: Parameters<typeof prefillTicket>[0]) => {
-    setPhase("loading");
-    setAiError(null);
-    try {
-      const d = await prefillTicket({ ...req, source });
-      setDraft({ ...EMPTY, ...d });
-    } catch (e) {
-      // 模型出错也能手填：带上群和消息，正文用模板
-      setAiError((e as Error).message);
-      setDraft({
-        ...EMPTY,
-        channel: req.channel ?? null,
-        group_id: req.group_id ?? null,
-        group_name: props.groupName ?? null,
-        source_message_ids: req.message_ids ?? [],
-        attachment_ids: req.attachment_ids ?? [],
-        body: req.text ? `${template("follow_up")}\n\n原始描述：${req.text}` : template("follow_up"),
-      });
-    } finally {
-      setPhase("form");
-    }
-  };
-
   // 从会话进来：直接让 AI 整理这一轮（或这次会话）的聊天
   useEffect(() => {
     if (manual) return;
-    runPrefill({
+    const req = {
       channel: props.channel,
       group_id: props.groupId,
       suggestion_id: props.suggestionId ?? null,
       message_ids: props.messageIds ?? [],
-    });
+    };
+    prefillTicket({ ...req, source })
+      .then((d) => setDraft({ ...EMPTY, ...d }))
+      .catch((e: Error) => {
+        // 模型出错也能手填：带上群和消息，正文用模板
+        setAiError(e.message);
+        setDraft({
+          ...EMPTY,
+          channel: req.channel ?? null,
+          group_id: req.group_id ?? null,
+          group_name: props.groupName ?? null,
+          source_message_ids: req.message_ids,
+        });
+      })
+      .finally(() => setPhase("form"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const addFiles = (list: File[]) =>
+    upload(list, (a) => {
+      setMine((m) => [...m, a.id]);
+      setDraft((d) => (d.attachments.some((x) => x.id === a.id) ? d : { ...d, attachments: [...d.attachments, a] }));
+    });
+  usePasteFiles(phase === "form", addFiles);
+  const drop = useDropFiles(addFiles);
+
+  const dirty = manual && (!!text.trim() || !!draft.title.trim() || draft.attachments.length > 0);
+  const canClose = phase !== "ep" && !busy && !aiBusy && !dirty;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && phase !== "ep" && !busy && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && canClose && onClose();
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [phase, busy, onClose]);
+  }, [canClose, onClose]);
 
-  const pickedGroup = groups.find((g) => `${g.channel}:${g.group_id}` === groupKey) ?? null;
-
-  const addFiles = async (list: FileList | null) => {
-    if (!list) return;
-    for (const f of Array.from(list)) {
-      setUploading((n) => n + 1);
-      try {
-        const att = await uploadAttachment(f);
-        setFiles((prev) => [...prev, att]);
-      } catch (e) {
-        notify(`${f.name} 上传失败：${(e as Error).message}`);
-      } finally {
-        setUploading((n) => n - 1);
-      }
-    }
+  const pickGroup = (key: string) => {
+    setGroupKey(key);
+    const g = groups.find((x) => `${x.channel}:${x.group_id}` === key) ?? null;
+    // 换了群，AI 按原来的群算的负责人不算数了，改回按规则分
+    setDraft((d) => ({ ...d, channel: g?.channel ?? null, group_id: g?.group_id ?? null, group_name: g?.group_name ?? null, assignee: null, assignee_reason: "" }));
   };
 
-  const manualPrefill = (useAi: boolean) => {
-    const base = {
-      channel: pickedGroup?.channel ?? null,
-      group_id: pickedGroup?.group_id ?? null,
-      attachment_ids: files.map((f) => f.id),
-    };
-    if (useAi) return runPrefill({ ...base, text });
-    setDraft({
-      ...EMPTY,
-      ...base,
-      group_name: pickedGroup?.group_name ?? null,
-      body: text.trim() ? `${template("follow_up")}\n\n原始描述：${text.trim()}` : template("follow_up"),
-      attachments: files.map((f) => ({ id: f.id, file_name: f.filename, mime: f.mime, size: f.size })),
-    });
-    setPhase("form");
+  const aiFill = async () => {
+    setAiBusy(true);
+    setAiError(null);
+    try {
+      const d = await prefillTicket({
+        channel: draft.channel,
+        group_id: draft.group_id,
+        text,
+        attachment_ids: draft.attachments.map((a) => a.id),
+        source,
+      });
+      // 自己加的附件一个不丢，接口另外带回的（聊天里的图）补在后面
+      const attachments = [...draft.attachments, ...d.attachments.filter((a) => !draft.attachments.some((x) => x.id === a.id))];
+      setDraft({ ...EMPTY, ...d, group_name: d.group_name ?? draft.group_name, attachments });
+      setAiDone(true);
+    } catch (e) {
+      setAiError((e as Error).message);
+    } finally {
+      setAiBusy(false);
+    }
   };
 
   const set = <K extends keyof TicketDraft>(k: K, v: TicketDraft[K]) => setDraft((d) => ({ ...d, [k]: v }));
@@ -179,30 +178,35 @@ export default function TicketDialog(props: Props) {
   const modules = (options?.modules[draft.product] ?? []).slice();
   if (draft.module && !modules.includes(draft.module)) modules.unshift(draft.module);
 
-  const payload = (linkTo: string | null = null): CreateTicket => ({
-    title: draft.title.trim(),
-    kind: draft.kind,
-    priority: draft.priority,
-    product: draft.product,
-    module: draft.module,
-    category: draft.category,
-    customer: draft.customer.trim(),
-    customer_version: draft.customer_version.trim(),
-    environment: draft.environment,
-    body: draft.body,
-    source,
-    channel: draft.channel ?? props.channel ?? null,
-    group_id: draft.group_id ?? props.groupId ?? null,
-    source_suggestion_id: props.suggestionId ?? null,
-    source_message_ids: draft.source_message_ids,
-    attachment_ids: draft.attachment_ids,
-    // 弹窗里看到谁就是谁：没改过就用 AI 预填时按规则算出的负责人（没有就是待分配）
-    assignee_id: assignee === undefined ? draft.assignee?.id ?? null : assignee,
-    link_to: linkTo,
-  });
+  const payload = (linkTo: string | null = null): CreateTicket => {
+    // 自己写了问题说明但没让 AI 整理：原话附在正文后面，不丢
+    const raw = manual && !aiDone ? text.trim() : "";
+    return {
+      title: draft.title.trim(),
+      kind: draft.kind,
+      priority: draft.priority,
+      product: draft.product,
+      module: draft.module,
+      category: draft.category,
+      customer: draft.customer.trim(),
+      customer_version: draft.customer_version.trim(),
+      environment: draft.environment,
+      body: raw && !draft.body.includes(raw) ? `${draft.body}\n\n原始描述：${raw}` : draft.body,
+      source,
+      channel: draft.channel ?? props.channel ?? null,
+      group_id: draft.group_id ?? props.groupId ?? null,
+      source_suggestion_id: props.suggestionId ?? null,
+      source_message_ids: draft.source_message_ids,
+      attachment_ids: draft.attachments.map((a) => a.id),
+      // 弹窗里看到谁就是谁：没改过就用 AI 预填时按规则算出的负责人；都没有就不传，按规则分
+      ...(assignee !== undefined ? { assignee_id: assignee } : draft.assignee ? { assignee_id: draft.assignee.id } : {}),
+      link_to: linkTo,
+    };
+  };
 
   const save = async (toEp: boolean) => {
     if (!draft.title.trim()) return notify("先写个标题");
+    if (uploading > 0) return notify("截图还在上传，等一下再保存");
     setBusy(true);
     try {
       const t = await createTicket(payload());
@@ -242,56 +246,29 @@ export default function TicketDialog(props: Props) {
     );
 
   const title = { conversation: "转工单", suggestion: "转工单", end: "问题没解决，转工单", manual: "新建工单" }[source];
+  const autoLabel = !manual ? "按规则分（会话处理人，没人接就是你）" : draft.channel ? "按群负责人规则分" : "待分配（没选群）";
+  const files = (
+    <div className="tk-attach">
+      <div className="tk-attach-label">截图和文件</div>
+      <FileChips
+        files={draft.attachments}
+        uploading={uploading}
+        onPick={addFiles}
+        canRemove={(id) => mine.includes(id)}
+        onRemove={(id) => setDraft((d) => ({ ...d, attachments: d.attachments.filter((a) => a.id !== id) }))}
+        hint={PASTE_HINT}
+      />
+    </div>
+  );
 
   return (
-    <div className="dialog-mask" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog tk-dialog" role="dialog" aria-label={title}>
+    <div className="dialog-mask" {...drop.handlers} onMouseDown={(e) => e.target === e.currentTarget && canClose && onClose()}>
+      <div className={`dialog tk-dialog ${drop.over ? "tk-drop-over" : ""}`} role="dialog" aria-label={title}>
         <h3>
           {title}
-          {phase === "form" && !aiError && !(manual && !text.trim()) && <small className="muted">AI 已预填，核对后保存</small>}
+          {phase === "form" && !aiError && (!manual || aiDone) && <small className="muted">AI 已预填，核对后保存</small>}
         </h3>
-
-        {phase === "input" && (
-          <>
-            <label>
-              问题说明
-              <textarea
-                rows={6}
-                autoFocus
-                value={text}
-                placeholder="电话、邮件、钉钉飞书群、同事转来的问题：贴一段原话或写几句，AI 按提单规范整理成标题和正文，缺的项会标出来"
-                onChange={(e) => setText(e.target.value)}
-              />
-            </label>
-            <label>
-              哪个群的客户（可不选）
-              <select value={groupKey} onChange={(e) => setGroupKey(e.target.value)}>
-                <option value="">不关联群（负责人由管理员分配）</option>
-                {groups.map((g) => (
-                  <option key={`${g.channel}:${g.group_id}`} value={`${g.channel}:${g.group_id}`}>{groupLabel(g)}</option>
-                ))}
-              </select>
-            </label>
-            <div className="tk-files">
-              {files.map((f) => (
-                <span key={f.id} className="chip">
-                  {f.mime.startsWith("image/") ? <img src={attachmentUrl(f.id)} alt="" /> : null}
-                  {f.filename}
-                  <button className="link" onClick={() => setFiles((prev) => prev.filter((x) => x.id !== f.id))}>×</button>
-                </span>
-              ))}
-              <button type="button" className="tk-btn" onClick={() => fileInput.current?.click()}>
-                {uploading ? "上传中…" : "附截图或文件"}
-              </button>
-              <input ref={fileInput} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-            </div>
-            <div className="dialog-actions">
-              <button onClick={onClose}>取消</button>
-              <button onClick={() => manualPrefill(false)} disabled={uploading > 0}>自己填</button>
-              <button className="primary" disabled={!text.trim() || uploading > 0} onClick={() => manualPrefill(true)}>AI 整理</button>
-            </div>
-          </>
-        )}
+        {drop.over && <div className="tk-drop-tip">松开就加到工单里</div>}
 
         {phase === "loading" && (
           <div className="tk-loading">
@@ -302,6 +279,46 @@ export default function TicketDialog(props: Props) {
 
         {phase === "form" && (
           <>
+            {manual && (
+              <div className="tk-intake">
+                <label>
+                  问题说明
+                  <textarea
+                    rows={4}
+                    autoFocus
+                    value={text}
+                    placeholder="电话、邮件、钉钉飞书群、同事转来的问题：贴一段原话或写几句。点「AI 整理」按提单规范填好下面的标题、正文和分类，截图里的报错也会一起看"
+                    onChange={(e) => setText(e.target.value)}
+                  />
+                </label>
+                <div className="tk-intake-row">
+                  <label>
+                    哪个群的客户（可不选）
+                    <select value={groupKey} onChange={(e) => pickGroup(e.target.value)}>
+                      <option value="">不关联群（负责人由管理员分配）</option>
+                      {groups.map((g) => (
+                        <option key={`${g.channel}:${g.group_id}`} value={`${g.channel}:${g.group_id}`}>{groupLabel(g)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    className="tk-btn primary tk-ai-btn"
+                    disabled={aiBusy || uploading > 0 || (!text.trim() && draft.attachments.length === 0)}
+                    onClick={aiFill}
+                    title={aiDone ? "按问题说明和截图重新整理，会改掉下面已填的内容" : "按问题说明和截图填好下面的内容"}
+                  >
+                    {aiBusy ? "AI 整理中…" : aiDone ? "重新整理" : "AI 整理"}
+                  </button>
+                </div>
+                {files}
+                {aiBusy && (
+                  <div className="tk-loading tk-loading-inline">
+                    <span className="spinner" />
+                    AI 正在整理，有截图的话会先识别里面的文字，可能要半分钟…
+                  </div>
+                )}
+              </div>
+            )}
             {aiError && <p className="tk-warn">AI 没整理成（{aiError}），可以自己填。</p>}
             {draft.duplicates.length > 0 && (
               <div className="tk-dup">
@@ -318,7 +335,7 @@ export default function TicketDialog(props: Props) {
                 <p className="muted">挂上去以后不另建单，这个群会出现在那张工单的「关联的群」里，解决后一起回复。</p>
               </div>
             )}
-            <div className="tk-form">
+            <div className={`tk-form ${aiBusy ? "tk-form-busy" : ""}`}>
               <label className="wide">
                 标题
                 <input value={draft.title} maxLength={256} placeholder="【客户】【产品/业务模块】具体场景与问题" onChange={(e) => set("title", e.target.value)} />
@@ -407,10 +424,11 @@ export default function TicketDialog(props: Props) {
               <label>
                 负责人
                 <select
-                  value={assignee === undefined ? draft.assignee?.id ?? "" : assignee ?? ""}
-                  onChange={(e) => setAssignee(e.target.value || null)}
+                  value={assignee === undefined ? draft.assignee?.id ?? "__auto" : assignee ?? ""}
+                  onChange={(e) => setAssignee(e.target.value === "__auto" ? undefined : e.target.value || null)}
                   title={draft.assignee_reason}
                 >
+                  {!draft.assignee && <option value="__auto">{autoLabel}</option>}
                   <option value="">待分配</option>
                   {draft.assignee && !staff.some((s) => s.id === draft.assignee!.id) && (
                     <option value={draft.assignee.id}>{draft.assignee.name}</option>
@@ -431,11 +449,11 @@ export default function TicketDialog(props: Props) {
                 <textarea rows={8} value={draft.body} onChange={(e) => set("body", e.target.value)} />
               </label>
             </div>
-            {draft.group_name && (
+            {!manual && files}
+            {!manual && draft.group_name && (
               <p className="muted tk-src">
                 来自「{draft.group_name}」
-                {draft.source_message_ids.length > 0 && `，带上 ${draft.source_message_ids.length} 条聊天`}
-                {draft.attachments.length > 0 && `、${draft.attachments.length} 个截图或文件`}，详情页能跳回聊天原文。
+                {draft.source_message_ids.length > 0 && `，带上 ${draft.source_message_ids.length} 条聊天`}，详情页能跳回聊天原文。
               </p>
             )}
             {missing.length > 0 && (
@@ -447,9 +465,9 @@ export default function TicketDialog(props: Props) {
             <div className="dialog-actions">
               <button disabled={busy} onClick={onClose}>取消</button>
               {draft.kind !== "follow_up" && (
-                <button disabled={busy || !draft.title.trim()} onClick={() => save(true)}>保存并提到 EP</button>
+                <button disabled={busy || aiBusy || !draft.title.trim()} onClick={() => save(true)}>保存并提到 EP</button>
               )}
-              <button className="primary" disabled={busy || !draft.title.trim()} onClick={() => save(false)}>保存工单</button>
+              <button className="primary" disabled={busy || aiBusy || !draft.title.trim()} onClick={() => save(false)}>保存工单</button>
             </div>
           </>
         )}
