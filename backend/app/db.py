@@ -16,6 +16,7 @@ class Base(DeclarativeBase):
 def init_db() -> None:
     """建表。正式迭代时改为 Alembic 迁移。"""
     from app import models  # noqa: F401  确保模型已注册
+    from app.renewals import models as _renewals  # noqa: F401  维保到期跟进
 
     if engine.dialect.name == "postgresql":
         # 知识库向量检索（问题自迭代）将依赖 pgvector

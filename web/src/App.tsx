@@ -37,7 +37,7 @@ const SOON = ["积分排名"];
 const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
 
 function pageFromHash(): Page {
-  if (location.hash === "#repurchase") return "运营看板";
+  if (location.hash === "#repurchase" || location.hash === "#renewal") return "运营看板";
   if (location.hash.startsWith("#tickets/")) return "工单";
   return PAGES.find((p) => HASH[p] && HASH[p] === location.hash) ?? "会话";
 }
