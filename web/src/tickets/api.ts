@@ -47,7 +47,7 @@ export interface Sla {
 }
 
 /** 列表里的提醒标签（只对负责人算；被 @ 的人有 mentioned） */
-export type Attention = "new" | "overdue" | "warning" | "to_reply" | "customer_replied" | "ep_stale" | "mentioned";
+export type Attention = "new" | "overdue" | "warning" | "to_reply" | "customer_replied" | "ep_stale" | "ep_updated" | "mentioned";
 export const ATTENTION_LABEL: Record<Attention, string> = {
   new: "分给你了，还没接单",
   overdue: "已超时",
@@ -55,6 +55,7 @@ export const ATTENTION_LABEL: Record<Attention, string> = {
   to_reply: "待回复客户",
   customer_replied: "客户回了",
   ep_stale: "EP 好几天没动静",
+  ep_updated: "EP 有新进展",
   mentioned: "有人 @ 你",
 };
 
@@ -105,7 +106,9 @@ export type EventKind =
   | "customer_replied"
   | "attachments_added"
   | "rd_notified"
-  | "rd_notify_failed";
+  | "rd_notify_failed"
+  | "ep_submitted"
+  | "ep_status_changed";
 
 export interface TicketEvent {
   id: string;
@@ -161,6 +164,10 @@ export interface TicketDetail extends TicketBrief {
   rd_contact: string | null;
   /** 刚才提 EP / 通知研发时，泡泡机器人发卡片的结果 */
   notify?: { ok: boolean; to: string; error?: string };
+  /** 一键提 EP 的进度：提交中、已提并核对、已提未核对、结果不明（自动对账中）、失败 */
+  ep_submit_state?: EpSubmitState | null;
+  /** 刚才一键提 EP 的结果 */
+  submit?: EpSubmitInfo;
   solution: string | null;
   replied_customer: boolean;
   candidate: { id: string; status: string } | null;
@@ -224,6 +231,75 @@ export interface EpDraft {
   missing: string[];
   ready: boolean;
 }
+
+export type EpSubmitState = "submitting" | "created" | "unverified" | "unknown" | "failed";
+
+export interface EpModule {
+  id: number;
+  name: string;
+  default_handler_email: string | null;
+  default_handler_name: string | null;
+}
+export interface EpCustomer {
+  id: number;
+  label: string;
+}
+
+/** 一键提到 EP 的表单：模块、处理人、客户、版本都从 EP 线上拿 */
+export interface EpForm {
+  supported: boolean;
+  /** 不能一键提时的原因，界面退回手工提 */
+  reason: string | null;
+  target: { sub_product_id: number; name: string; kind: string } | null;
+  submitter_email: string | null;
+  title: string;
+  priority: Priority;
+  level: number;
+  modules: EpModule[];
+  module_id: number | null;
+  handler_email: string | null;
+  customer: { query: string; options: EpCustomer[]; selected: EpCustomer | null };
+  version: { mode: "text" | "select"; value: string; options?: { id: number; name: string }[]; selected_id: number | null };
+  /** 正文预览（HTML），图片先指向工作台的附件地址 */
+  description_html: string;
+  images: { attachment_id: string; file_name: string }[];
+  files: { attachment_id: string; file_name: string }[];
+  missing: string[];
+  submit_state: EpSubmitState | null;
+  ep_number: string | null;
+}
+
+export interface EpDuplicate {
+  id: number;
+  name: string;
+  state: number;
+  state_name: string;
+  url: string;
+}
+
+export interface EpSubmitInfo {
+  state: EpSubmitState;
+  ep_number: string | null;
+  url: string | null;
+  elapsed_ms: number;
+  warnings: string[];
+}
+
+export interface EpSubmitBody {
+  module_id: number;
+  handler_email: string;
+  customer_id: number;
+  customer_label: string;
+  version_id?: number | null;
+  version_text?: string | null;
+  notify: boolean;
+  ignore_duplicates: boolean;
+}
+
+export type EpSubmitResult =
+  | { kind: "done"; ticket: TicketDetail }
+  | { kind: "duplicates"; items: EpDuplicate[] }
+  | { kind: "unknown" };
 
 export type TicketView = "mine" | "team" | "unassigned" | "all";
 export type TicketState = "open" | "done" | "all";
@@ -326,6 +402,36 @@ export const notifyRd = (id: string, rd_contact: string) => post<TicketDetail>(`
 export const addTicketAttachments = (id: string, attachment_ids: string[]) =>
   post<TicketDetail>(`/api/tickets/${id}/attachments`, { attachment_ids });
 export const fetchEpDraft = (id: string) => call<EpDraft>(`/api/tickets/${id}/ep-draft`);
+export const fetchEpForm = (id: string) => call<EpForm>(`/api/tickets/${id}/ep-form`);
+export const searchEpCustomers = (id: string, q: string) =>
+  call<EpCustomer[]>(`/api/tickets/${id}/ep-customers?q=${encodeURIComponent(q)}`);
+
+/** 一键提到 EP。查重有相似单据（409 带 duplicates）、EP 没及时回话（202 结果不明）单独返回，其余错误照常抛出 */
+export async function submitEp(id: string, body: EpSubmitBody): Promise<EpSubmitResult> {
+  const res = await fetch(`/api/tickets/${id}/ep-submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* 没有正文 */
+  }
+  const obj = (data ?? {}) as Record<string, unknown>;
+  const detail = (obj.detail ?? obj) as Record<string, unknown> | string;
+  if (res.status === 409 && typeof detail === "object" && Array.isArray(detail.duplicates)) {
+    return { kind: "duplicates", items: detail.duplicates as EpDuplicate[] };
+  }
+  if (res.status === 202 || (res.ok && obj.state === "unknown")) return { kind: "unknown" };
+  if (!res.ok) {
+    const msg = typeof detail === "string" ? detail : Array.isArray(obj.detail) ? "填写的内容不对" : String(detail.message ?? res.status);
+    throw new Error(msg);
+  }
+  return { kind: "done", ticket: data as TicketDetail };
+}
+export const reconcileEp = (id: string) => post<TicketDetail>(`/api/tickets/${id}/ep-reconcile`);
 export const solutionDraft = (id: string) => post<{ solution: string }>(`/api/tickets/${id}/solution-draft`);
 export const replyDraft = (id: string) => post<{ reply: string }>(`/api/tickets/${id}/reply-draft`);
 export const solveTicket = (id: string, solution: string, replied_customer: boolean) =>
