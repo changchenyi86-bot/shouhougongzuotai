@@ -103,8 +103,8 @@ def feishu(client, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, 'feishu_app_id', 'test')
     monkeypatch.setattr(settings, 'feishu_app_secret', 'test')
     monkeypatch.setattr(settings, 'attachment_dir', str(tmp_path))
-    monkeypatch.setattr(clientmod, 'get_client', lambda: fake)
-    monkeypatch.setattr(sync, 'get_client', lambda: fake)
+    monkeypatch.setattr(clientmod, 'get_client', lambda app_id=None: fake)
+    monkeypatch.setattr(clientmod, 'client_for_chat', lambda chat_id: fake)
     directory = DirectoryFake()
     monkeypatch.setattr(sync, 'directory', directory)
     import app.channels.feishu.directory as directorymod
@@ -300,7 +300,7 @@ def test_api_send_and_recall_after_commit(feishu, client, monkeypatch):
 
 def test_media_fetch(feishu, monkeypatch):
     from app.channels.feishu import media
-    monkeypatch.setattr(media, 'get_client', lambda: feishu)
+    monkeypatch.setattr(media, 'client_for_chat', lambda chat_id: feishu)
     monkeypatch.setattr(feishu, 'download_resource', lambda *a: (b'\x89PNGdata', 'image.png'), raising=False)
     monkeypatch.setattr(settings, 'media_extract_enabled', False)
     with db.SessionLocal() as s:
@@ -401,3 +401,120 @@ def test_resume_queued_after_restart(feishu, monkeypatch):
     assert len(feishu.sent) == 1
     with db.SessionLocal() as s:
         assert s.get(SendTask, tid).status == SendStatus.SENT
+
+
+def _now_ms(**delta):
+    return str(int((datetime.now(timezone.utc) - timedelta(**delta)).timestamp() * 1000))
+
+
+class BotClient(FakeClient):
+    def __init__(self, name, open_id, chats, tenant='ours'):
+        super().__init__()
+        self.name, self.open_id, self.chats, self.tenant = name, open_id, chats, tenant
+        self.history = {}
+    def bot_info(self): return {'app_name': self.name, 'open_id': self.open_id}
+    def list_chats(self): return [{'chat_id': c, 'name': '群' + c, 'external': True} for c in self.chats]
+    def tenant_key(self): return self.tenant
+    def list_messages(self, chat_id, *args): return iter(self.history.get(chat_id, []))
+
+
+@pytest.fixture
+def two_bots(client, monkeypatch, tmp_path):
+    import app.channels.feishu.client as clientmod
+    import app.channels.feishu.directory as directorymod
+    bi, zt = BotClient('BI-小易', 'ou_bi', ['oc_bi', 'oc_both']), BotClient('平台-小帆', 'ou_zt', ['oc_zt', 'oc_both'])
+    for key, value in [('feishu_app_id', 'cli_bi'), ('feishu_app_secret', 's1'), ('feishu_app_id_2', 'cli_zt'),
+                       ('feishu_app_secret_2', 's2'), ('feishu_listen', False), ('attachment_dir', str(tmp_path))]:
+        monkeypatch.setattr(settings, key, value)
+    by_app = {'cli_bi': bi, 'cli_zt': zt, None: bi}
+    monkeypatch.setattr(clientmod, 'get_client', lambda app_id=None: by_app.get(app_id))
+    monkeypatch.setattr(clientmod, 'client_for_chat', lambda chat_id: by_app.get(clientmod.app_of_chat(chat_id)))
+    directory = DirectoryFake()
+    monkeypatch.setattr(sync, 'directory', directory)
+    monkeypatch.setattr(directorymod, 'directory', directory)
+    for key in ('bot_open_id', 'bot_name', 'tenant_key', 'last_error'):
+        monkeypatch.setitem(listener._state, key, None)
+    monkeypatch.setitem(listener._state, 'connected', False)
+    monkeypatch.setattr(listener, '_bots', {})
+    monkeypatch.setattr(sync, '_last_deep', 0.0)
+    return bi, zt
+
+
+def test_apps_from_settings(monkeypatch):
+    from app.channels.feishu import client as clientmod
+    monkeypatch.setattr(settings, 'feishu_app_id', 'a'); monkeypatch.setattr(settings, 'feishu_app_secret', 'x')
+    monkeypatch.setattr(settings, 'feishu_app_id_2', 'b'); monkeypatch.setattr(settings, 'feishu_app_secret_2', 'y')
+    monkeypatch.setattr(settings, 'feishu_app_id_3', 'c'); monkeypatch.setattr(settings, 'feishu_app_secret_3', '')
+    assert clientmod.apps() == [('a', 'x'), ('b', 'y')]
+    assert clientmod.get_client('b').app_id == 'b' and clientmod.get_client().app_id == 'a'
+    assert clientmod.get_client('c') is None
+
+
+def test_discover_poll_and_send_with_each_bot(two_bots, monkeypatch):
+    bi, zt = two_bots
+    bi.history['oc_bi'] = [{'message_id': 'om_c', 'create_time': _now_ms(minutes=1), 'msg_type': 'text',
+                            'body': {'content': '{"text":"客户问题"}'}, 'sender': {'id': 'ou_c', 'sender_type': 'user', 'tenant_key': 'cust'}},
+                           {'message_id': 'om_i', 'create_time': _now_ms(minutes=1), 'msg_type': 'text',
+                            'body': {'content': '{"text":"同事说话"}'}, 'sender': {'id': 'ou_i', 'sender_type': 'user', 'tenant_key': 'ours'}}]
+    sync.reconcile()
+    with db.SessionLocal() as s:
+        chats = {c.chat_id: c for c in s.scalars(select(FeishuChat))}
+        assert {k: (c.app_id, c.bot_in) for k, c in chats.items()} == {
+            'oc_bi': ('cli_bi', True), 'oc_both': ('cli_bi', True), 'oc_zt': ('cli_zt', True)}
+        customer = s.scalar(select(Message).where(Message.external_id == 'om_c'))
+        assert channels.ADAPTERS[Channel.FEISHU].is_customer(customer)
+        assert not channels.ADAPTERS[Channel.FEISHU].is_customer(s.scalar(select(Message).where(Message.external_id == 'om_i')))
+        assert len(s.scalars(select(Suggestion)).all()) == 1
+    st = listener.status()
+    assert st['ready'] and st['bot_names'] == 'BI-小易、平台-小帆' and st['mode'] == 'poll'
+    with db.SessionLocal() as s:
+        tid = send_queue.enqueue(s, Channel.FEISHU, 'oc_zt', '你好', [], '李四').id
+        s.commit()
+    send_queue._send_feishu(tid)
+    assert zt.sent and not bi.sent
+    with db.SessionLocal() as s:
+        msg = s.scalar(select(Message).where(Message.external_id == 'om_sent1'))
+        assert msg.sender_id == 'ou_zt' and msg.sender_name == '平台-小帆'
+
+
+def test_bot_leaves_and_other_bot_takes_over(two_bots):
+    bi, zt = two_bots
+    sync.reconcile()
+    bi.chats = ['oc_bi']
+    with db.SessionLocal() as s:
+        sync.discover(s)
+        assert s.get(FeishuChat, 'oc_both').app_id == 'cli_zt' and s.get(FeishuChat, 'oc_both').bot_in
+    zt.chats = ['oc_zt']
+    with db.SessionLocal() as s:
+        sync.discover(s)
+        chat = s.get(FeishuChat, 'oc_both')
+        assert not chat.bot_in and chat.left_at
+
+
+def test_poll_marks_recalled_and_respects_receive_allowlist(two_bots, monkeypatch):
+    bi, _ = two_bots
+    item = {'message_id': 'om_r', 'create_time': _now_ms(minutes=3), 'msg_type': 'text',
+            'body': {'content': '{"text":"要撤回的"}'}, 'sender': {'id': 'ou_c', 'sender_type': 'user', 'tenant_key': 'cust'}}
+    bi.history['oc_bi'] = [item]
+    bi.history['oc_both'] = [{**item, 'message_id': 'om_other'}]
+    monkeypatch.setattr(settings, 'feishu_receive_chats', 'oc_bi')
+    sync.reconcile()
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_r'))
+        assert s.scalar(select(Message).where(Message.external_id == 'om_other')) is None
+    bi.history['oc_bi'] = [{**item, 'deleted': True, 'body': {'content': '{"text":"This message was recalled"}'}},
+                           {**item, 'message_id': 'om_never', 'deleted': True}]
+    sync.reconcile()
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_r')).recalled_at
+        assert s.scalar(select(Message).where(Message.external_id == 'om_never')) is None
+
+
+def test_poll_errors_show_in_status(two_bots, monkeypatch):
+    bi, _ = two_bots
+    def broken():
+        raise RuntimeError('缺少权限')
+    monkeypatch.setattr(bi, 'list_chats', broken)
+    sync.reconcile()
+    st = listener.status()
+    assert not st['ready'] and 'cli_bi' in st['detail'] and '缺少权限' in st['detail']

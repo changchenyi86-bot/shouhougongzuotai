@@ -108,6 +108,14 @@ class FeishuClient:
         return self._request('POST', '/open-apis/im/v1/files', data={'file_type': kind, 'file_name': filename},
                              files={'file': (filename, data)})['data']['file_key']
 
+    def list_chats(self):
+        """机器人所在的群（含外部群）。"""
+        return list(self._pages('/open-apis/im/v1/chats', {'page_size': 100}))
+
+    def tenant_key(self):
+        """本企业的 tenant_key，用来分辨群里谁是自己人（轮询模式下没有事件头可看）。"""
+        return ((self._request('GET', '/open-apis/tenant/v2/tenant/query').get('data') or {}).get('tenant') or {}).get('tenant_key')
+
     def recall(self, message_id):
         return self._request('DELETE', f'/open-apis/im/v1/messages/{quote(message_id, safe="")}')
 
@@ -120,15 +128,50 @@ class FeishuClient:
         return response.content, header.get_filename()
 
 
-_client = None
-_client_key = None
+_clients = {}
+_clients_lock = threading.Lock()
 
 
-def get_client():
-    global _client, _client_key
-    key = (settings.feishu_app_id, settings.feishu_app_secret, settings.feishu_domain)
-    if not key[0] or not key[1]:
+def apps():
+    """配置了的机器人应用 [(app_id, app_secret)]，第一个是主应用。"""
+    pairs = [(settings.feishu_app_id, settings.feishu_app_secret),
+             (settings.feishu_app_id_2, settings.feishu_app_secret_2),
+             (settings.feishu_app_id_3, settings.feishu_app_secret_3)]
+    return [(a.strip(), b.strip()) for a, b in pairs if a and a.strip() and b and b.strip()]
+
+
+def primary_app():
+    configured = apps()
+    return configured[0][0] if configured else None
+
+
+def get_client(app_id=None):
+    """app_id 为空时给主应用；指定了但没配置的应用返回 None。"""
+    configured = apps()
+    if not configured:
         return None
-    if _client_key != key:
-        _client, _client_key = FeishuClient(*key), key
-    return _client
+    if app_id is None:
+        app_id, secret = configured[0]
+    else:
+        secret = dict(configured).get(app_id)
+        if secret is None:
+            return None
+    key = (app_id, secret, settings.feishu_domain)
+    with _clients_lock:
+        client = _clients.get(key)
+        if client is None:
+            client = _clients[key] = FeishuClient(*key)
+        return client
+
+
+def app_of_chat(chat_id):
+    from app import db
+    from app.models import FeishuChat
+    with db.SessionLocal() as session:
+        chat = session.get(FeishuChat, chat_id)
+        return chat.app_id if chat else None
+
+
+def client_for_chat(chat_id):
+    """用这个群所属的机器人应用；还没登记过的群用主应用。"""
+    return get_client(app_of_chat(chat_id))

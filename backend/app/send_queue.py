@@ -894,17 +894,18 @@ def _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, m
     from app.channels.feishu.client import get_client
     from app.channels.feishu import listener
     from app.models import FeishuChat
-    if not settings.feishu_app_id or not get_client():
+    chat = session.get(FeishuChat, group_id)
+    client = get_client(chat.app_id if chat else None)
+    if not client:
         raise SendRejected('飞书机器人没连上，请复制后手动发送（飞书渠道）')
-    if not listener.status().get('bot_open_id'):
+    if not listener.bot(chat.app_id if chat else None).get('open_id'):
         try:
-            get_client().token()
+            client.token()
         except Exception as exc:
             raise SendRejected('飞书机器人没连上，请复制后手动发送（飞书渠道）') from exc
     allowed = {x.strip() for x in settings.feishu_send_allow_chats.split(',') if x.strip()}
     if allowed and group_id not in allowed:
         raise SendRejected('飞书发送目前只开放测试群，请复制后手动发送')
-    chat = session.get(FeishuChat, group_id)
     if not chat or not chat.bot_in:
         raise SendRejected('机器人不在这个群里，请先把机器人拉进群，或复制后手动发送')
     if not content.strip() and not attachment_ids:
@@ -968,17 +969,15 @@ def _send_feishu(task_id):
         session.refresh(task)
         _sync(session, task)
         session.commit()
-        client = get_client()
         chat = session.get(FeishuChat, task.group_id)
-        state = listener.status()
+        client = get_client(chat.app_id) if chat else None
         try:
             if not client or not chat or not chat.bot_in:
                 raise ValueError('飞书未配置或机器人不在群里')
-            if not state.get('bot_open_id'):
-                info = client.bot_info()
-                state['bot_open_id'], state['bot_name'] = info.get('open_id'), info.get('app_name')
-            if not state.get('bot_open_id'):
-                raise ValueError('无法获取机器人身份')
+            me = listener.bot(chat.app_id)
+            if not me.get('open_id'):
+                raise ValueError(f"无法获取机器人身份：{me.get('error') or '未知原因'}")
+            state = {'bot_open_id': me['open_id'], 'bot_name': me.get('name')}
             parts = []
             if task.content.strip():
                 text = task.content
@@ -1063,17 +1062,22 @@ def update_feishu_recall(session, task):
 def _recall_feishu(task_id):
     from app import db
     from app.channels.feishu.client import get_client
+    from app.models import FeishuChat
     with db.SessionLocal() as session:
         task = session.get(SendTask, task_id)
         if not task or task.channel != Channel.FEISHU or task.recall_status != 'recalling':
             return
+        chat = session.get(FeishuChat, task.group_id)
+        client = get_client(chat.app_id if chat else None)
         errors = []
         for external_id in task.external_ids or []:
             msg = session.scalar(select(Message).where(Message.channel == Channel.FEISHU, Message.external_id == external_id))
             if msg and msg.recalled_at:
                 continue
             try:
-                get_client().recall(external_id)
+                if client is None:
+                    raise ValueError('飞书未配置')
+                client.recall(external_id)
                 if msg:
                     msg.recalled_at = _now()
                 session.commit()

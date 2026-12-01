@@ -2,7 +2,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from app import attachments, db
-from app.channels.feishu.client import get_client
+from app.channels.feishu.client import client_for_chat
 from app.models import Message, MessageType
 from app.config import settings
 
@@ -37,7 +37,7 @@ def fetch(message_id):
         if not msg or msg.attachment_id:
             return bool(msg)
         info = media_info(msg.raw)
-        client = get_client()
+        client = client_for_chat(msg.group_id)
         try:
             if not info or not client:
                 raise ValueError('没有可下载的内容或飞书未配置')

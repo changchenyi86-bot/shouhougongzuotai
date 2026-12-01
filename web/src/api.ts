@@ -238,6 +238,8 @@ export interface FeishuState {
   last_event_at: string | null;
   /** 上线测试期只允许往这些群发；null 是不限 */
   allow_chats: string[] | null;
+  /** listen：长连接实时收；poll：每十几秒读一次群消息（和七鱼并行） */
+  mode?: "listen" | "poll" | null;
 }
 
 /** 机器人进过的飞书群 */
@@ -247,6 +249,10 @@ export interface FeishuChat {
   external: boolean;
   /** 机器人现在还在不在群里 */
   bot_in: boolean;
+  /** 哪个机器人在这个群收发 */
+  bot_name?: string | null;
+  /** 上线测试期只收部分群的消息：false 是机器人在群里、但工作台暂时不收 */
+  receiving?: boolean;
   joined_at: string | null;
   left_at: string | null;
   last_synced_at: string | null;

@@ -328,6 +328,7 @@ function FeishuIndicator({ state }: { state: FeishuState }) {
   const text = state.ready ? `飞书机器人在线${name}` : `飞书机器人${state.detail ? `：${state.detail}` : "没连上：只能复制文字后手动发送"}`;
   const tip = [
     "飞书群的回复由机器人直接发出，不经过发送电脑",
+    state.mode === "poll" ? "和七鱼并行：每十几秒读一次群消息，比实时晚一点" : "",
     state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
     state.last_event_at ? `最近收到飞书消息：${new Date(state.last_event_at).toLocaleString()}` : "",
   ].filter(Boolean).join("\n");

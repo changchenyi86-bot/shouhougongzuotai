@@ -240,6 +240,7 @@ class FeishuStatusOut(BaseModel):
     detail: str | None
     last_event_at: datetime | None
     allow_chats: list[str] | None
+    mode: str | None = Field(default=None, description="listen：长连接实时收；poll：轮询群历史消息（和七鱼并行）")
 
 
 class SendStatusOut(BaseModel):

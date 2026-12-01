@@ -54,7 +54,8 @@ async def _poll_feishu():
             await asyncio.to_thread(reconcile)
         except Exception:
             log.exception("飞书对账失败")
-        await asyncio.sleep(max(settings.feishu_reconcile_minutes, 1) * 60)
+        await asyncio.sleep(max(settings.feishu_reconcile_minutes, 1) * 60 if settings.feishu_listen
+                            else max(settings.feishu_poll_seconds, 5))
 
 
 async def _auto_review() -> None:
@@ -163,7 +164,8 @@ async def lifespan(_: FastAPI):
     worker.submit(similar.backfill)
     evaluate.resume()  # 重启前没跑完的评测接着跑
     tasks = []
-    if settings.feishu_app_id:
+    from app.channels.feishu.client import apps as feishu_apps
+    if feishu_apps():
         listener.start()
         send_queue.resume_feishu()
         tasks.append(asyncio.create_task(_poll_feishu()))

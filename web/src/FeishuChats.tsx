@@ -62,7 +62,7 @@ export default function FeishuChats({ notify }: { notify: (text: string) => void
           <h3>飞书群</h3>
           <p className="sub">
             把飞书机器人拉进客户群，群里的消息就会进工作台，回复由机器人直接发出，不经过发送电脑。
-            拉机器人的人要是我们自己的飞书账号；机器人进群时会自动补进最近 3 天的消息。
+            拉机器人的人要是我们自己的飞书账号；机器人进群后几分钟内会出现在这里，并自动补进最近 3 天的消息。
           </p>
         </div>
       </div>
@@ -70,7 +70,8 @@ export default function FeishuChats({ notify }: { notify: (text: string) => void
         <span>机器人：</span>
         <BotState s={bot} />
         {bot?.last_event_at && <span className="muted">最近收到消息 {when(bot.last_event_at)}</span>}
-        {testOnly && <span className="badge warn">上线测试中：只往 {testOnly.size} 个测试群发，其他群只收消息</span>}
+        {bot?.mode === "poll" && <span className="muted">和七鱼并行：每十几秒读一次群消息</span>}
+        {testOnly && <span className="badge warn">上线测试中：只往 {testOnly.size} 个测试群发</span>}
       </div>
       <div className="table-wrap feishu-chats">
         <table className="t">
@@ -95,16 +96,17 @@ export default function FeishuChats({ notify }: { notify: (text: string) => void
                 </td>
                 <td>
                   {c.bot_in ? (
-                    <span className="st"><i className="st-dot online" />在群里 · {when(c.joined_at)} 进群</span>
+                    <span className="st"><i className="st-dot online" />{c.bot_name || "在群里"} · {when(c.joined_at)} 进群</span>
                   ) : (
                     <span className="st muted"><i className="st-dot off" />已移出 · {when(c.left_at)}</span>
                   )}
+                  {c.bot_in && c.receiving === false && <div className="muted note">测试期暂不收这个群的消息</div>}
                 </td>
                 <td>{c.owner?.name ?? <span className="muted">没设</span>}</td>
                 <td className="muted">{c.message_count}</td>
                 <td className="muted">{when(c.last_message_at)}</td>
                 <td className="row-actions">
-                  {c.bot_in && (
+                  {c.bot_in && c.receiving !== false && (
                     <button
                       className="link"
                       disabled={busy === c.chat_id}

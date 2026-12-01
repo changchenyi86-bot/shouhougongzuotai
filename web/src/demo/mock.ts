@@ -109,7 +109,7 @@ interface Room {
 }
 
 /** 演示里的飞书机器人：进了零售客户群（测试群），还进过一个已经被移出的群 */
-const FEISHU_BOT = "有数技术支持";
+const FEISHU_BOT = "BI-小易";
 function feishuChats(): FeishuChat[] {
   return rooms
     .filter((r) => r.group.channel === "feishu")
@@ -118,6 +118,8 @@ function feishuChats(): FeishuChat[] {
       name: r.group.group_name,
       external: r.group.is_external_group,
       bot_in: true,
+      bot_name: FEISHU_BOT,
+      receiving: true,
       joined_at: at(8, 2),
       left_at: null,
       last_synced_at: at(9, 40),
@@ -137,6 +139,20 @@ function feishuChats(): FeishuChat[] {
       last_error: null,
       message_count: 6,
       last_message_at: at(8, 30),
+      owner: null,
+    }, {
+      chat_id: "oc_zt",
+      name: "制造客户-中台交流群",
+      external: true,
+      bot_in: true,
+      bot_name: "平台-小帆",
+      receiving: false,
+      joined_at: at(8, 3),
+      left_at: null,
+      last_synced_at: null,
+      last_error: null,
+      message_count: 0,
+      last_message_at: null,
       owner: null,
     });
 }
@@ -938,7 +954,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       enabled: true,
       ready: AGENTS.some((a) => a.ready),
       agents: AGENTS.filter((a) => a.online),
-      feishu: { enabled: true, ready: true, connected: true, bot_name: FEISHU_BOT, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"] },
+      feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "poll" },
     };
   if (path === "feishu/chats") return feishuChats();
   if (/^feishu\/chats\/[^/]+\/sync$/.test(path)) return { created: 0 };
