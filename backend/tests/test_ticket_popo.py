@@ -122,7 +122,7 @@ def test_ep_filed_notifies_rd_by_popo_card(client, popo_robot):
     assert card['title'].startswith('【工单请处理】【测试客户】') and card['state'] == 'closed' and card['options'] == []
     assert '打开报表报 500' in card['body'] and '排查原因' in card['body'] and 'LTS9.26' in card['body']
     assert '[Ticket-44957](https://overmind-project.netease.com/v2/my_workbench/ticketdetail/Ticket-44957)' in card['body']
-    assert t['number'] in card['result']
+    assert card['result'].startswith('售后对接人：') and t['number'] not in card['result'] and '工作台工单' not in card['result']
     assert 'https://overmind-project.netease.com/v2/my_workbench/ticketdetail/Ticket-44957' in body['message']['options']['compatibleMessage']
     assert client.get('/api/tickets/options').json()['rd_contacts'] == ['zhangsan@corp.netease.com']
     # 再通知一次（换个人）
