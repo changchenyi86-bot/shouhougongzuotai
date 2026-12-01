@@ -555,7 +555,7 @@ def ep_customers(ticket_id: uuid.UUID, q: str = "", staff: Staff = Depends(auth.
     if reason:
         raise HTTPException(422, reason)
     try:
-        return catalog.customers(ep_submit.ROUTES[ticket.product], q, staff.email)
+        return catalog.customers(ep_submit.ROUTES[ticket.product], q, ep_submit.company_email(staff))
     except (catalog.EpApiError, ep_client.EpError) as exc:
         raise HTTPException(422, ep_client.safe(str(exc))) from None
 

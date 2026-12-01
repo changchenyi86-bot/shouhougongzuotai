@@ -331,3 +331,24 @@ def test_manual_change_does_not_sync_old_ep_id(client, fake_ep):
     client.post(f"/api/tickets/{s['id']}/ep", json={'ep_number': 'Advise-77'})
     with db.SessionLocal() as session:
         assert session.get(Ticket, UUID(s['id'])).ep_id is None
+
+
+def test_sso_email_fallback_and_follow_up(client, fake_ep):
+    from app.models import SsoAccount
+    me = UUID(client.get('/api/auth/me').json()['id'])
+    t = new_ticket(client, module='后台管理', kind='follow_up')
+    with db.SessionLocal() as session:
+        session.get(Staff, me).email = None
+        session.commit()
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert not f['supported'] and '公司邮箱' in f['reason']
+    # 团队设置没填邮箱：用绑定的公司账号的邮箱
+    with db.SessionLocal() as session:
+        session.add(SsoAccount(subject='lisi', staff_id=me, email='LiSi@corp.netease.com'))
+        session.commit()
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['supported'] and f['submitter_email'] == 'lisi@corp.netease.com'
+    r = submit(client, t)
+    assert r.status_code == 200, r.text
+    assert fake_ep['created']['submitEmail'] == 'lisi@corp.netease.com'
+    assert all(kw.get('email') in (None, 'lisi@corp.netease.com') for _, _, kw in fake_ep['calls'])

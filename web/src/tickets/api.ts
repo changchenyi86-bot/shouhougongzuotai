@@ -424,7 +424,8 @@ export async function submitEp(id: string, body: EpSubmitBody): Promise<EpSubmit
   if (res.status === 409 && typeof detail === "object" && Array.isArray(detail.duplicates)) {
     return { kind: "duplicates", items: detail.duplicates as EpDuplicate[] };
   }
-  if (res.status === 202 || (res.ok && obj.state === "unknown")) return { kind: "unknown" };
+  // 网关等太久断开（502/504）时后台其实还在提，按结果不明处理，免得重复提交
+  if (res.status === 202 || res.status === 502 || res.status === 504 || (res.ok && obj.state === "unknown")) return { kind: "unknown" };
   if (!res.ok) {
     const msg = typeof detail === "string" ? detail : Array.isArray(obj.detail) ? "填写的内容不对" : String(detail.message ?? res.status);
     throw new Error(msg);

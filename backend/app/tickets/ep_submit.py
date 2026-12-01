@@ -9,7 +9,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
@@ -36,9 +35,23 @@ def url(number):
     return f'https://overmind-project.netease.com/v2/my_workbench/ticketdetail/{number}'
 
 
+EMAIL_RE = re.compile(r'[^\s@]+@(?:corp\.)?netease\.com', re.I)
+
+
+def company_email(staff):
+    """同事的公司邮箱：团队设置里填的优先，没填用绑定的公司账号的邮箱。"""
+    if staff is None:
+        return None
+    sso = getattr(staff, 'sso_account', None)
+    for value in (staff.email, sso.email if sso else None):
+        if value and EMAIL_RE.fullmatch(value.strip()):
+            return value.strip().lower()
+    return None
+
+
 def available(session, ticket, staff):
-    if ticket.kind != 'rd_support':
-        return '产品建议暂时手工提' if ticket.kind == 'suggestion' else '仅支持研发支持工单'
+    if ticket.kind == 'suggestion':
+        return '产品建议暂时手工提'
     if ticket.product not in ROUTES:
         return '产品未配置 EP 工单路由'
     if settings.ep_transport == 'off':
@@ -46,8 +59,8 @@ def available(session, ticket, staff):
     if settings.ep_transport == 'agent' and not session.scalar(select(SendAgent.agent_id).where(
             SendAgent.ep_seen_at >= now() - timedelta(seconds=60)).limit(1)):
         return '发送电脑不在线'
-    if not staff.email or not re.fullmatch(r'[^\s@]+@(?:corp\.)?netease\.com', staff.email.strip(), re.I):
-        return '先在团队设置填公司邮箱'
+    if not company_email(staff):
+        return '先在团队设置填你的公司邮箱'
     return None
 
 
@@ -85,13 +98,13 @@ def form(session, ticket, staff, refresh=False):
         return {'supported': False, 'reason': reason, 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
     sp = ROUTES[ticket.product]
     try:
-        modules = catalog.modules(sp, staff.email, refresh)
-        fields = catalog.ticket_fields(sp, staff.email, refresh)
+        modules = catalog.modules(sp, company_email(staff), refresh)
+        fields = catalog.ticket_fields(sp, company_email(staff), refresh)
         matches = [m for m in modules if m['name'] == ticket.module]
         if ticket.product == '有数BI' and ticket.module in ('前端', '后端', '其他'):
             matches = []
         module = matches[0] if len(matches) == 1 else None
-        customers = catalog.customers(sp, ticket.customer, staff.email, refresh)
+        customers = catalog.customers(sp, ticket.customer, company_email(staff), refresh)
         exact = [c for c in customers if c['label'] == ticket.customer]
         selected = exact[0] if len(exact) == 1 else None
         vf = fields.get('version')
@@ -109,7 +122,7 @@ def form(session, ticket, staff, refresh=False):
             if not value:
                 missing.append(label)
         return {'supported': True, 'reason': None, 'target': {'sub_product_id': sp, 'name': TARGET_NAMES[sp], 'kind': '工单'},
-                'submitter_email': staff.email, 'title': ticket.title, 'priority': ticket.priority, 'level': LEVELS.get(ticket.priority),
+                'submitter_email': company_email(staff), 'title': ticket.title, 'priority': ticket.priority, 'level': LEVELS.get(ticket.priority),
                 'modules': modules, 'module_id': module['id'] if module else None, 'handler_email': handler,
                 'customer': {'query': ticket.customer, 'options': customers, 'selected': selected},
                 'version': {'mode': mode, 'value': ticket.customer_version, 'options': versions, 'selected_id': version_id},
@@ -155,7 +168,7 @@ def upload(session, ticket, staff):
         if a.is_image and (a.size > 10 * 1024 * 1024 or len(images) >= 10):
             warnings.append(f'{a.filename}：超过 10 MB 或图片数量超过 10 张，已跳过')
             continue
-        result = catalog.call('POST', '/api/upload', email=staff.email, purpose='上传工单附件', files=[{
+        result = catalog.call('POST', '/api/upload', email=company_email(staff), purpose='上传工单附件', files=[{
             'field': 'file', 'filename': a.filename, 'content_type': a.mime, 'attachment_id': str(a.id)}]) or {}
         address = result.get('url')
         if not address:
@@ -305,8 +318,8 @@ def submit(session, ticket, staff, body):
     ticket_id = ticket.id
     try:
         sp = ROUTES[ticket.product]
-        fields = catalog.ticket_fields(sp, staff.email)
-        modules = catalog.modules(sp, staff.email)
+        fields = catalog.ticket_fields(sp, company_email(staff))
+        modules = catalog.modules(sp, company_email(staff))
         if body.module_id not in [m['id'] for m in modules]:
             raise HTTPException(422, '请选择有效的 EP 模块')
         customer = [x for x in fields['customer']['options'] if x['id'] == body.customer_id and x['label'] == body.customer_label]
@@ -320,7 +333,7 @@ def submit(session, ticket, staff, body):
                 raise HTTPException(422, '请选择发现版本')
         elif not (body.version_text or '').strip():
             raise HTTPException(422, '请填写发现版本')
-        matches = duplicates(ticket, staff.email)
+        matches = duplicates(ticket, company_email(staff))
         if matches and not body.ignore_duplicates:
             ticket.ep_submit_state = None
             session.commit()
@@ -328,25 +341,25 @@ def submit(session, ticket, staff, body):
         images, files, warnings = upload(session, ticket, staff)
         values = custom_values(fields, body.customer_id, body.customer_label, description(ticket, images), (body.version_text or '').strip())
         payload = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
-                   'responseEmail': handler, 'submitEmail': staff.email, 'projectId': 0, 'customFieldValues': values}
+                   'responseEmail': handler, 'submitEmail': company_email(staff), 'projectId': 0, 'customFieldValues': values}
         if files:
             payload['attachments'] = json.dumps(files, ensure_ascii=False)
         if mode == 'select':
             payload['findVersionId'] = body.version_id
         context = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
                    'images': len(images), 'customer_id': body.customer_id, 'description_id': fields['description']['id'],
-                   'customer_field_id': fields['customer']['id'], 'email': staff.email, 'handler': handler,
+                   'customer_field_id': fields['customer']['id'], 'email': company_email(staff), 'handler': handler,
                    'actor_id': str(staff.id), 'notify': body.notify}
         ticket.ep_submit_context = context
         session.commit()
         sent = True
         try:
-            ep_id = catalog.call('POST', '/api/ticket/add', email=staff.email, json=payload, purpose='创建研发工单')
+            ep_id = catalog.call('POST', '/api/ticket/add', email=company_email(staff), json=payload, purpose='创建研发工单')
         except catalog.EpApiError as exc:
             # 只有 EP 明确拒绝版本必填时，才补 0 重试；超时等不重试。
             if mode == 'text' and ('findVersionId' in exc.msg or '发现版本' in exc.msg) and ('必填' in exc.msg or '不能为空' in exc.msg):
                 payload['findVersionId'] = 0
-                ep_id = catalog.call('POST', '/api/ticket/add', email=staff.email, json=payload, purpose='创建研发工单')
+                ep_id = catalog.call('POST', '/api/ticket/add', email=company_email(staff), json=payload, purpose='创建研发工单')
             else:
                 raise
         if isinstance(ep_id, bool) or not str(ep_id).isdigit() or int(ep_id) <= 0:
@@ -380,8 +393,8 @@ def sync_email(session, ticket):
     """查 EP 用谁的邮箱：一键提单时的提交人，手工回填的用处理人。"""
     email = (ticket.ep_submit_context or {}).get('email')
     if not email and ticket.assignee_id:
-        email = (session.get(Staff, ticket.assignee_id) or SimpleNamespace(email=None)).email
-    return email if email and re.fullmatch(r'[^\s@]+@(?:corp\.)?netease\.com', email.strip(), re.I) else None
+        email = company_email(session.get(Staff, ticket.assignee_id))
+    return email if email and EMAIL_RE.fullmatch(email.strip()) else None
 
 
 def sync_state(session, ticket):
