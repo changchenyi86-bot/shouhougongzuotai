@@ -1,5 +1,6 @@
 // 演示模式：不连后台，接口全部用内置的假数据应答，只用来看界面效果。
 import type {
+  FeishuChat,
   AdoptionRow,
   Attachment,
   Candidate,
@@ -105,6 +106,45 @@ interface Room {
   items: InboxItem[];
   outbox: SendTask[];
   ends: ConversationEnd[];
+}
+
+/** 演示里的飞书机器人：进了零售客户群（测试群），还进过一个已经被移出的群 */
+const FEISHU_BOT = "有数技术支持";
+function feishuChats(): FeishuChat[] {
+  return rooms
+    .filter((r) => r.group.channel === "feishu")
+    .map((r): FeishuChat => ({
+      chat_id: r.group.group_id,
+      name: r.group.group_name,
+      external: r.group.is_external_group,
+      bot_in: true,
+      joined_at: at(8, 2),
+      left_at: null,
+      last_synced_at: at(9, 40),
+      last_error: null,
+      message_count: r.group.message_count,
+      last_message_at: r.group.last_message_at,
+      owner: r.group.owner,
+    }))
+    .concat({
+      chat_id: "oc_left",
+      name: "物流客户-知数试用群",
+      external: true,
+      bot_in: false,
+      joined_at: at(8, 5),
+      left_at: at(8, 40),
+      last_synced_at: at(8, 40),
+      last_error: null,
+      message_count: 6,
+      last_message_at: at(8, 30),
+      owner: null,
+    });
+}
+
+/** 由谁发：企业微信按组选发送号，飞书是机器人 */
+function senderFor(r: Room, agentId: unknown) {
+  if (r.group.channel === "feishu") return { agent_id: "feishu-bot", label: `飞书机器人（${FEISHU_BOT}）` };
+  return r.group.channel === "wecom" ? routeFor(r.group.group_id, agentId) : null;
 }
 
 function room(channel: Channel, id: string, name: string | null, external: boolean, total: number): Room {
@@ -894,7 +934,14 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   if (path === "updates") return { version: "demo" };
 
   if (path === "send/status")
-    return { enabled: true, ready: AGENTS.some((a) => a.ready), agents: AGENTS.filter((a) => a.online) };
+    return {
+      enabled: true,
+      ready: AGENTS.some((a) => a.ready),
+      agents: AGENTS.filter((a) => a.online),
+      feishu: { enabled: true, ready: true, connected: true, bot_name: FEISHU_BOT, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"] },
+    };
+  if (path === "feishu/chats") return feishuChats();
+  if (/^feishu\/chats\/[^/]+\/sync$/.test(path)) return { created: 0 };
   if (path === "send/agents") return AGENTS;
   if (path === "send/accounts") return SEND_ACCOUNTS;
   if (path === "send/route" && method === "GET") return routeOf(query.get("group_id") ?? "");
@@ -1016,7 +1063,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "conversations/send") {
     const r = rooms.find((x) => x.group.group_id === data.group_id)!;
-    const by = r.group.channel === "wecom" ? routeFor(r.group.group_id, data.agent_id) : null;
+    const by = senderFor(r, data.agent_id);
     const s = typeof data.suggestion_id === "string" ? findSuggestion(data.suggestion_id) : undefined;
     if (s) handled(s, "adopted").final_content = String(data.content ?? "");
     const mentions = (data.mentions as SendTask["mentions"]) ?? [];
@@ -1204,7 +1251,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     const found = findTask(hit[1])!;
     const { room: r, task } = found;
     if (hit[2] === "resend") {
-      const by = r.group.channel === "wecom" ? routeFor(r.group.group_id, data.agent_id) : null;
+      const by = senderFor(r, data.agent_id);
       task.status = "queued";
       task.error = null;
       if (by) Object.assign(task, { agent_id: by.agent_id, agent_label: by.label, assigned_agent: by.agent_id });

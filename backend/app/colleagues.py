@@ -74,7 +74,17 @@ def candidates(session: Session, limit: int = 50) -> list[dict]:
     out = []
     for channel, sender_id, name, groups, count, last in rows:
         key = (Channel(channel).value, sender_id)
-        if key in listed or not is_external_user(sender_id):
+        if key in listed:
+            continue
+        if channel == Channel.WECOM:
+            customer = is_external_user(sender_id)
+        elif channel == Channel.FEISHU:
+            from app.channels.feishu import is_internal
+            samples = session.scalars(select(Message).where(Message.channel == channel, Message.sender_id == sender_id)).all()
+            customer = any(not is_internal(m.raw, sender_id) for m in samples)
+        else:
+            customer = False
+        if not customer:
             continue
         name = name or ""
         hint = next((h for h in NAME_HINTS if h in name), None)

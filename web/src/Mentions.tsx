@@ -150,7 +150,7 @@ export function MentionMenu(props: {
                 <span className="nm">{m.name}</span>
                 <span className={`src-tag ${m.kind}`}>{SOURCE[m.kind]}</span>
                 {m.duplicate && (
-                  <span className="dup-tag" title="群里还有人叫这个名字，发送电脑分不清时会按普通文字 @，对方收不到提醒">
+                  <span className="dup-tag" title="群里还有人叫这个名字，注意别选错人（企业微信里发送电脑分不清时会按普通文字 @，对方收不到提醒）">
                     有同名
                   </span>
                 )}

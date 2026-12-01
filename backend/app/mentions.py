@@ -22,6 +22,9 @@ class MentionError(ValueError):
 
 
 def _kind(channel: Channel, user_id: str) -> str:
+    if channel == Channel.FEISHU:
+        from app.channels.feishu import is_internal
+        return "internal" if is_internal(None, user_id) else "external"
     if channel == Channel.WECOM:
         from app.channels.wecom.archive import sender_kind
 
@@ -30,6 +33,9 @@ def _kind(channel: Channel, user_id: str) -> str:
 
 
 def _directory_members(channel: Channel, group_id: str) -> dict[str, str]:
+    if channel == Channel.FEISHU:
+        from app.channels.feishu.directory import directory
+        return directory.members(group_id)
     if channel != Channel.WECOM:
         return {}
     from app.channels.wecom.archive import get_syncer
@@ -81,6 +87,12 @@ def group_members(session: Session, channel: Channel, group_id: str,
     members = []
     for user_id, name in names.items():
         kind = _kind(channel, user_id)
+        if channel == Channel.FEISHU and kind != "internal":
+            from app.channels.feishu import is_internal
+            recent = session.scalar(select(Message).where(Message.channel == channel, Message.group_id == group_id,
+                                                           Message.sender_id == user_id).order_by(Message.sent_at.desc()).limit(1))
+            if recent and is_internal(recent.raw, user_id):
+                kind = "internal"
         members.append(MemberOut(id=user_id, name=name, kind=kind, customer=kind != "internal",
                                  last_spoke_at=last.get(user_id), duplicate=counts[name] > 1))
     members.sort(key=lambda m: (m.last_spoke_at is None, -(m.last_spoke_at.timestamp() if m.last_spoke_at else 0),

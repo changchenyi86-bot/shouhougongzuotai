@@ -232,10 +232,21 @@ class ResendIn(BaseModel):
     agent_id: str | None = Field(default=None, max_length=64)
 
 
+class FeishuStatusOut(BaseModel):
+    enabled: bool
+    ready: bool
+    connected: bool
+    bot_name: str | None
+    detail: str | None
+    last_event_at: datetime | None
+    allow_chats: list[str] | None
+
+
 class SendStatusOut(BaseModel):
     enabled: bool = Field(description="服务端是否配置了发送程序口令")
     ready: bool = Field(description="是否有在线且企业微信已登录的发送程序")
     agents: list[AgentOut]
+    feishu: FeishuStatusOut | None = None
 
 
 class MemberOut(BaseModel):

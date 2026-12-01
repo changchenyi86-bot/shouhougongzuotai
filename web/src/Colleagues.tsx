@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  CHANNEL_LABEL,
   addColleague,
   fetchColleagueCandidates,
   fetchColleagues,
@@ -7,6 +8,10 @@ import {
   type ColleagueAccount,
   type ColleagueCandidate,
 } from "./api";
+
+/** 企业微信以外的渠道标一下（飞书里同事用的别的企业的飞书号） */
+const ChannelTag = ({ channel }: { channel: keyof typeof CHANNEL_LABEL }) =>
+  channel === "wecom" ? null : <span className={`tag ${channel}`}>{CHANNEL_LABEL[channel]}</span>;
 
 const shortId = (id: string) => `${id.slice(0, 6)}…${id.slice(-4)}`;
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" }) : "");
@@ -63,7 +68,7 @@ export default function Colleagues({ notify }: { notify: (text: string) => void 
           <div>
             <h3>同事的个人微信 {list.length} 个</h3>
             <p className="sub">
-              有的同事用个人微信在客户群里回复，工作台分不出来，会把他们当成客户。名单上的账号按我方处理：不给他们的话生成 AI 建议，他们发的回复算作「已回」。
+              有的同事用个人微信（飞书群里是别的企业的飞书号）在客户群里回复，工作台分不出来，会把他们当成客户。名单上的账号按我方处理：不给他们的话生成 AI 建议，他们发的回复算作「已回」。
             </p>
           </div>
         </div>
@@ -80,7 +85,7 @@ export default function Colleagues({ notify }: { notify: (text: string) => void 
             <tbody>
               {list.map((a) => (
                 <tr key={`${a.channel}:${a.sender_id}`}>
-                  <td>{a.name || <span className="muted">没有名字</span>}</td>
+                  <td>{a.name || <span className="muted">没有名字</span>} <ChannelTag channel={a.channel} /></td>
                   <td className="muted">{shortId(a.sender_id)}</td>
                   <td className="muted">{a.added_by ?? ""} {day(a.created_at)}</td>
                   <td className="row-actions">
@@ -115,7 +120,7 @@ export default function Colleagues({ notify }: { notify: (text: string) => void 
               {cands.map((c) => (
                 <tr key={`${c.channel}:${c.sender_id}`}>
                   <td>
-                    {c.name || <span className="muted">没有名字</span>}
+                    {c.name || <span className="muted">没有名字</span>} <ChannelTag channel={c.channel} />
                     <div className="muted">{shortId(c.sender_id)}</div>
                   </td>
                   <td>{c.reason}</td>

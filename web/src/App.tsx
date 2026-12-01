@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type Channel, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type Channel, type FeishuState, type SendState, type Staff } from "./api";
 import Conversations from "./Conversations";
 import EvalPage from "./EvalPage";
 import KnowledgePage from "./KnowledgePage";
@@ -262,7 +262,12 @@ export default function App() {
       <main>
         <header>
           <h2>{current}</h2>
-          {current === "会话" && sendState?.enabled && <SendIndicator state={sendState} />}
+          {current === "会话" && sendState && (sendState.enabled || sendState.feishu?.enabled) && (
+            <div className="send-indicators">
+              {sendState.enabled && <SendIndicator state={sendState} />}
+              {sendState.feishu?.enabled && <FeishuIndicator state={sendState.feishu} />}
+            </div>
+          )}
           <div className="header-tools">
             <div className="theme-switch" role="radiogroup" aria-label="界面风格" title="切换界面风格">
               {THEMES.map((t) => (
@@ -293,7 +298,7 @@ export default function App() {
         <div className={`page ${current === "会话" ? "" : "hidden"}`}>
           <Conversations
             me={me}
-            canAutoSend={(c) => c === "wecom" && !!sendState?.ready}
+            canAutoSend={(c) => (c === "wecom" ? !!sendState?.ready : c === "feishu" ? !!sendState?.feishu?.ready : false)}
             notify={notify}
             onOpenKnowledge={() => setPage("知识库")}
             onKnowledgeChanged={loadCounts}
@@ -314,6 +319,23 @@ export default function App() {
       </main>
       {toast && <div className="toast">{toast}</div>}
     </div>
+  );
+}
+
+/** 飞书机器人连没连上：连着就能在工作台里直接发到飞书群 */
+function FeishuIndicator({ state }: { state: FeishuState }) {
+  const name = state.bot_name ? `（${state.bot_name}）` : "";
+  const text = state.ready ? `飞书机器人在线${name}` : `飞书机器人${state.detail ? `：${state.detail}` : "没连上：只能复制文字后手动发送"}`;
+  const tip = [
+    "飞书群的回复由机器人直接发出，不经过发送电脑",
+    state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
+    state.last_event_at ? `最近收到飞书消息：${new Date(state.last_event_at).toLocaleString()}` : "",
+  ].filter(Boolean).join("\n");
+  return (
+    <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
+      <i />
+      {text}
+    </span>
   );
 }
 

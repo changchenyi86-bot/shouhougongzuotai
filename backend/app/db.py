@@ -55,7 +55,7 @@ _NEW_COLUMNS = {
                     "extracted_at": "TIMESTAMP WITH TIME ZONE"},
     "messages": {"attachment_id": "UUID REFERENCES attachments(id) ON DELETE SET NULL", "media_error": "TEXT",
                  "recalled_at": "TIMESTAMP WITH TIME ZONE"},
-    "send_tasks": {"attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT", "assigned_agent": "VARCHAR(64)",
+    "send_tasks": {"external_ids": "JSON", "attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT", "assigned_agent": "VARCHAR(64)",
                    "team_id": "UUID", "tried_agents": "JSON", "handoff": "TEXT",
                    "recall_status": "VARCHAR(16)", "recall_by": "VARCHAR(64)", "recall_error": "TEXT",
                    "recall_deadline": "TIMESTAMP WITH TIME ZONE", "recall_requested_at": "TIMESTAMP WITH TIME ZONE",

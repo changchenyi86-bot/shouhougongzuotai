@@ -405,6 +405,12 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .send-indicator.on { color: var(--ok); }
 .send-indicator.on i { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .send-indicator-more { color: var(--warn); font-size: 12px; }
+/* 团队设置 · 飞书群：机器人状态一行 */
+.feishu-bot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 13px; }
+.feishu-chats .group-cell > .ext, .feishu-chats .group-cell > .badge { margin-left: 6px; }
+/* 企业微信发送电脑、飞书机器人各一个，并排放在标题右边 */
+.send-indicators { display: flex; gap: 8px; min-width: 0; margin-left: 14px; margin-right: auto; }
+.send-indicators .send-indicator { margin: 0; white-space: nowrap; }
 
 /* ============ 标签、徽标 ============ */
 .tag, .ext {
@@ -1655,6 +1661,8 @@ mark.mention {
   .chat-list { padding: 10px 14px 16px; }
   .ai-panel { max-height: 30vh; }
   .composer-bar { flex-wrap: wrap; }
+  .send-indicators { flex-wrap: wrap; margin-left: 0; }
+  .send-indicators .send-indicator { white-space: normal; height: auto; min-height: 28px; }
   .bubble, .outbox-status, .outbox .confirm-send { max-width: 85%; }
   .bubble-line { max-width: calc(85% + 30px); }
   .bubble-row { gap: 8px; }

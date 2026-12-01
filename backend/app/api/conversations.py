@@ -400,6 +400,8 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc
     session.commit()
+    if task.channel == Channel.FEISHU:
+        send_queue.kick_feishu(task.id)
     if sug is not None:
         worker.submit(reflow.after_reply, sug.id)
     return task_out(session, task)
@@ -448,13 +450,15 @@ def end_conversation(body: EndIn, staff: Staff = Depends(current_staff),
 def fetch_media(message_id: uuid.UUID, staff: Staff = Depends(current_staff),
                 session: Session = Depends(get_session)) -> Message:
     """重新下载客户发的图片或文件（之前下载失败时）。"""
-    from app.channels.wecom import media
-
     msg = session.get(Message, message_id)
     if msg is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "消息不存在")
     routing.ensure_access(session, staff, msg.channel, msg.group_id)
-    if msg.channel != Channel.WECOM or not media.wants_media(msg):
+    if msg.channel == Channel.FEISHU:
+        from app.channels.feishu import media
+    else:
+        from app.channels.wecom import media
+    if msg.channel not in (Channel.WECOM, Channel.FEISHU) or not media.wants_media(msg):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "这条消息没有可下载的图片或文件")
     media.fetch(msg.id)
     session.expire_all()
