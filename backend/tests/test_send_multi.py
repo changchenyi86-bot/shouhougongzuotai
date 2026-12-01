@@ -196,7 +196,7 @@ def test_retry_keeps_each_agents_throttle(multi, monkeypatch):
 def test_directory_member_ids_include_unnamed():
     from app.channels.wecom.directory import GroupDirectory
     d = GroupDirectory('corp', 'archive', 'contact')
-    d._post = lambda tokens, path, body, client=None: (
+    d._post = lambda tokens, path, body, client=None, invalid=None: (
         {'group_chat': {'member_list': [{'userid': 'employee'}, {'userid': 'client', 'name': '客户'}]}}
         if path.startswith('externalcontact') else {'members': [{'memberid': 'inside'}]})
     assert d.member_ids('external') == {'employee', 'client'}

@@ -303,6 +303,46 @@ def test_group_directory_contact_lookups_use_proxy_client():
     assert d.lookup("wrINT") == GroupInfo("售后内部群", False)
 
 
+def test_invalid_group_id_is_not_retried_every_10_minutes(monkeypatch):
+    """两个接口都说群 id 无效（联调假数据、已解散的群）：按查询成功一样缓存 1 天，不每 10 分钟重查、重报错。"""
+    import httpx
+
+    from app.channels.wecom import directory as dirmod
+    from app.channels.wecom.directory import GroupDirectory
+
+    calls = []
+    codes = {"/cgi-bin/externalcontact/groupchat/get": 40050, "/cgi-bin/msgaudit/groupchat/get": 301039}
+
+    def h(request: httpx.Request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/gettoken"):
+            return httpx.Response(200, json={"errcode": 0, "access_token": "tk", "expires_in": 7200})
+        return httpx.Response(200, json={"errcode": codes[request.url.path], "errmsg": "bad id"})
+
+    clock = [1000.0]
+    monkeypatch.setattr(dirmod.time, "time", lambda: clock[0])
+    c = httpx.Client(transport=httpx.MockTransport(h))
+    d = GroupDirectory(CORP, "archive-secret", "contact-secret", client=c, contact_client=c)
+    assert d.lookup("e2e-test-room-01") == GroupInfo(None, None)
+    asked = len(calls)
+    clock[0] += 3600  # 1 小时后不重查
+    d.lookup("e2e-test-room-01")
+    assert len(calls) == asked
+    clock[0] += 86400  # 过了 1 天再查一次
+    d.lookup("e2e-test-room-01")
+    assert len(calls) > asked
+
+    # 只是一时查不到（比如 IP 不在可信名单里）的，仍按 10 分钟重试
+    codes["/cgi-bin/externalcontact/groupchat/get"] = 60020
+    calls.clear()
+    d = GroupDirectory(CORP, "archive-secret", "contact-secret", client=c, contact_client=c)
+    d.lookup("wrX")
+    asked = len(calls)
+    clock[0] += 601
+    d.lookup("wrX")
+    assert len(calls) > asked
+
+
 def test_backfill_group_names(client):
     """当时没查到群名的群，之后查得到时补上。"""
     class Directory:
