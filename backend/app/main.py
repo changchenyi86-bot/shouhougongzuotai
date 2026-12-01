@@ -23,6 +23,7 @@ from app.models import EvalCase, EvalRun, SyncCursor
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
 from app.api import repurchase, popo_relay, internal_ops, tickets, ep
+from app.renewals import api as renewals_api
 from app.ep import queue as ep_queue
 from app.db import init_db
 from app.tickets import sweep as ticket_sweep
@@ -223,6 +224,7 @@ app.include_router(usage.router)
 app.include_router(customers_api.router)
 app.include_router(ops.router)
 app.include_router(repurchase.router)
+app.include_router(renewals_api.router)
 app.include_router(popo_relay.router)
 app.include_router(internal_ops.router)
 app.include_router(sending.agent_router)
