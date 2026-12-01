@@ -1195,7 +1195,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   }
 
   if (path === "tickets" || path.startsWith("tickets/")) {
-    const out = handleTickets(path, query, method, data);
+    const out = handleTickets(path, query, method, data, (id) => uploaded.get(id));
     if (out !== undefined) return out;
   }
 

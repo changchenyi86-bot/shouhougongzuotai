@@ -2,7 +2,18 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { fetchStaff, type Staff } from "../api";
 import CopyButton, { copyText } from "../CopyButton";
-import { fetchEpDraft, fileEp, STATUS_LABEL, TODO_RE, type EpDraft, type Sla, type TicketDetail, type TicketStatus } from "./api";
+import {
+  fetchEpDraft,
+  fetchTicketOptions,
+  fileEp,
+  STATUS_LABEL,
+  TODO_RE,
+  type EpDraft,
+  type Sla,
+  type TicketDetail,
+  type TicketOptions,
+  type TicketStatus,
+} from "./api";
 
 export function StatusChip({ status, epStatus }: { status: TicketStatus; epStatus?: string | null }) {
   return (
@@ -132,7 +143,7 @@ export function EpDialog({
   onEdit,
   onFiled,
 }: {
-  ticket: Pick<TicketDetail, "id" | "number" | "kind" | "ep_number">;
+  ticket: Pick<TicketDetail, "id" | "number" | "kind" | "ep_number" | "rd_contact">;
   notify: (t: string) => void;
   onClose: () => void;
   /** 去工单里补齐缺项 */
@@ -142,12 +153,15 @@ export function EpDialog({
   const [draft, setDraft] = useState<EpDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [number, setNumber] = useState(ticket.ep_number ?? "");
+  const [rd, setRd] = useState(ticket.rd_contact ?? "");
+  const [options, setOptions] = useState<TicketOptions | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     fetchEpDraft(ticket.id)
       .then(setDraft)
       .catch((e: Error) => setError(e.message));
+    fetchTicketOptions().then(setOptions).catch(() => {});
   }, [ticket.id]);
 
   const copyAll = async () => {
@@ -160,8 +174,15 @@ export function EpDialog({
     if (!number.trim()) return;
     setBusy(true);
     try {
-      const t = await fileEp(ticket.id, number.trim());
-      notify(`已记下 EP 单号 ${t.ep_number}，工单转为「等研发」`);
+      const t = await fileEp(ticket.id, number.trim(), rd.trim());
+      const n = t.notify;
+      notify(
+        !n
+          ? `已记下 EP 单号 ${t.ep_number}，工单转为「等研发」`
+          : n.ok
+            ? `已记下 EP 单号 ${t.ep_number}，泡泡已通知研发 ${n.to}`
+            : `已记下 EP 单号 ${t.ep_number}，但泡泡通知没发出去：${n.error}。可以在工单详情里再通知一次`,
+      );
       onFiled(t);
     } catch (e) {
       notify(`保存失败：${(e as Error).message}`);
@@ -232,8 +253,19 @@ export function EpDialog({
                 在 EP 提完后，把单号贴回来
                 <input value={number} placeholder="如 Ticket-44957" onChange={(e) => setNumber(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
               </label>
-              <button className="primary" disabled={busy || !number.trim()} onClick={save}>记下单号</button>
+              {options?.popo_ready && (
+                <label>
+                  研发接口人（选填）
+                  <RdInput value={rd} onChange={setRd} contacts={options.rd_contacts ?? []} onEnter={save} />
+                </label>
+              )}
+              <button className="primary" disabled={busy || !number.trim()} onClick={save}>
+                {busy ? "保存中…" : options?.popo_ready && rd.trim() ? "记下单号并通知研发" : "记下单号"}
+              </button>
             </div>
+            {options?.popo_ready && (
+              <p className="muted tk-hint">填了研发接口人，记下单号后「智能客服运营」机器人会在泡泡里给他发一张工单卡片：标题、客户和版本、现象、诉求和 EP 链接。</p>
+            )}
           </>
         )}
         <div className="dialog-actions">
@@ -241,5 +273,39 @@ export function EpDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/** 研发的泡泡账号：写邮箱前缀就行，最近通知过的人可以直接选 */
+export function RdInput({
+  value,
+  onChange,
+  contacts,
+  onEnter,
+  autoFocus,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  contacts: string[];
+  onEnter?: () => void;
+  autoFocus?: boolean;
+}) {
+  const id = useMemo(() => `rd-contacts-${Math.random().toString(36).slice(2, 8)}`, []);
+  return (
+    <>
+      <input
+        value={value}
+        list={id}
+        autoFocus={autoFocus}
+        placeholder="泡泡账号，如 zhangsan 或 zhangsan@corp.netease.com"
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && onEnter?.()}
+      />
+      <datalist id={id}>
+        {contacts.map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+    </>
   );
 }

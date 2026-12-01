@@ -2,13 +2,14 @@
 import json
 import logging
 import re
+import time
 from datetime import timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from app import customers, routing
-from app.ai import embedding, products, similar, usage
+from app.ai import embedding, media, products, similar, usage
 from app.ai.llm import get_provider
 from app.channels import ADAPTERS
 from app.config import settings
@@ -73,6 +74,24 @@ def _duplicates(session, staff, title, body, product, channel, group_id):
         item["reason"] = "同一个群的未结工单" if ticket in same_group else "同产品、问题描述相近"
         output.append(item)
     return output
+
+
+# 建工单时同事自己附的截图（上传时已在后台开始识别）：AI 整理前最多等这么久，等不到就先按文字整理
+UPLOAD_WAIT_SECONDS = 40
+UPLOAD_MAX = 6
+
+
+def _recognize_uploads(session, attachments, channel, group_id, name) -> None:
+    pending = [a for a in attachments if a.source == "upload" and a.extract_status is None][:UPLOAD_MAX]
+    if not pending or not settings.media_extract_enabled:
+        return
+    deadline = time.monotonic() + UPLOAD_WAIT_SECONDS
+    with usage.scope(channel=channel.value if channel else None, group_id=group_id, group_name=name):
+        for attachment in pending:
+            left = deadline - time.monotonic()
+            if left <= 1:
+                break
+            media.extract(session, attachment, timeout=left, any_source=True)
 
 
 def build(session, staff, body):
@@ -140,6 +159,9 @@ def build(session, staff, body):
     if len(attachments) != len(attachment_ids):
         raise HTTPException(422, "部分附件不存在")
     name = group_name(session, channel, group_id)
+    # 只等这次弹窗里自己附的；聊天里同事发出去的图不在这里识别，免得转工单变慢
+    requested = set(body.attachment_ids)
+    _recognize_uploads(session, [a for a in attachments if a.id in requested], channel, group_id, name)
     product_codes = (suggestion.product_override or suggestion.products or []) if suggestion else []
     if len(product_codes) != 1:
         product_codes = products.by_name(name)

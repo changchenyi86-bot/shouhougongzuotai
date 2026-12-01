@@ -263,8 +263,11 @@ def _parse(data: bytes, attachment: Attachment, timeout: float | None) -> tuple[
     raise SkipMedia('暂不支持这种文件')
 
 
-def extract(session, attachment: Attachment, timeout: float | None = None, force: bool = False) -> None:
-    """识别并提交，已完成的附件不会重复处理；任何异常都不向调用方传播。"""
+def extract(session, attachment: Attachment, timeout: float | None = None, force: bool = False,
+            any_source: bool = False) -> None:
+    """识别并提交，已完成的附件不会重复处理；任何异常都不向调用方传播。
+
+    默认只识别客户渠道收到的附件；any_source=True 时也识别同事上传的（建工单时附的截图）。"""
     try:
         deadline = time.monotonic() + timeout if timeout is not None else None
         retry = False
@@ -278,7 +281,7 @@ def extract(session, attachment: Attachment, timeout: float | None = None, force
             if attachment.extract_status in ('done', 'failed', 'skipped') and not force:
                 return
             try:
-                if attachment.source != 'channel':
+                if attachment.source != 'channel' and not any_source:
                     raise SkipMedia('非客户渠道附件，无需识别')
                 data = attachments.path_of(attachment_id).read_bytes()
                 remaining = max(0, deadline - time.monotonic()) if deadline is not None else None
@@ -305,7 +308,8 @@ def extract(session, attachment: Attachment, timeout: float | None = None, force
         if retry:
             from app.ai import worker
 
-            worker.submit(run, attachment_id)
+            # 同事上传的附件要带上 any_source，不然后台那次会当成「无需识别」跳过
+            worker.submit(run, *((attachment_id, True) if any_source else (attachment_id,)))
     except Exception:
         log.exception('保存附件识别结果失败')
         try:
@@ -314,7 +318,7 @@ def extract(session, attachment: Attachment, timeout: float | None = None, force
             log.exception('回滚附件识别结果失败')
 
 
-def run(attachment_id) -> None:
+def run(attachment_id, any_source: bool = False) -> None:
     try:
         with db.SessionLocal() as session:
             attachment = session.get(Attachment, attachment_id)
@@ -322,7 +326,7 @@ def run(attachment_id) -> None:
                 return
             message = session.query(Message).filter(Message.attachment_id == attachment_id).first()
             with usage.scope(**usage.for_message(message)):
-                extract(session, attachment)
+                extract(session, attachment, any_source=any_source)
             session.refresh(attachment)
             done = attachment.extract_status == 'done'
     except Exception:

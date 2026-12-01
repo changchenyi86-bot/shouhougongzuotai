@@ -5,6 +5,7 @@ import CopyButton from "../CopyButton";
 import {
   acceptTicket,
   addCollaborator,
+  addTicketAttachments,
   CLOSE_LABEL,
   commentTicket,
   editTicket,
@@ -12,6 +13,7 @@ import {
   isOpen,
   KIND_LABEL,
   removeCollaborator,
+  notifyRd,
   replyDraft,
   setTicketStatus,
   solutionDraft,
@@ -23,7 +25,8 @@ import {
   type TicketEvent,
   type TicketOptions,
 } from "./api";
-import { BodyText, EpDialog, fmtTime, missingSections, PriorityTag, SlaChip, StaffPicker, StatusChip } from "./parts";
+import { FileChips, PASTE_HINT, useDropFiles, usePasteFiles, useTicketUpload } from "./files";
+import { BodyText, EpDialog, fmtTime, missingSections, PriorityTag, RdInput, SlaChip, StaffPicker, StatusChip } from "./parts";
 
 interface Props {
   t: TicketDetail;
@@ -67,9 +70,36 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
   const [comment, setComment] = useState("");
   const [mentions, setMentions] = useState<Staff[]>([]);
   const [more, setMore] = useState(false);
+  const [rdEdit, setRdEdit] = useState<string | null>(null);
   const logEnd = useRef<HTMLDivElement>(null);
   const can = t.permissions;
   const open = isOpen(t.status);
+
+  // 补截图或文件：按钮选、拖进来、在详情页任意处粘贴截图（开着弹窗时不管）
+  const { uploading, upload } = useTicketUpload(notify, false);
+  const addFiles = async (list: File[]) => {
+    const done = await upload(list);
+    if (done.length) await run(() => addTicketAttachments(t.id, done.map((a) => a.id)), `已补上 ${done.length} 个截图或文件`);
+  };
+  usePasteFiles(can.can_edit, addFiles, true);
+  const drop = useDropFiles((list) => can.can_edit && addFiles(list));
+
+  const sendRd = async () => {
+    const to = (rdEdit ?? "").trim();
+    if (!to) return;
+    setBusy(true);
+    try {
+      const d = await notifyRd(t.id, to);
+      const n = d.notify;
+      notify(n?.ok ? `泡泡已通知研发 ${n.to}` : `泡泡通知没发出去：${n?.error ?? "未知原因"}`);
+      if (n?.ok) setRdEdit(null);
+      onChanged(d);
+    } catch (e) {
+      notify(`通知失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     fetchTicketOptions().then(setOptions).catch(() => {});
@@ -383,7 +413,34 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
           )}
         </section>
 
-        {(t.attachments.length > 0 || t.messages.length > 0 || t.links.length > 0) && (
+        {(t.attachments.length > 0 || can.can_edit) && (
+          <section className={`tk-sec tk-attach-sec ${drop.over ? "tk-drop-over" : ""}`} {...drop.handlers}>
+            <h4>
+              截图和文件
+              <span className="muted">{t.attachments.length > 0 ? `${t.attachments.length} 个` : "还没有"}</span>
+            </h4>
+            {t.attachments.some((a) => a.mime.startsWith("image/")) && (
+              <div className="tk-atts">
+                {t.attachments
+                  .filter((a) => a.mime.startsWith("image/"))
+                  .map((a) => (
+                    <a key={a.id} href={attachmentUrl(a.id)} target="_blank" rel="noreferrer" title={a.file_name}>
+                      <img src={attachmentUrl(a.id)} alt={a.file_name} />
+                    </a>
+                  ))}
+              </div>
+            )}
+            <FileChips
+              files={t.attachments.filter((a) => !a.mime.startsWith("image/"))}
+              uploading={uploading}
+              onPick={can.can_edit ? addFiles : undefined}
+              addLabel="补充截图或文件"
+              hint={can.can_edit ? PASTE_HINT : undefined}
+            />
+          </section>
+        )}
+
+        {(t.messages.length > 0 || t.links.length > 0) && (
           <section className="tk-sec">
             <h4>
               来源聊天
@@ -403,21 +460,6 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
                   </li>
                 ))}
               </ul>
-            )}
-            {t.attachments.length > 0 && (
-              <div className="tk-atts">
-                {t.attachments.map((a) =>
-                  a.mime.startsWith("image/") ? (
-                    <a key={a.id} href={attachmentUrl(a.id)} target="_blank" rel="noreferrer" title={a.file_name}>
-                      <img src={attachmentUrl(a.id)} alt={a.file_name} />
-                    </a>
-                  ) : (
-                    <a key={a.id} className="chip" href={attachmentUrl(a.id, true)}>
-                      {a.file_name}
-                    </a>
-                  ),
-                )}
-              </div>
             )}
             {t.links.length > 0 && (
               <div className="tk-links">
@@ -445,6 +487,27 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
               {t.ep_status && <span className="muted">{t.ep_status}</span>}
               {t.ep_filed_by && <span className="muted">{t.ep_filed_by} {t.ep_filed_at && fmtTime(t.ep_filed_at)} 提的</span>}
             </p>
+            {(t.rd_contact || (options?.popo_ready && can.can_edit)) && (
+              <div className="tk-rd">
+                <span>研发接口人</span>
+                {rdEdit === null ? (
+                  <>
+                    <b>{t.rd_contact ?? "还没填"}</b>
+                    {options?.popo_ready && can.can_edit && (
+                      <button className="tk-btn" disabled={busy} onClick={() => setRdEdit(t.rd_contact ?? "")}>
+                        {t.rd_contact ? "泡泡再通知一次" : "泡泡通知研发"}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <RdInput value={rdEdit} onChange={setRdEdit} contacts={options?.rd_contacts ?? []} onEnter={sendRd} autoFocus />
+                    <button className="tk-btn primary" disabled={busy || !rdEdit.trim()} onClick={sendRd}>发卡片</button>
+                    <button className="tk-btn" disabled={busy} onClick={() => setRdEdit(null)}>取消</button>
+                  </>
+                )}
+              </div>
+            )}
             <p className="muted tk-hint">EP 的进度暂时要去 EP 里看；接上 EP 应用密钥后会自动同步过来。</p>
           </section>
         )}
@@ -537,7 +600,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
 
 function LogItem({ e }: { e: TicketEvent }) {
   const sys = e.actor === "系统";
-  const cls = e.kind === "comment" ? "comment" : e.kind === "sla_overdue" ? "bad" : e.kind === "customer_replied" || e.kind === "sla_warning" || e.kind === "ep_stale" ? "hot" : sys ? "sys" : "";
+  const cls = e.kind === "comment" ? "comment" : e.kind === "sla_overdue" || e.kind === "rd_notify_failed" ? "bad" : e.kind === "customer_replied" || e.kind === "sla_warning" || e.kind === "ep_stale" ? "hot" : sys ? "sys" : "";
   return (
     <li className={cls}>
       <time>{fmtTime(e.at)}</time>

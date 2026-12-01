@@ -168,6 +168,14 @@ class Settings(BaseSettings):
     ep_claim_seconds: float = 15
     ep_ping_path: str = ""
 
+    # ---- 泡泡机器人（智能客服运营）：工单提给研发后给研发发卡片 ----
+    # 机器人凭据文件（JSON，含 appKey、appSecret），只读挂载服务器上卡片推送用的那份；留空表示不发泡泡通知
+    popo_robot_file: str = ""
+    popo_robot_app_id: str = "860826508"  # 取到的令牌必须属于这个机器人，防止挂错凭据
+    popo_base_url: str = "https://open.popo.netease.com/open-apis/robots/v1"
+    popo_card_template: str = ""  # 消息卡片模板编号（变量 title/body/source/options/state/result）；留空发文字消息
+    popo_email_domain: str = "corp.netease.com"  # 只填了邮箱前缀时补上的域名
+
     # ---- 登录 ----
     login_days: int = 30  # 登录一次保持多少天
     cookie_secure: bool = False  # 部署到 https 后设为 true，Cookie 只走加密连接

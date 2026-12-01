@@ -5,7 +5,7 @@ import uuid
 from urllib.parse import quote, urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -14,6 +14,7 @@ from app import attachments
 from app.ai.knowledge import PUBLIC_IMAGE_PREFIX
 from app.api.sending import require_agent
 from app.auth import current_staff
+from app.config import settings
 from app.db import get_session
 from app.models import Attachment, Staff
 from app.schemas import AttachmentOut
@@ -24,10 +25,11 @@ router = APIRouter(prefix="/api")
 @router.post("/attachments", response_model=AttachmentOut, status_code=status.HTTP_201_CREATED)
 async def upload(
     file: UploadFile = File(...),
+    recognize: bool = Query(False, description="建工单时附的截图：后台先识别文字，AI 整理工单时用"),
     staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> Attachment:
-    """上传要发到群里的图片或文件。"""
+    """上传要发到群里的图片或文件，或建工单时附的截图、文件。"""
     data = await file.read(attachments.max_bytes() + 1)
     if not data:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "文件是空的")
@@ -36,6 +38,10 @@ async def upload(
     except attachments.AttachmentTooLarge as exc:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
     session.commit()
+    if recognize and settings.media_extract_enabled:
+        from app.ai import media, worker
+
+        worker.submit(media.run, att.id, True)
     return att
 
 
