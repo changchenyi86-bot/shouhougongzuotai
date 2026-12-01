@@ -44,9 +44,9 @@ def send_status(session: Session = Depends(get_session)) -> SendStatusOut:
     from app.channels.feishu import listener
     state = listener.status()
     allowed = [x.strip() for x in settings.feishu_send_allow_chats.split(',') if x.strip()]
-    feishu = dict(enabled=state['enabled'], connected=state['connected'], bot_name=state['bot_name'],
-                  ready=bool(state['enabled'] and state['bot_open_id'] and state['connected']),
-                  detail=state['last_error'], last_event_at=state['last_event_at'], allow_chats=allowed or None)
+    feishu = dict(enabled=state['enabled'], connected=state['connected'], bot_name=state['bot_names'],
+                  ready=state['ready'], detail=state['detail'], last_event_at=state['last_event_at'],
+                  allow_chats=allowed or None, mode=state['mode'])
     agents = send_queue.online_agents(session)
     return SendStatusOut(feishu=feishu if state["enabled"] else None,
         enabled=send_queue.enabled(),
@@ -225,9 +225,13 @@ def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None
     """landed：这条在聊天记录里对应的消息；不传时现查（已发出的才查）。"""
     if landed is False:
         landed = send_queue.landed(session, [task]).get(task.id) if task.status == SendStatus.SENT else None
-    from app.channels.feishu import listener
-    bot_name = listener.status().get('bot_name')
-    feishu_label = f"飞书机器人（{bot_name}）" if bot_name else "飞书机器人"
+    feishu_label = None
+    if task.channel == Channel.FEISHU:
+        from app.channels.feishu import listener
+        from app.models import FeishuChat
+        chat = session.get(FeishuChat, task.group_id)
+        bot_name = listener.bot_name(chat.app_id if chat else None)
+        feishu_label = f"飞书机器人（{bot_name}）" if bot_name else "飞书机器人"
     return SendTaskOut(
         id=task.id, suggestion_id=task.suggestion_id, content=task.content,
         agent_id=task.agent_id, assigned_agent=task.assigned_agent, handoff=task.handoff,

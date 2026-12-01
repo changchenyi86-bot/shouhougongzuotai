@@ -230,6 +230,7 @@ class SendTask(Base):
 class FeishuChat(Base):
     __tablename__ = "feishu_chats"
     chat_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    app_id: Mapped[str | None] = mapped_column(String(64), comment="用哪个机器人应用收发这个群")
     name: Mapped[str | None] = mapped_column(String(256))
     external: Mapped[bool] = mapped_column(Boolean, default=False)
     bot_in: Mapped[bool] = mapped_column(Boolean, default=False)

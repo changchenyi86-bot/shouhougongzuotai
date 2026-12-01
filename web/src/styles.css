@@ -408,6 +408,7 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 /* 团队设置 · 飞书群：机器人状态一行 */
 .feishu-bot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 13px; }
 .feishu-chats .group-cell > .ext, .feishu-chats .group-cell > .badge { margin-left: 6px; }
+.feishu-chats .note { font-size: 12px; margin-top: 2px; }
 /* 企业微信发送电脑、飞书机器人各一个，并排放在标题右边 */
 .send-indicators { display: flex; gap: 8px; min-width: 0; margin-left: 14px; margin-right: auto; }
 .send-indicators .send-indicator { margin: 0; white-space: nowrap; }

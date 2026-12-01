@@ -19,8 +19,61 @@ EVENTS = ('im.message.receive_v1', 'im.message.recalled_v1', 'im.chat.member.bot
           'im.chat.member.user.added_v1', 'im.chat.member.user.deleted_v1')
 
 
+_bots = {}  # app_id -> {'open_id', 'name', 'error'}：主应用以外的机器人身份（主应用在 _state 里）
+
+
+def bot(app_id=None):
+    """机器人身份 {'open_id', 'name'}，按应用缓存，第一次用时向飞书查；查不到返回带 error 的 dict。"""
+    from app.channels.feishu.client import apps, get_client
+    configured = apps()
+    if not configured:
+        return {}
+    primary = configured[0][0]
+    app_id = app_id or primary
+    if app_id == primary and _state.get('bot_open_id'):
+        return {'open_id': _state['bot_open_id'], 'name': _state['bot_name'], 'error': None}
+    cached = _bots.get(app_id)
+    if cached and cached.get('open_id'):
+        return cached
+    client = get_client(app_id)
+    if client is None:
+        return {}
+    try:
+        data = client.bot_info()
+        info = {'open_id': data.get('open_id'), 'name': data.get('app_name'), 'error': None}
+    except Exception as exc:
+        info = {'open_id': None, 'name': None, 'error': str(exc)}
+    _bots[app_id] = info
+    if app_id == primary and info['open_id']:
+        _state['bot_open_id'], _state['bot_name'] = info['open_id'], info['name']
+    return info
+
+
+def bot_name(app_id=None):
+    """只看缓存，不联网（列表接口里每条都要用）。"""
+    from app.channels.feishu.client import apps
+    configured = apps()
+    if not configured:
+        return None
+    if (app_id or configured[0][0]) == configured[0][0]:
+        return _state.get('bot_name')
+    return (_bots.get(app_id) or {}).get('name')
+
+
 def status():
-    return {'enabled': bool(settings.feishu_app_id), **_state}
+    """给页面看的状态，只读缓存。轮询模式下 connected 表示最近一轮轮询成功。"""
+    from app.channels.feishu.client import apps
+    configured = apps()
+    bots = []
+    for index, (app_id, _) in enumerate(configured):
+        info = ({'open_id': _state.get('bot_open_id'), 'name': _state.get('bot_name'), 'error': None}
+                if index == 0 and _state.get('bot_open_id') else _bots.get(app_id) or {})
+        bots.append({'app_id': app_id, 'name': info.get('name'), 'ready': bool(info.get('open_id')), 'error': info.get('error')})
+    names = '、'.join(b['name'] for b in bots if b['name']) or None
+    ready = bool(configured and _state['connected'] and all(b['ready'] for b in bots))
+    detail = _state['last_error'] or next((f"{b['name'] or b['app_id']}：{b['error']}" for b in bots if b['error']), None)
+    return {**_state, 'enabled': bool(configured), 'mode': 'listen' if settings.feishu_listen else 'poll',
+            'bots': bots, 'bot_names': names, 'ready': ready, 'detail': detail}
 
 
 def _process(kind, event):
@@ -73,6 +126,7 @@ def _run():
 
 
 def start():
+    """长连接只接主应用；没开长连接时由 main 里的轮询负责收消息。"""
     global _thread, _stopping
     if not settings.feishu_app_id or not settings.feishu_listen or (_thread and _thread.is_alive()):
         return

@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app import auth, routing
-from app.channels.feishu.sync import sync_chat
+from app.channels.feishu import listener
+from app.channels.feishu.sync import receive_allowed, sync_chat
 from app.db import get_session
 from app.models import Channel, FeishuChat, Message, Staff
 
@@ -16,7 +17,8 @@ def chats(session: Session = Depends(get_session)):
         count, last = session.execute(select(func.count(Message.id), func.max(Message.sent_at)).where(
             Message.channel == Channel.FEISHU, Message.group_id == chat.chat_id)).one()
         owner = routing.owner_of(session, Channel.FEISHU, chat.chat_id)
-        rows.append(dict(chat_id=chat.chat_id, name=chat.name, external=chat.external, bot_in=chat.bot_in,
+        rows.append(dict(chat_id=chat.chat_id, name=chat.name, bot_name=listener.bot_name(chat.app_id),
+                         receiving=receive_allowed(chat.chat_id), external=chat.external, bot_in=chat.bot_in,
                          joined_at=chat.joined_at, left_at=chat.left_at, last_synced_at=chat.last_synced_at,
                          last_error=chat.last_error, message_count=count, last_message_at=last,
                          owner={'id': str(owner.id), 'name': owner.name} if owner else None))

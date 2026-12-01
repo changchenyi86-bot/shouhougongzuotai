@@ -103,13 +103,22 @@ class Settings(BaseSettings):
     customer_records_in_prompt: int = 5  # 生成建议时带上这个群最近几条服务记录
 
     # ---- 飞书机器人 ----
+    # 最多三个机器人应用（比如 BI 一个、中台一个）。同一个群里有两个机器人时，用先发现它的那个收发。
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
+    feishu_app_id_2: str = ""
+    feishu_app_secret_2: str = ""
+    feishu_app_id_3: str = ""
+    feishu_app_secret_3: str = ""
     feishu_domain: str = "https://open.feishu.cn"
-    feishu_listen: bool = True
+    # True：用长连接实时收事件（只接第一个应用，且要把应用的事件订阅方式改成长连接，原来推给七鱼的就收不到了）。
+    # False（默认）：不动应用的事件配置，按 feishu_poll_seconds 轮询各群历史消息，和七鱼并行。
+    feishu_listen: bool = False
+    feishu_poll_seconds: int = 15
     feishu_backfill_hours: int = 72
-    feishu_reconcile_minutes: int = 5
-    feishu_send_allow_chats: str = ""
+    feishu_reconcile_minutes: int = 5  # 多久重新拉一次机器人所在的群列表、回看 24 小时内的撤回
+    feishu_send_allow_chats: str = ""  # 测试期：只往这些群发（逗号分隔 chat_id），空=都能发
+    feishu_receive_chats: str = ""  # 测试期：只收这些群的消息（逗号分隔 chat_id），空=机器人在的群都收
 
     # ---- 企业微信 会话内容存档 ----
     wecom_corp_id: str = ""
