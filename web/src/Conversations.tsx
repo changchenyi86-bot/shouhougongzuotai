@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   CHANNEL_LABEL,
   MISSED_LABEL,
+  SENDER_OF,
   assignConversation,
   cancelTask,
   dismissTask,
@@ -273,7 +274,7 @@ function useNow(every: number): number {
   return now;
 }
 
-const RECALL_TIP = "企业微信的规定：只能撤回 24 小时内发出的消息";
+const recallTip = (channel: Channel) => `${CHANNEL_LABEL[channel]}的规定：只能撤回 24 小时内发出的消息`;
 
 /** 撤回按钮能不能点、还剩多久。最后 10 分钟每秒走倒计时，之前半分钟看一次。 */
 function useRecall(task: SendTask, canRecall: boolean) {
@@ -318,12 +319,14 @@ function reveal(el: HTMLElement | null) {
 
 /** 撤回前的确认 */
 function RecallConfirm({
+  channel,
   busy,
   open,
   countdown,
   onConfirm,
   onCancel,
 }: {
+  channel: Channel;
   busy: boolean;
   open: boolean;
   countdown: string | null;
@@ -335,7 +338,7 @@ function RecallConfirm({
       <span>
         撤回这条消息？
         <small className="confirm-note">
-          发送电脑会在企业微信群里把它撤回，群里会显示「撤回了一条消息」。
+          {SENDER_OF[channel]}会在{CHANNEL_LABEL[channel]}群里把它撤回，群里会显示「撤回了一条消息」。
           {countdown && `还剩 ${countdown}，超过就撤不回了。`}
         </small>
       </span>
@@ -349,6 +352,7 @@ function RecallConfirm({
 
 /** 工作台发出、已在聊天记录里认出来的消息：显示在那条消息下面——谁发的、撤回 */
 function SentFooter({
+  channel,
   task,
   busy,
   canRecall,
@@ -356,6 +360,7 @@ function SentFooter({
   onAction,
   onReedit,
 }: {
+  channel: Channel;
   task: SendTask;
   busy: boolean;
   canRecall: boolean;
@@ -376,7 +381,7 @@ function SentFooter({
             撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
           </button>
         )}
-        {r.over && <span className="recall-over" title={RECALL_TIP}>已过撤回时间</span>}
+        {r.over && <span className="recall-over" title={recallTip(channel)}>已过撤回时间</span>}
         {r.recall === "recalled" && canRecall && (task.content || task.attachments.length > 0) && (
           <button className="link" disabled={busy} onClick={onReedit}>重新编辑</button>
         )}
@@ -387,6 +392,7 @@ function SentFooter({
       </div>
       {ask && (
         <RecallConfirm
+          channel={channel}
           busy={busy}
           open={r.open}
           countdown={r.countdown}
@@ -402,12 +408,14 @@ function SentFooter({
 }
 
 function OutboxBubble({
+  channel,
   task,
   busy,
   canRecall,
   onAction,
   onReedit,
 }: {
+  channel: Channel;
   task: SendTask;
   busy: boolean;
   /** 发这条的人和管理员能撤回 */
@@ -453,7 +461,7 @@ function OutboxBubble({
               撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
             </button>
           )}
-          {r.over && <span className="recall-over" title={RECALL_TIP}>已过撤回时间</span>}
+          {r.over && <span className="recall-over" title={recallTip(channel)}>已过撤回时间</span>}
           {recall === "recalled" && canRecall && (task.content || task.attachments.length > 0) && (
             <button className="link" disabled={busy} onClick={onReedit}>重新编辑</button>
           )}
@@ -477,6 +485,7 @@ function OutboxBubble({
         </div>
         {recallAsk && (
           <RecallConfirm
+            channel={channel}
             busy={busy}
             open={r.open}
             countdown={r.countdown}
@@ -726,17 +735,18 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   );
 
   // 撤回有了结果：提示一次（只提示这次打开页面后变化的）
+  const app = target ? CHANNEL_LABEL[target.channel] : "群";
   const recallSeen = useRef(new Map<string, string | null | undefined>());
   useEffect(() => {
     for (const t of outbox) {
       const before = recallSeen.current.get(t.id);
       recallSeen.current.set(t.id, t.recall_status);
       if (before !== "queued" && before !== "recalling") continue;
-      if (t.recall_status === "recalled") notify("已在企业微信里撤回");
+      if (t.recall_status === "recalled") notify(`已在${app}里撤回`);
       else if (t.recall_status === "partial" || t.recall_status === "failed")
-        notify(`撤回没完成：${t.recall_error ?? "请到企业微信群里看一下"}`);
+        notify(`撤回没完成：${t.recall_error ?? `请到${app}群里看一下`}`);
     }
-  }, [outbox, notify]);
+  }, [outbox, notify, app]);
 
   // 发出去了、但有人没 @ 上：提示一次（气泡上也一直写着，直到它出现在聊天记录里）
   const warned = useRef(new Set<string>());
@@ -1179,13 +1189,16 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               {nameDraft === null ? (
                 <>
                   <b className={groupName ? "" : "unnamed"}>{groupName ?? "未命名的群"}</b>
-                  <button
-                    className="link name-btn"
-                    title="照企业微信里显示的群名填写，自动发送靠它找群"
-                    onClick={() => setNameDraft(groupName ?? "")}
-                  >
-                    {groupName ? "改群名" : "填写群名"}
-                  </button>
+                  {/* 飞书群名由机器人从飞书取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差 */}
+                  {(target.channel !== "feishu" || !groupName) && (
+                    <button
+                      className="link name-btn"
+                      title={target.channel === "feishu" ? "飞书没给群名时，填一个方便在工作台里认出来" : "照企业微信里显示的群名填写，自动发送靠它找群"}
+                      onClick={() => setNameDraft(groupName ?? "")}
+                    >
+                      {groupName ? "改群名" : "填写群名"}
+                    </button>
+                  )}
                 </>
               ) : (
                 <form
@@ -1199,7 +1212,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     autoFocus
                     value={nameDraft}
                     maxLength={256}
-                    placeholder="和企业微信里显示的群名一字不差"
+                    placeholder={target.channel === "feishu" ? "在工作台里显示的群名" : "和企业微信里显示的群名一字不差"}
                     onChange={(e) => setNameDraft(e.target.value)}
                     onKeyDown={(e) => e.key === "Escape" && setNameDraft(null)}
                   />
@@ -1375,6 +1388,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             const t = sentCopies.under.get(m.id)!;
                             return (
                               <SentFooter
+                                channel={target.channel}
                                 task={t}
                                 busy={busy}
                                 canRecall={admin || (!!t.created_by && t.created_by === me.name)}
@@ -1397,6 +1411,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   sentCopies.bubbles.map((t) => (
                     <OutboxBubble
                       key={t.id}
+                      channel={target.channel}
                       task={t}
                       busy={busy}
                       canRecall={admin || (!!t.created_by && t.created_by === me.name)}

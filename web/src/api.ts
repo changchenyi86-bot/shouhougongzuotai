@@ -222,7 +222,47 @@ export interface SendState {
   enabled: boolean;
   ready: boolean;
   agents: SendAgent[];
+  /** 飞书机器人：后端直接发，不经过发送电脑；没配飞书时是 null */
+  feishu?: FeishuState | null;
 }
+
+/** 飞书机器人的连接状态 */
+export interface FeishuState {
+  enabled: boolean;
+  /** 已配置、认出了机器人、长连接连着：可以发 */
+  ready: boolean;
+  connected: boolean;
+  bot_name: string | null;
+  /** 没就绪的原因 */
+  detail: string | null;
+  last_event_at: string | null;
+  /** 上线测试期只允许往这些群发；null 是不限 */
+  allow_chats: string[] | null;
+}
+
+/** 机器人进过的飞书群 */
+export interface FeishuChat {
+  chat_id: string;
+  name: string | null;
+  external: boolean;
+  /** 机器人现在还在不在群里 */
+  bot_in: boolean;
+  joined_at: string | null;
+  left_at: string | null;
+  last_synced_at: string | null;
+  last_error: string | null;
+  message_count: number;
+  last_message_at: string | null;
+  owner: StaffBrief | null;
+}
+
+export const fetchFeishuChats = () => call<FeishuChat[]>("/api/feishu/chats");
+/** 立即补拉这个群最近的历史消息，返回新进来的条数 */
+export const syncFeishuChat = (chatId: string) =>
+  post<{ added: number }>(`/api/feishu/chats/${encodeURIComponent(chatId)}/sync`);
+
+/** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发 */
+export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "发送程序" };
 
 export interface InboxItem {
   message: Message;
