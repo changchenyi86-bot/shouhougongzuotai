@@ -57,7 +57,9 @@ def main() -> None:
     p.add_argument("file")
     p.add_argument("--apply", action="store_true")
     a = p.parse_args()
-    db.init_db()
+    # 只建这两张表（后端启动时建好了就什么都不做）。不跑 init_db：它会给老表逐个 ALTER TABLE，
+    # 在线上和正在跑的后端抢锁，工作台会卡住、甚至死锁
+    db.Base.metadata.create_all(db.engine, tables=[RenewalItem.__table__, RenewalNote.__table__])
     with open(a.file, encoding="utf-8") as f:
         r = load(json.load(f), a.apply)
     print(("已导入" if r["applied"] else "预演，会导入"), len(r["added"]), "家：", "、".join(r["added"]))
