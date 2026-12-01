@@ -110,12 +110,14 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
     detail = "请复制后在客户端发送"
     if body.send:
         try:
-            send_queue.enqueue(session, message.channel, message.group_id, content, [], staff.name, sug, at, staff=staff, agent_id=body.agent_id)
+            task = send_queue.enqueue(session, message.channel, message.group_id, content, [], staff.name, sug, at, staff=staff, agent_id=body.agent_id)
         except send_queue.SendRejected as exc:
             session.rollback()
             raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc
         detail = "已加入发送队列"
     session.commit()
+    if body.send and task.channel == Channel.FEISHU:
+        send_queue.kick_feishu(task.id)
     worker.submit(reflow.after_reply, sug.id)
     return AdoptOut(suggestion=SuggestionOut.model_validate(sug), delivery=sug.delivery, detail=detail)
 

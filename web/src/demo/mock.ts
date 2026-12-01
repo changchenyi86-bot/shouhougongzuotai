@@ -941,7 +941,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       feishu: { enabled: true, ready: true, connected: true, bot_name: FEISHU_BOT, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"] },
     };
   if (path === "feishu/chats") return feishuChats();
-  if (/^feishu\/chats\/[^/]+\/sync$/.test(path)) return { added: 0 };
+  if (/^feishu\/chats\/[^/]+\/sync$/.test(path)) return { created: 0 };
   if (path === "send/agents") return AGENTS;
   if (path === "send/accounts") return SEND_ACCOUNTS;
   if (path === "send/route" && method === "GET") return routeOf(query.get("group_id") ?? "");

@@ -259,7 +259,7 @@ export interface FeishuChat {
 export const fetchFeishuChats = () => call<FeishuChat[]>("/api/feishu/chats");
 /** 立即补拉这个群最近的历史消息，返回新进来的条数 */
 export const syncFeishuChat = (chatId: string) =>
-  post<{ added: number }>(`/api/feishu/chats/${encodeURIComponent(chatId)}/sync`);
+  post<{ created: number }>(`/api/feishu/chats/${encodeURIComponent(chatId)}/sync`);
 
 /** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发 */
 export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "发送程序" };

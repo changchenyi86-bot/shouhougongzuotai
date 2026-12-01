@@ -197,6 +197,7 @@ class SendTask(Base):
     group_name: Mapped[str] = mapped_column(String(256), comment="群在客户端里显示的名字，发送前用它核对")
     content: Mapped[str] = mapped_column(Text, default="")
     attachment_ids: Mapped[list | None] = mapped_column(JSON, comment="要一起发出的图片、文件，按顺序")
+    external_ids: Mapped[list | None] = mapped_column(JSON)
     mentions: Mapped[list | None] = mapped_column(
         JSON, comment="文字里要真正 @ 的群成员 [{user_id, name, kind}]，按在文字里出现的先后")
     status: Mapped[SendStatus] = mapped_column(
@@ -224,6 +225,18 @@ class SendTask(Base):
     recall_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recall_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recall_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FeishuChat(Base):
+    __tablename__ = "feishu_chats"
+    chat_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(256))
+    external: Mapped[bool] = mapped_column(Boolean, default=False)
+    bot_in: Mapped[bool] = mapped_column(Boolean, default=False)
+    joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class SendAgent(Base):

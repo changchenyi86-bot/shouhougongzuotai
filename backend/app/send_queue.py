@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, delete, distinct, func, or_, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.models import (Attachment, CandidateStatus, Channel, GroupSendAgent, KnowledgeCandidate, Message,
@@ -30,7 +31,7 @@ S = SendStatus
 # 发送还没有结果、需要人跟进的状态：这些建议留在「待处理」里
 PENDING = {S.QUEUED, S.SENDING, S.FAILED, S.CANCELLED}
 NEEDS_ACTION = {S.FAILED, S.CANCELLED}  # 没发出去，要有人重发或手动处理
-SUPPORTED_CHANNELS = {Channel.WECOM}
+SUPPORTED_CHANNELS = {Channel.WECOM, Channel.FEISHU}
 
 
 class SendRejected(Exception):
@@ -326,6 +327,8 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
 
     mentions：文字里要真正 @ 的群成员（mentions.check 核对过的），发送程序在企业微信里逐个 @。
     """
+    if channel == Channel.FEISHU:
+        return _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, mentions)
     if channel not in SUPPORTED_CHANNELS:
         raise SendRejected("这个渠道暂不支持自动发送，请复制后手动发送")
     if not enabled():
@@ -359,12 +362,13 @@ def expire_stale(session: Session) -> None:
     stale = select(SendTask).where(SendTask.status == S.QUEUED, SendTask.created_at < queued_cutoff).with_for_update(skip_locked=True)
     for task in session.scalars(stale).all():
         task.status, task.finished_at = S.FAILED, now
-        task.error = (f"排队超过 {settings.send_queue_timeout_minutes} 分钟没有发出（发送程序可能离线），已取消，消息没有发出。"
+        why = "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "发送程序可能离线"
+        task.error = (f"排队超过 {settings.send_queue_timeout_minutes} 分钟没有发出（{why}），已取消，消息没有发出。"
                       "请重新发送或复制后手动发送")
         _sync(session, task)
     session.flush()
     for task in session.scalars(select(SendTask).where(
-            SendTask.status == S.QUEUED, SendTask.assigned_agent.is_not(None))
+            SendTask.status == S.QUEUED, SendTask.assigned_agent.is_not(None), SendTask.channel == Channel.WECOM)
             .with_for_update(skip_locked=True)).all():
         agent = session.get(SendAgent, task.assigned_agent)
         if agent and is_ready(agent):
@@ -385,7 +389,8 @@ def expire_stale(session: Session) -> None:
         select(SendTask).where(SendTask.status == S.SENDING, SendTask.claimed_at < sending_cutoff).with_for_update(skip_locked=True)
     ).all():
         task.status, task.finished_at, task.timed_out = S.FAILED, now, True
-        task.error = "发送程序一直没有回报结果，可能发出了也可能没有。请先到企业微信群里看一下，确认没发出再重新发送，避免重复"
+        task.error = ("飞书发送结果未知，请先到飞书群里确认是否发出，避免重复" if task.channel == Channel.FEISHU else
+                      "发送程序一直没有回报结果，可能发出了也可能没有。请先到企业微信群里看一下，确认没发出再重新发送，避免重复")
         _sync(session, task)
     expire_recalls(session)
     session.commit()
@@ -593,6 +598,8 @@ def recall_deadline(session: Session, task: SendTask) -> datetime | None:
     """企业微信最晚能撤回到什么时候。从发送程序开始发的那一刻算（比真正发出早一点，宁可早不可晚）。"""
     if task.status != S.SENT or task.channel not in SUPPORTED_CHANNELS:
         return None
+    if task.channel == Channel.FEISHU:
+        return _aware(task.finished_at) + RECALL_WINDOW if task.finished_at else None
     return _aware(task.claimed_at or task.finished_at or task.created_at) + RECALL_WINDOW
 
 
@@ -623,7 +630,13 @@ def request_recall(session: Session, task: SendTask, staff: Staff) -> None:
         raise ReportConflict("已经撤回了")
     deadline = recall_deadline(session, task)
     if deadline is None or _now() > deadline - RECALL_MARGIN:
-        raise ReportConflict("已超过企业微信的撤回时间（只能撤回 24 小时内发出的消息），撤不回了")
+        app = "飞书" if task.channel == Channel.FEISHU else "企业微信"
+        raise ReportConflict(f"已超过{app}的撤回时间（只能撤回 24 小时内发出的消息），撤不回了")
+    if task.channel == Channel.FEISHU:
+        task.recall_status, task.recall_by, task.recall_error = "recalling", staff.name, None
+        task.recall_deadline, task.recall_requested_at = deadline, _now()
+        task.recall_claimed_at, task.recall_finished_at = _now(), None
+        return
     agent = session.get(SendAgent, task.agent_id) if task.agent_id else None
     if agent is None or not is_online(agent):
         raise ReportConflict(f"发这条的发送电脑（{label(agent) if agent else task.agent_id or '未知'}）不在线，"
@@ -689,7 +702,9 @@ def expire_recalls(session: Session) -> None:
             else:
                 continue
         elif now - _aware(task.recall_claimed_at) > RECALL_RESULT_TIMEOUT:
-            error = "发送程序一直没有回报撤回结果，可能撤回了也可能没有，请到企业微信群里看一下"
+            error = ("飞书撤回一直没有结果（可能工作台重启了），可能撤回了也可能没有，请到飞书群里看一下"
+                     if task.channel == Channel.FEISHU else
+                     "发送程序一直没有回报撤回结果，可能撤回了也可能没有，请到企业微信群里看一下")
         else:
             continue
         task.recall_status, task.recall_error, task.recall_finished_at = "failed", error, now
@@ -775,9 +790,16 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
 
     sent = sorted((t for t in tasks if t.status == S.SENT and t.channel == Channel.WECOM),
                   key=lambda t: _aware(t.claimed_at or t.created_at))
-    if not sent:
-        return {}
     out: dict[uuid.UUID, Landed] = {}
+    for task in tasks:
+        if task.channel == Channel.FEISHU and task.status == S.SENT:
+            ids = task.external_ids or []
+            found = list(session.scalars(select(Message).where(Message.channel == Channel.FEISHU, Message.external_id.in_(ids)))) if ids else []
+            by_id = {m.external_id: m for m in found}
+            ordered = [by_id[i] for i in ids if i in by_id]
+            out[task.id] = Landed(ordered, len(ordered) == int(bool(task.content.strip())) + len(task.attachment_ids or []))
+    if not sent:
+        return out
     groups: dict[tuple[Channel, str], list[SendTask]] = {}
     for t in sent:
         groups.setdefault((t.channel, t.group_id), []).append(t)
@@ -865,3 +887,204 @@ def note_archive_recall(session: Session, msg: Message) -> SendTask | None:
     if text_gone or (not task.content.strip() and gone):
         _after_recall(session, task)
     return task
+
+
+# 飞书直接由后端发送，只有事务提交后由 API 调用 kick_feishu。
+def _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, mentions):
+    from app.channels.feishu.client import get_client
+    from app.channels.feishu import listener
+    from app.models import FeishuChat
+    if not settings.feishu_app_id or not get_client():
+        raise SendRejected('飞书机器人没连上，请复制后手动发送（飞书渠道）')
+    if not listener.status().get('bot_open_id'):
+        try:
+            get_client().token()
+        except Exception as exc:
+            raise SendRejected('飞书机器人没连上，请复制后手动发送（飞书渠道）') from exc
+    allowed = {x.strip() for x in settings.feishu_send_allow_chats.split(',') if x.strip()}
+    if allowed and group_id not in allowed:
+        raise SendRejected('飞书发送目前只开放测试群，请复制后手动发送')
+    chat = session.get(FeishuChat, group_id)
+    if not chat or not chat.bot_in:
+        raise SendRejected('机器人不在这个群里，请先把机器人拉进群，或复制后手动发送')
+    if not content.strip() and not attachment_ids:
+        raise SendRejected('没有要发送的内容')
+    _check_group_rate(session, group_id)
+    task = SendTask(suggestion_id=sug.id if sug else None, channel=Channel.FEISHU, group_id=group_id,
+                    group_name=chat.name or group_id, content=content, attachment_ids=[str(a) for a in attachment_ids] or None,
+                    mentions=mentions or None, created_by=operator, created_at=_now(),
+                    assigned_agent='feishu-bot', agent_id='feishu-bot')
+    session.add(task)
+    session.flush()
+    _sync(session, task)
+    if sug:
+        sug.delivery = 'agent'
+    return task
+
+
+_feishu_executor = None
+
+
+def _submit_feishu(fn, task_id):
+    global _feishu_executor
+    if _feishu_executor is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _feishu_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='feishu-send')
+    _feishu_executor.submit(fn, task_id)
+
+
+def resume_feishu():
+    """工作台重启前排上队、还没来得及发的飞书消息，启动后接着发（_send_feishu 只领排队中的，不会重复发）。"""
+    from app import db
+    with db.SessionLocal() as session:
+        ids = list(session.scalars(select(SendTask.id).where(SendTask.channel == Channel.FEISHU, SendTask.status == S.QUEUED)))
+    for task_id in ids:
+        kick_feishu(task_id)
+
+
+def kick_feishu(task_id):
+    _submit_feishu(_send_feishu, task_id)
+
+
+def kick_feishu_recall(task_id):
+    _submit_feishu(_recall_feishu, task_id)
+
+
+def _send_feishu(task_id):
+    from html import escape
+    from app import attachments, db
+    from app.channels.feishu import listener
+    from app.channels.feishu.client import get_client
+    from app.models import FeishuChat
+    with db.SessionLocal() as session:
+        task = session.get(SendTask, task_id)
+        if not task or task.channel != Channel.FEISHU:
+            return
+        claimed = session.execute(update(SendTask).where(SendTask.id == task_id, SendTask.status == S.QUEUED)
+                                  .values(status=S.SENDING, claimed_at=_now())).rowcount
+        if not claimed:
+            session.rollback()
+            return
+        session.refresh(task)
+        _sync(session, task)
+        session.commit()
+        client = get_client()
+        chat = session.get(FeishuChat, task.group_id)
+        state = listener.status()
+        try:
+            if not client or not chat or not chat.bot_in:
+                raise ValueError('飞书未配置或机器人不在群里')
+            if not state.get('bot_open_id'):
+                info = client.bot_info()
+                state['bot_open_id'], state['bot_name'] = info.get('open_id'), info.get('app_name')
+            if not state.get('bot_open_id'):
+                raise ValueError('无法获取机器人身份')
+            parts = []
+            if task.content.strip():
+                text = task.content
+                warnings = []
+                members = None
+                if task.mentions:
+                    try:
+                        from app.channels.feishu.directory import directory
+                        members = directory.members(task.group_id)
+                    except Exception:
+                        members = {}
+                for mention in task.mentions or []:
+                    name, user_id = mention.get('name', ''), mention.get('user_id')
+                    if not user_id or user_id not in members:
+                        warnings.append(f'未能提醒 {name}')
+                    else:
+                        text = text.replace('@' + name, f'<at user_id="{escape(user_id, quote=True)}">{escape(name)}</at>', 1)
+                task.warning = '；'.join(warnings) or None
+                parts.append(('text', {'text': text}, MessageType.TEXT, task.content, None, '文字'))
+            for i, aid in enumerate(task.attachment_ids or [], 1):
+                att = session.get(Attachment, uuid.UUID(aid))
+                parts.append(('attachment', None, None, None, att, f'第 {i} 个附件'))
+            for index, (kind, body, typ, content, att, label) in enumerate(parts, 1):
+                try:
+                    if kind == 'attachment':
+                        if not att:
+                            raise ValueError('附件不存在')
+                        data = attachments.path_of(att.id).read_bytes()
+                        if att.is_image:
+                            kind, body, typ, content, label = 'image', {'image_key': client.upload_image(data, att.filename)}, MessageType.IMAGE, '[图片]', f'第 {index} 段图片'
+                        else:
+                            kind, body, typ, content, label = 'file', {'file_key': client.upload_file(data, att.filename)}, MessageType.FILE, '[文件] ' + att.filename, f'第 {index} 段文件'
+                    external_id = client.send(task.group_id, kind, body, f'{task.id}-{index}')
+                    task.external_ids = (task.external_ids or []) + [external_id]
+                    existing = session.scalar(select(Message).where(Message.channel == Channel.FEISHU,
+                                                                      Message.external_id == external_id))
+                    if existing:
+                        existing.raw = {'source': 'workbench', 'send_task_id': str(task.id)}
+                        existing.attachment_id = att.id if att else None
+                    else:
+                        try:
+                            # 对账可能同时拿到同一条消息；冲突时保留已发出的飞书 ID。
+                            with session.begin_nested():
+                                session.add(Message(channel=Channel.FEISHU, external_id=external_id, group_id=task.group_id,
+                                                    group_name=task.group_name, is_external_group=chat.external,
+                                                    sender_id=state['bot_open_id'], sender_name=state.get('bot_name'),
+                                                    msg_type=typ, content=content, sent_at=_now(), attachment_id=att.id if att else None,
+                                                    raw={'source': 'workbench', 'send_task_id': str(task.id)}))
+                                session.flush()
+                        except IntegrityError:
+                            existing = session.scalar(select(Message).where(Message.channel == Channel.FEISHU,
+                                                                              Message.external_id == external_id))
+                            if not existing:
+                                raise
+                            existing.raw = {'source': 'workbench', 'send_task_id': str(task.id)}
+                            existing.attachment_id = att.id if att else None
+                    session.commit()
+                except Exception as exc:
+                    raise RuntimeError(f'{"已有消息发出，" if task.external_ids else ""}{label}没发出：{exc}') from exc
+            task.status, task.finished_at, task.error = S.SENT, _now(), None
+        except Exception as exc:
+            session.rollback()
+            task = session.get(SendTask, task_id)
+            task.status, task.finished_at, task.error = S.FAILED, _now(), str(exc)
+        _sync(session, task)
+        session.commit()
+
+
+def update_feishu_recall(session, task):
+    ids = task.external_ids or []
+    messages = list(session.scalars(select(Message).where(Message.channel == Channel.FEISHU, Message.external_id.in_(ids)))) if ids else []
+    gone = [m for m in messages if m.recalled_at]
+    if not gone:
+        return
+    task.recall_status = 'recalled' if len(gone) == len(ids) else 'partial'
+    task.recall_finished_at = _now()
+    task.recall_error = None if task.recall_status == 'recalled' else '只撤回了一部分，请到群里看一下'
+    if any(m.msg_type == MessageType.TEXT for m in gone) or (not task.content.strip() and gone):
+        _after_recall(session, task)
+
+
+def _recall_feishu(task_id):
+    from app import db
+    from app.channels.feishu.client import get_client
+    with db.SessionLocal() as session:
+        task = session.get(SendTask, task_id)
+        if not task or task.channel != Channel.FEISHU or task.recall_status != 'recalling':
+            return
+        errors = []
+        for external_id in task.external_ids or []:
+            msg = session.scalar(select(Message).where(Message.channel == Channel.FEISHU, Message.external_id == external_id))
+            if msg and msg.recalled_at:
+                continue
+            try:
+                get_client().recall(external_id)
+                if msg:
+                    msg.recalled_at = _now()
+                session.commit()
+            except Exception as exc:
+                errors.append(str(exc))
+        update_feishu_recall(session, task)
+        if errors:
+            task.recall_error = '；'.join(errors)
+            if task.recall_status != 'partial':
+                task.recall_status = 'failed'
+        elif not task.external_ids:
+            task.recall_status, task.recall_error = 'failed', '没有可撤回的消息'
+        task.recall_finished_at = _now()
+        session.commit()

@@ -1,0 +1,403 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app import attachments, channels, db, send_queue
+from app.channels.feishu import events, listener, sync
+from app.channels.feishu.client import FeishuClient
+from app.channels.feishu.directory import Directory
+from app.config import settings
+from app.models import Channel, FeishuChat, Message, SendStatus, SendTask, Suggestion, SuggestionStatus
+
+
+class DirectoryFake:
+    def __init__(self):
+        self.name = '客户群'
+    def chat(self, chat_id):
+        return self.name, True
+    def members(self, chat_id, member=None):
+        return {'ou_a': '王工'}
+    def invalidate(self, chat_id):
+        pass
+
+
+def event(message_id='om_1', kind='text', body=None, sender_type='user', tenant='other', chat_type='group'):
+    return {'header': {'tenant_key': 'ours', 'token': 'secret'}, 'event': {'sender': {
+        'sender_id': {'open_id': 'ou_a'}, 'sender_type': sender_type, 'tenant_key': tenant},
+        'message': {'message_id': message_id, 'chat_id': 'oc_1', 'chat_type': chat_type,
+                    'create_time': str(int(datetime.now(timezone.utc).timestamp() * 1000)),
+                    'message_type': kind, 'content': json.dumps(body or {'text': '如何处理？'}, ensure_ascii=False)}}}
+
+
+def test_parse_types():
+    d = DirectoryFake()
+    e = event(body={'text': '@_user_1 你好'})
+    e['event']['message']['mentions'] = [{'key': '@_user_1', 'name': '王工'}]
+    msg = events.to_message_in(e, d)
+    assert msg.content == '@王工 你好' and 'token' not in msg.raw['header']
+    for kind, body, text in [('post', {'title': '标题', 'content': [[{'tag': 'text', 'text': '正文'}, {'tag': 'img'}]]}, '标题\n正文[图片]'),
+                             ('post', {'zh_cn': {'title': '题', 'content': [[{'tag': 'at', 'user_name': '甲'}]]}}, '题\n@甲'),
+                             ('image', {'image_key': 'x'}, '[图片]'), ('file', {'file_name': 'a.pdf'}, '[文件] a.pdf'),
+                             ('media', {'file_name': 'a.mp4'}, '[视频] a.mp4'),
+                             ('interactive', {'header': {'title': {'content': '标题'}}}, '[卡片] 标题'),
+                             ('unknown', {}, '[其他消息]')]:
+        assert events.to_message_in(event(kind=kind, body=body), d).content == text
+    assert events.to_message_in(event(chat_type='p2p'), d) is None
+
+
+def test_customer_ingest_dedupe_and_recall(client, monkeypatch):
+    monkeypatch.setattr(sync, 'directory', DirectoryFake())
+    with db.SessionLocal() as session:
+        assert sync.receive(session, event())
+        assert not sync.receive(session, event())
+        assert session.scalar(select(Suggestion)) is not None
+        assert sync.receive(session, event('om_2', tenant='ours'))
+        assert sync.receive(session, event('om_3', sender_type='app'))
+        assert len(session.scalars(select(Suggestion)).all()) == 1
+        sync.recall_event(session, 'om_1')
+        assert session.scalar(select(Message).where(Message.external_id == 'om_1')).recalled_at
+
+
+def test_token_refresh_and_pagination():
+    calls = []
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith('/internal'):
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 't' + str(calls.count(request.url.path)), 'expire': 7200})
+        if request.headers['authorization'] == 'Bearer t1':
+            return httpx.Response(200, json={'code': 99991663, 'msg': 'expired'})
+        if 'page_token' not in request.url.params:
+            return httpx.Response(200, json={'code': 0, 'data': {'items': [{'member_id': 'ou_1', 'name': '甲'}], 'has_more': True, 'page_token': 'next'}})
+        return httpx.Response(200, json={'code': 0, 'data': {'items': [{'member_id': 'ou_2', 'name': '乙'}]}})
+    c = FeishuClient('app', 'secret', 'https://test.invalid', httpx.MockTransport(handler))
+    assert c.chat_members('oc') == {'ou_1': '甲', 'ou_2': '乙'}
+    assert calls.count('/open-apis/auth/v3/tenant_access_token/internal') == 2
+
+
+class FakeClient:
+    def __init__(self):
+        self.sent = []
+        self.failure = None
+        self.recall_failure = None
+        self.items = []
+    def token(self): return 'token'
+    def bot_info(self): return {'app_name': '小助理', 'open_id': 'ou_bot'}
+    def upload_image(self, data, name): return 'image_key'
+    def upload_file(self, data, name): return 'file_key'
+    def send(self, chat, kind, body, uuid):
+        if len(self.sent) + 1 == self.failure: raise ValueError('模拟发送失败')
+        self.sent.append((kind, body, uuid))
+        return 'om_sent' + str(len(self.sent))
+    def recall(self, message_id):
+        if message_id == self.recall_failure: raise ValueError('模拟撤回失败')
+    def list_messages(self, *args): return iter(self.items)
+
+
+@pytest.fixture
+def feishu(client, monkeypatch, tmp_path):
+    import app.channels.feishu.client as clientmod
+    fake = FakeClient()
+    monkeypatch.setattr(settings, 'feishu_app_id', 'test')
+    monkeypatch.setattr(settings, 'feishu_app_secret', 'test')
+    monkeypatch.setattr(settings, 'attachment_dir', str(tmp_path))
+    monkeypatch.setattr(clientmod, 'get_client', lambda: fake)
+    monkeypatch.setattr(sync, 'get_client', lambda: fake)
+    directory = DirectoryFake()
+    monkeypatch.setattr(sync, 'directory', directory)
+    import app.channels.feishu.directory as directorymod
+    monkeypatch.setattr(directorymod, 'directory', directory)
+    monkeypatch.setitem(listener._state, 'bot_open_id', 'ou_bot')
+    monkeypatch.setitem(listener._state, 'bot_name', '小助理')
+    with db.SessionLocal() as session:
+        session.add(FeishuChat(chat_id='oc_1', name='客户群', external=True, bot_in=True))
+        session.commit()
+    return fake
+
+
+def test_send_landed_recall(feishu):
+    with db.SessionLocal() as s:
+        image = attachments.save(s, b'\x89PNGdata', 'a.png', 'upload')
+        file = attachments.save(s, b'file', 'a.pdf', 'upload')
+        task = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '@王工 您好', [image.id, file.id], '李四',
+                                  mentions=[{'name': '王工', 'user_id': 'ou_a'}])
+        task_id = task.id
+        s.commit()
+    send_queue._send_feishu(task_id)
+    assert [x[0] for x in feishu.sent] == ['text', 'image', 'file']
+    assert feishu.sent[0][1]['text'] == '<at user_id="ou_a">王工</at> 您好'
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, task_id)
+        assert task.status == SendStatus.SENT and len(task.external_ids) == 3
+        assert send_queue.landed(s, [task])[task.id].complete
+        task.recall_status = 'recalling'
+        s.commit()
+    send_queue._recall_feishu(task_id)
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, task_id)
+        assert task.recall_status == 'recalled'
+        assert all(m.recalled_at for m in send_queue.landed(s, [task])[task.id].messages)
+
+
+def test_failure_allowlist_and_partial_recall(feishu, monkeypatch):
+    with db.SessionLocal() as s:
+        monkeypatch.setattr(settings, 'feishu_send_allow_chats', 'oc_other')
+        with pytest.raises(send_queue.SendRejected, match='测试群'):
+            send_queue.enqueue(s, Channel.FEISHU, 'oc_1', 'hello', [], '李四')
+        monkeypatch.setattr(settings, 'feishu_send_allow_chats', '')
+        chat = s.get(FeishuChat, 'oc_1'); chat.bot_in = False; s.commit()
+        with pytest.raises(send_queue.SendRejected, match='不在这个群'):
+            send_queue.enqueue(s, Channel.FEISHU, 'oc_1', 'hello', [], '李四')
+        chat.bot_in = True
+        image = attachments.save(s, b'\x89PNGdata', 'a.png', 'upload')
+        task = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', 'hello', [image.id], '李四')
+        tid = task.id; s.commit()
+    feishu.failure = 2
+    send_queue._send_feishu(tid)
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.FAILED and '没发出' in task.error and len(task.external_ids) == 1
+
+
+def test_sync_and_api(feishu, client):
+    with db.SessionLocal() as s:
+        assert sync.receive(s, event())
+        feishu.items = [{'message_id': 'om_1', 'create_time': str(int(datetime.now(timezone.utc).timestamp() * 1000)),
+                         'msg_type': 'text', 'body': {'content': '{"text":"hello"}'}, 'sender': {'id': 'ou_a', 'sender_type': 'user'}}]
+        assert sync.sync_chat(s, 'oc_1') == 0
+    assert client.get('/api/send/status').json()['feishu']['enabled']
+    assert client.get('/api/feishu/chats').json()[0]['message_count'] == 1
+
+
+def test_join_backfill_rename(feishu, monkeypatch):
+    d = DirectoryFake()
+    monkeypatch.setattr(sync, 'directory', d)
+    feishu.items = [{'message_id': 'om_history', 'create_time': str(int((datetime.now(timezone.utc) - timedelta(hours=3)).timestamp() * 1000)),
+                     'msg_type': 'text', 'body': {'content': '{"text":"历史问题"}'},
+                     'sender': {'id': 'ou_a', 'sender_type': 'user', 'tenant_key': 'other'}}]
+    sync.handle_event('im.chat.member.bot.added_v1', {'event': {'chat_id': 'oc_2'}})
+    with db.SessionLocal() as s:
+        assert s.get(FeishuChat, 'oc_2').bot_in
+        assert s.scalar(select(Message).where(Message.external_id == 'om_history')).group_name == '客户群'
+    d.name = '改名后的群'
+    sync.handle_event('im.chat.updated_v1', {'event': {'chat_id': 'oc_2'}})
+    e = event('om_new'); e['event']['message']['chat_id'] = 'oc_2'
+    sync.handle_event('im.message.receive_v1', e)
+    with db.SessionLocal() as s:
+        assert s.get(FeishuChat, 'oc_2').name == '改名后的群'
+        assert s.scalar(select(Message).where(Message.external_id == 'om_new')).group_name == '改名后的群'
+
+
+def test_colleague_is_internal(feishu):
+    from app import colleagues
+    from app.models import ColleagueAccount
+    with db.SessionLocal() as s:
+        s.add(ColleagueAccount(channel=Channel.FEISHU, sender_id='ou_a', name='同事'))
+        s.commit()
+    colleagues.refresh()
+    with db.SessionLocal() as s:
+        sync.receive(s, event())
+        assert s.scalar(select(Suggestion)) is None
+        assert not channels.ADAPTERS[Channel.FEISHU].is_customer(s.scalar(select(Message)))
+
+
+def test_partial_recall_reopens_suggestion(feishu):
+    with db.SessionLocal() as s:
+        sync.receive(s, event())
+        sug = s.scalar(select(Suggestion))
+        sug.status = SuggestionStatus.ADOPTED
+        image = attachments.save(s, b'\x89PNGdata', 'a.png', 'upload')
+        task = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '回复', [image.id], '李四', sug)
+        tid, sid = task.id, sug.id
+        s.commit()
+    send_queue._send_feishu(tid)
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert s.get(Suggestion, sid).send_status == SendStatus.SENT
+        task.recall_status = 'recalling'; s.commit()
+    feishu.recall_failure = 'om_sent2'
+    send_queue._recall_feishu(tid)
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.recall_status == 'partial' and task.recall_error
+        assert s.get(Suggestion, sid).status == SuggestionStatus.READY
+        assert s.scalar(select(Message).where(Message.external_id == 'om_sent1')).recalled_at
+        assert not s.scalar(select(Message).where(Message.external_id == 'om_sent2')).recalled_at
+
+
+def test_not_configured_rejected(client):
+    with db.SessionLocal() as s:
+        with pytest.raises(send_queue.SendRejected, match='飞书机器人没连上'):
+            send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '你好', [], '李四')
+
+
+def test_missing_mention_is_plain_text(feishu, monkeypatch):
+    import app.channels.feishu.directory as directorymod
+    monkeypatch.setattr(directorymod, 'directory', DirectoryFake())
+    with db.SessionLocal() as s:
+        task = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '@不在群里 你好', [], '李四',
+                                  mentions=[{'name': '不在群里', 'user_id': 'ou_missing'}])
+        tid = task.id; s.commit()
+    send_queue._send_feishu(tid)
+    assert feishu.sent[0][1]['text'] == '@不在群里 你好'
+    with db.SessionLocal() as s:
+        assert '未能提醒' in s.get(SendTask, tid).warning
+
+
+def test_rest_send_and_resource():
+    seen = []
+    def handler(request):
+        seen.append(request)
+        if request.url.path.endswith('/internal'):
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 'token', 'expire': 7200})
+        if request.url.path.endswith('/resources/img'):
+            return httpx.Response(200, content=b'hello', headers={'content-disposition': "attachment; filename*=UTF-8''a.txt"})
+        return httpx.Response(200, json={'code': 0, 'data': {'message_id': 'om_1'}})
+    c = FeishuClient('app', 'secret', 'https://test.invalid', httpx.MockTransport(handler))
+    assert c.send('oc_1', 'text', {'text': '你好'}, 'uuid-1') == 'om_1'
+    assert json.loads(seen[1].content)['uuid'] == 'uuid-1'
+    assert c.download_resource('om_1', 'img', 'image') == (b'hello', 'a.txt')
+
+
+def test_old_history_no_suggestion(feishu, monkeypatch):
+    monkeypatch.setattr(settings, 'ai_suggest_max_age_minutes', 120)
+    e = event()
+    e['event']['message']['create_time'] = str(int((datetime.now(timezone.utc) - timedelta(hours=3)).timestamp() * 1000))
+    with db.SessionLocal() as s:
+        sync.receive(s, e)
+        assert s.scalar(select(Suggestion)) is None
+
+
+def test_history_uses_persisted_tenant_after_restart(feishu, monkeypatch):
+    e = event('om_first', tenant='ours')
+    sync.handle_event('im.message.receive_v1', e)
+    monkeypatch.setitem(listener._state, 'tenant_key', None)
+    feishu.items = [{'message_id': 'om_history', 'create_time': str(int(datetime.now(timezone.utc).timestamp() * 1000)),
+                     'msg_type': 'text', 'body': {'content': '{"text":"内部消息"}'},
+                     'sender': {'id': 'ou_a', 'sender_type': 'user', 'tenant_key': 'ours'}}]
+    with db.SessionLocal() as s:
+        assert sync.sync_chat(s, 'oc_1') == 1
+        assert s.scalar(select(Suggestion)) is None
+        assert not channels.ADAPTERS[Channel.FEISHU].is_customer(s.scalar(select(Message).where(Message.external_id == 'om_history')))
+
+
+def test_api_send_and_recall_after_commit(feishu, client, monkeypatch):
+    monkeypatch.setattr(send_queue, 'kick_feishu', send_queue._send_feishu)
+    monkeypatch.setattr(send_queue, 'kick_feishu_recall', send_queue._recall_feishu)
+    response = client.post('/api/conversations/send', json={'channel': 'feishu', 'group_id': 'oc_1', 'content': '你好'})
+    assert response.status_code == 201, response.text
+    assert response.json()['agent_label'] == '飞书机器人（小助理）'
+    tid = response.json()['id']
+    response = client.post(f'/api/send-tasks/{tid}/recall')
+    assert response.status_code == 200, response.text
+    with db.SessionLocal() as s:
+        import uuid
+        task = s.get(SendTask, uuid.UUID(tid))
+        assert task.recall_status == 'recalled'
+
+
+def test_media_fetch(feishu, monkeypatch):
+    from app.channels.feishu import media
+    monkeypatch.setattr(media, 'get_client', lambda: feishu)
+    monkeypatch.setattr(feishu, 'download_resource', lambda *a: (b'\x89PNGdata', 'image.png'), raising=False)
+    monkeypatch.setattr(settings, 'media_extract_enabled', False)
+    with db.SessionLocal() as s:
+        data = events.to_message_in(event(kind='image', body={'image_key': 'key'}), DirectoryFake())
+        from app.ingest import save_message
+        msg, _ = save_message(s, data)
+        mid = msg.id
+    assert media.fetch(mid)
+    with db.SessionLocal() as s:
+        msg = s.get(Message, mid)
+        assert msg.attachment_id and msg.attachment.source == 'channel'
+
+
+def test_sdk_dispatch_registers_all_events():
+    import lark_oapi as lark
+    builder = lark.EventDispatcherHandler.builder('', '')
+    for kind in listener.EVENTS:
+        builder.register_p2_customized_event(kind, lambda obj: None)
+    handler = builder.build()
+    assert all('p2.' + kind in handler._processorMap for kind in listener.EVENTS)
+
+
+def test_directory_new_member_throttle(monkeypatch):
+    import app.channels.feishu.directory as directorymod
+    clock = [1000]
+    monkeypatch.setattr(directorymod.time, 'monotonic', lambda: clock[0])
+    class Fake:
+        calls = 0
+        def chat_members(self, chat_id):
+            self.calls += 1
+            return {'ou_a': '甲'} if self.calls == 1 else {'ou_a': '甲', 'ou_b': '乙'}
+    fake = Fake()
+    directory = Directory(fake)
+    assert 'ou_b' not in directory.members('oc', 'ou_b')
+    clock[0] += 59
+    assert 'ou_b' not in directory.members('oc', 'ou_b') and fake.calls == 1
+    clock[0] += 1
+    assert directory.members('oc', 'ou_b')['ou_b'] == '乙' and fake.calls == 2
+
+
+def test_recall_event_for_own_message(feishu):
+    with db.SessionLocal() as s:
+        task = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '你好', [], '李四')
+        tid = task.id
+        s.commit()
+    send_queue._send_feishu(tid)
+    sync.handle_event('im.message.recalled_v1', {'event': {'message_id': 'om_sent1'}})
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, tid).recall_status == 'recalled'
+        assert s.scalar(select(Message).where(Message.external_id == 'om_sent1')).recalled_at
+
+
+def test_dispatch_keeps_header_without_token(monkeypatch):
+    from types import SimpleNamespace
+    captured = []
+    monkeypatch.setattr(listener._executor, 'submit', lambda fn, kind, data: captured.append((kind, data)))
+    obj = SimpleNamespace(header=SimpleNamespace(tenant_key='ours', event_id='event-1', token='secret'), event={'message': {}})
+    listener._dispatch('im.message.receive_v1', obj)
+    assert captured[0][1]['header'] == {'tenant_key': 'ours', 'event_id': 'event-1'}
+
+
+def test_http_400_keeps_feishu_hint_and_refreshes_token():
+    tokens = []
+    def handler(request):
+        if request.url.path.endswith('/internal'):
+            tokens.append(1)
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': f't{len(tokens)}', 'expire': 7200})
+        if request.headers['authorization'] == 'Bearer t1':
+            return httpx.Response(400, json={'code': 99991663, 'msg': 'token invalid'})
+        return httpx.Response(400, json={'code': 230002, 'msg': 'Bot is not in the chat'})
+    c = FeishuClient('app', 'secret', 'https://test.invalid', httpx.MockTransport(handler))
+    with pytest.raises(Exception, match='机器人不在群里'):
+        c.send('oc_1', 'text', {'text': '你好'}, 'u')
+    assert len(tokens) == 2
+
+
+def test_message_from_unknown_chat_registers_it(feishu):
+    e = event('om_new'); e['event']['message']['chat_id'] = 'oc_missed'
+    sync.handle_event('im.message.receive_v1', e)
+    with db.SessionLocal() as s:
+        chat = s.get(FeishuChat, 'oc_missed')
+        assert chat.bot_in and chat.name == '客户群' and chat.external
+        chat.bot_in = False; s.commit()
+    late = event('om_late'); late['event']['message']['chat_id'] = 'oc_missed'
+    sync.handle_event('im.message.receive_v1', late)
+    sync.handle_event('im.chat.member.user.added_v1', {'event': {'chat_id': 'oc_missed'}})
+    with db.SessionLocal() as s:
+        assert not s.get(FeishuChat, 'oc_missed').bot_in
+
+
+def test_resume_queued_after_restart(feishu, monkeypatch):
+    monkeypatch.setattr(send_queue, 'kick_feishu', send_queue._send_feishu)
+    with db.SessionLocal() as s:
+        tid = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '你好', [], '李四').id
+        s.commit()
+    send_queue.resume_feishu()
+    send_queue.resume_feishu()
+    assert len(feishu.sent) == 1
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, tid).status == SendStatus.SENT

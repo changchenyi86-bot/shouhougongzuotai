@@ -1,0 +1,134 @@
+"""飞书机器人 REST 接口。"""
+import json
+import threading
+import time
+from email.message import Message
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+
+from app.config import settings
+
+HINTS = {230002: '机器人不在群里', 230027: '缺少权限或未开对外共享', 230020: '发送太频繁',
+         99991400: '发送太频繁', 230110: '消息已删除', 231203: '群开启了保密模式，不能获取消息'}
+EXPIRED = {99991663, 99991664, 99991661, 99991668}
+
+
+class FeishuError(Exception):
+    def __init__(self, code, msg):
+        self.code, self.msg = code, msg
+        self.hint = HINTS.get(code, msg)
+        super().__init__(self.hint)
+
+
+class FeishuClient:
+    def __init__(self, app_id, app_secret, domain, transport=None):
+        self.app_id, self.app_secret = app_id, app_secret
+        self.http = httpx.Client(base_url=domain.rstrip('/'), transport=transport, timeout=30)
+        self._token, self._expires = '', 0
+        self._lock = threading.Lock()
+
+    def token(self):
+        with self._lock:
+            if self._token and time.monotonic() < self._expires:
+                return self._token
+            response = self.http.post('/open-apis/auth/v3/tenant_access_token/internal',
+                                      json={'app_id': self.app_id, 'app_secret': self.app_secret})
+            body = response.json() if 'application/json' in response.headers.get('content-type', '') else {}
+            if body.get('code', 0):
+                raise FeishuError(body['code'], body.get('msg', '获取令牌失败'))
+            response.raise_for_status()
+            self._token = body['tenant_access_token']
+            self._expires = time.monotonic() + max(0, int(body.get('expire', 7200)) - 300)
+            return self._token
+
+    def _request(self, method, path, **kwargs):
+        for attempt in range(2):
+            token = self.token()
+            response = self.http.request(method, path, headers={'Authorization': 'Bearer ' + token}, **kwargs)
+            # 飞书的业务错误（机器人不在群里、令牌过期等）常常是 HTTP 400 带 JSON，先读错误码再看状态码，
+            # 不然提示只剩一句「400 Bad Request」，令牌过期也不会自动重取。
+            if 'application/json' in response.headers.get('content-type', ''):
+                body = response.json()
+                code = body.get('code', 0)
+                if code in EXPIRED and not attempt:
+                    with self._lock:
+                        if self._token == token:
+                            self._token = ''
+                    continue
+                if code:
+                    raise FeishuError(code, body.get('msg', '飞书接口错误'))
+                response.raise_for_status()
+                return body
+            response.raise_for_status()
+            return response
+        raise FeishuError(-1, '令牌失效')
+
+    def bot_info(self):
+        body = self._request('GET', '/open-apis/bot/v3/info')
+        return body.get('bot', body.get('data', {}))
+
+    def get_chat(self, chat_id):
+        return self._request('GET', f'/open-apis/im/v1/chats/{quote(chat_id, safe="")}').get('data', {})
+
+    def _pages(self, path, params):
+        while True:
+            data = self._request('GET', path, params=params).get('data', {})
+            yield from data.get('items', [])
+            if not data.get('has_more') or not data.get('page_token'):
+                break
+            params = {**params, 'page_token': data['page_token']}
+
+    def chat_members(self, chat_id):
+        return {m.get('member_id') or m.get('open_id'): m.get('name', '') for m in self._pages(
+            f'/open-apis/im/v1/chats/{quote(chat_id, safe="")}/members',
+            {'member_id_type': 'open_id', 'page_size': 100}) if m.get('member_id') or m.get('open_id')}
+
+    def list_messages(self, chat_id, start_time, end_time=None):
+        params = {'container_id_type': 'chat', 'container_id': chat_id, 'start_time': str(int(start_time)),
+                  'sort_type': 'ByCreateTimeAsc', 'page_size': 50}
+        if end_time is not None:
+            params['end_time'] = str(int(end_time))
+        yield from self._pages('/open-apis/im/v1/messages', params)
+
+    def send(self, chat_id, msg_type, content, uuid):
+        data = self._request('POST', '/open-apis/im/v1/messages', params={'receive_id_type': 'chat_id'},
+                             json={'receive_id': chat_id, 'msg_type': msg_type,
+                                   'content': json.dumps(content, ensure_ascii=False), 'uuid': uuid})
+        return data['data']['message_id']
+
+    def upload_image(self, data, filename):
+        return self._request('POST', '/open-apis/im/v1/images', data={'image_type': 'message'},
+                             files={'image': (filename, data)})['data']['image_key']
+
+    def upload_file(self, data, filename):
+        ext = Path(filename).suffix.lower().lstrip('.')
+        kind = ext if ext in ('pdf', 'doc', 'xls', 'ppt', 'mp4', 'opus') else 'stream'
+        return self._request('POST', '/open-apis/im/v1/files', data={'file_type': kind, 'file_name': filename},
+                             files={'file': (filename, data)})['data']['file_key']
+
+    def recall(self, message_id):
+        return self._request('DELETE', f'/open-apis/im/v1/messages/{quote(message_id, safe="")}')
+
+    def download_resource(self, message_id, file_key, kind):
+        response = self._request('GET', f'/open-apis/im/v1/messages/{quote(message_id, safe="")}/resources/{quote(file_key, safe="")}', params={'type': kind})
+        if not isinstance(response, httpx.Response):
+            raise FeishuError(-1, '下载内容不是文件')
+        header = Message()
+        header['content-disposition'] = response.headers.get('content-disposition', '')
+        return response.content, header.get_filename()
+
+
+_client = None
+_client_key = None
+
+
+def get_client():
+    global _client, _client_key
+    key = (settings.feishu_app_id, settings.feishu_app_secret, settings.feishu_domain)
+    if not key[0] or not key[1]:
+        return None
+    if _client_key != key:
+        _client, _client_key = FeishuClient(*key), key
+    return _client

@@ -102,6 +102,15 @@ class Settings(BaseSettings):
     customer_sync_minutes: int = 60  # 多久同步一次；服务记录按更新时间增量取
     customer_records_in_prompt: int = 5  # 生成建议时带上这个群最近几条服务记录
 
+    # ---- 飞书机器人 ----
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
+    feishu_domain: str = "https://open.feishu.cn"
+    feishu_listen: bool = True
+    feishu_backfill_hours: int = 72
+    feishu_reconcile_minutes: int = 5
+    feishu_send_allow_chats: str = ""
+
     # ---- 企业微信 会话内容存档 ----
     wecom_corp_id: str = ""
     wecom_archive_secret: str = ""  # 「会话内容存档」应用的 Secret

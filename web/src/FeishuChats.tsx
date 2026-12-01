@@ -43,7 +43,7 @@ export default function FeishuChats({ notify }: { notify: (text: string) => void
     setBusy(c.chat_id);
     try {
       const out = await syncFeishuChat(c.chat_id);
-      notify(out.added ? `补进来 ${out.added} 条消息` : "没有漏掉的消息");
+      notify(out.created ? `补进来 ${out.created} 条消息` : "没有漏掉的消息");
       load();
     } catch (e) {
       notify(`补拉失败：${(e as Error).message}`);

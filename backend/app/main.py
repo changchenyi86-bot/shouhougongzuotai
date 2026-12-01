@@ -14,7 +14,10 @@ from app.ai import auto_review, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
+from app.channels.feishu import listener
+from app.api import feishu as feishu_api
 from app.channels.wecom.archive import get_syncer
+from app import send_queue
 from app.config import settings
 from app.models import EvalCase, EvalRun, SyncCursor
 from app.ops_support import scheduler as ops_scheduler
@@ -42,6 +45,16 @@ async def _poll_wecom_archive() -> None:
             log.exception("会话存档拉取失败")
             wait = max(wait, ARCHIVE_RETRY_SECONDS)
         await asyncio.sleep(wait)
+
+
+async def _poll_feishu():
+    from app.channels.feishu.sync import reconcile
+    while True:
+        try:
+            await asyncio.to_thread(reconcile)
+        except Exception:
+            log.exception("飞书对账失败")
+        await asyncio.sleep(max(settings.feishu_reconcile_minutes, 1) * 60)
 
 
 async def _auto_review() -> None:
@@ -150,6 +163,10 @@ async def lifespan(_: FastAPI):
     worker.submit(similar.backfill)
     evaluate.resume()  # 重启前没跑完的评测接着跑
     tasks = []
+    if settings.feishu_app_id:
+        listener.start()
+        send_queue.resume_feishu()
+        tasks.append(asyncio.create_task(_poll_feishu()))
     tasks.append(asyncio.create_task(_ticket_sweep()))
     tasks.append(asyncio.create_task(_ep_sweep()))
     if settings.eval_rolling_enabled or settings.eval_weekly_enabled:
@@ -169,6 +186,7 @@ async def lifespan(_: FastAPI):
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+    listener.stop()
     await ops_scheduler.shutdown()
     worker.shutdown()
     evaluate.shutdown()
@@ -186,6 +204,7 @@ app.include_router(wecom_router.router)
 app.include_router(messages.router)
 app.include_router(suggestions.router)
 app.include_router(sending.router)
+app.include_router(feishu_api.router)
 app.include_router(conversations.router)
 app.include_router(group_products.router)
 app.include_router(attachments.router)
