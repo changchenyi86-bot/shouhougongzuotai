@@ -47,8 +47,12 @@ def send_status(session: Session = Depends(get_session)) -> SendStatusOut:
     feishu = dict(enabled=state['enabled'], connected=state['connected'], bot_name=state['bot_names'],
                   ready=state['ready'], detail=state['detail'], last_event_at=state['last_event_at'],
                   allow_chats=allowed or None, mode=state['mode'])
+    from app.channels.dingtalk import listener as ding_listener
+    ding = ding_listener.status()
+    ding["allow_chats"] = [x.strip() for x in settings.dingtalk_send_allow_chats.split(",") if x.strip()] or None
+    ding["receive_chats"] = [x.strip() for x in settings.dingtalk_receive_chats.split(",") if x.strip()] or None
     agents = send_queue.online_agents(session)
-    return SendStatusOut(feishu=feishu if state["enabled"] else None,
+    return SendStatusOut(dingtalk=ding if ding["enabled"] else None, feishu=feishu if state["enabled"] else None,
         enabled=send_queue.enabled(),
         ready=send_queue.enabled() and any(a.wecom_ready for a in agents),
         agents=[agent_out(session, a) for a in agents],
@@ -184,8 +188,7 @@ def resend(suggestion_id: uuid.UUID, body: ResendIn | None = None, staff: Staff 
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc) if isinstance(exc, send_queue.SendRejected) else str(exc)) from exc
     session.commit()
-    if new.channel == Channel.FEISHU:
-        send_queue.kick_feishu(new.id)
+    send_queue.kick(new)
     return sug
 
 
@@ -232,10 +235,14 @@ def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None
         chat = session.get(FeishuChat, task.group_id)
         bot_name = listener.bot_name(chat.app_id if chat else None)
         feishu_label = f"飞书机器人（{bot_name}）" if bot_name else "飞书机器人"
+    if task.channel == Channel.DINGTALK:
+        from app.channels.dingtalk import self_info
+        name = self_info(session).get("user_name")
+        feishu_label = f"钉钉账号（{name}）" if name else "钉钉账号"
     return SendTaskOut(
         id=task.id, suggestion_id=task.suggestion_id, content=task.content,
         agent_id=task.agent_id, assigned_agent=task.assigned_agent, handoff=task.handoff,
-        agent_label=feishu_label if task.channel == Channel.FEISHU else (send_queue.label(agent) if (agent := session.get(SendAgent, task.agent_id or task.assigned_agent)) else (task.agent_id or task.assigned_agent)) if (task.agent_id or task.assigned_agent) else None,
+        agent_label=feishu_label if task.channel in (Channel.FEISHU, Channel.DINGTALK) else (send_queue.label(agent) if (agent := session.get(SendAgent, task.agent_id or task.assigned_agent)) else (task.agent_id or task.assigned_agent)) if (task.agent_id or task.assigned_agent) else None,
         attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
         mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
         status=task.status, error=task.error, warning=task.warning, created_by=task.created_by,
@@ -265,8 +272,7 @@ def resend_task(task_id: uuid.UUID, body: ResendIn | None = None, staff: Staff =
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc) if isinstance(exc, send_queue.SendRejected) else str(exc)) from exc
     session.commit()
-    if new.channel == Channel.FEISHU:
-        send_queue.kick_feishu(new.id)
+    send_queue.kick(new)
     return task_out(session, new)
 
 
@@ -296,8 +302,7 @@ def recall_task(task_id: uuid.UUID, staff: Staff = Depends(current_staff),
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     session.commit()
-    if task.channel == Channel.FEISHU:
-        send_queue.kick_feishu_recall(task.id)
+    send_queue.kick_recall(task)
     return task_out(session, task)
 
 

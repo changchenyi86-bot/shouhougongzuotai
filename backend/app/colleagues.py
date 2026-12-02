@@ -82,6 +82,10 @@ def candidates(session: Session, limit: int = 50) -> list[dict]:
             from app.channels.feishu import is_internal
             samples = session.scalars(select(Message).where(Message.channel == channel, Message.sender_id == sender_id)).all()
             customer = any(not is_internal(m.raw, sender_id) for m in samples)
+        elif channel == Channel.DINGTALK:
+            from app.channels.dingtalk import is_internal
+            samples = session.scalars(select(Message).where(Message.channel == channel, Message.sender_id == sender_id)).all()
+            customer = any(not is_internal(m.raw, sender_id) for m in samples)
         else:
             customer = False
         if not customer:

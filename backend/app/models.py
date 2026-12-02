@@ -240,6 +240,19 @@ class FeishuChat(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
 
 
+class DingTalkChat(Base):
+    __tablename__ = "dingtalk_chats"
+    cid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(256))
+    external: Mapped[bool] = mapped_column(Boolean, default=False)
+    member_count: Mapped[int | None] = mapped_column(Integer)
+    in_group: Mapped[bool] = mapped_column(Boolean, default=False)
+    joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
 class SendAgent(Base):
     """电脑端发送程序的在线状态（心跳）。"""
 

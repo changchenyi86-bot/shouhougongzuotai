@@ -1,0 +1,65 @@
+from sqlalchemy import select
+from app.channels.base import ChannelAdapter
+from app.models import Channel, SyncCursor
+
+# sync_cursors.value 只有 128 位，企微会话存档的游标也在这张表，不改列类型；本账号身份拆成三个短值分开存
+_SELF_KEYS = {'open_dingtalk_id': 'dingtalk_self_id', 'user_name': 'dingtalk_self_name', 'corp_id': 'dingtalk_corp_id'}
+
+
+def self_info(session=None):
+    from app import db
+    if session is None:
+        with db.SessionLocal() as s:
+            return self_info(s)
+    rows = {r.key: r.value for r in session.scalars(select(SyncCursor).where(SyncCursor.key.in_(_SELF_KEYS.values())))}
+    return {name: rows[key] for name, key in _SELF_KEYS.items() if rows.get(key)}
+
+
+def save_self(info):
+    from app import db
+    with db.SessionLocal() as session:
+        for name, key in _SELF_KEYS.items():
+            value = str(info.get(name) or '')[:128]
+            row = session.get(SyncCursor, key)
+            if row:
+                row.value = value
+            else:
+                session.add(SyncCursor(key=key, value=value))
+        session.commit()
+
+
+def clear_self(session):
+    for key in _SELF_KEYS.values():
+        row = session.get(SyncCursor, key)
+        if row:
+            session.delete(row)
+
+
+def is_internal(raw, sender_id=''):
+    """我方还是客户。消息里笼统的 corpId 可能是本账号自己的企业，不能当发言人的；判断不了一律当客户，宁可多出一条建议也不漏客户消息。"""
+    from app import colleagues
+    from app.channels.dingtalk.dws import pick
+    raw = raw or {}
+    if raw.get('source') == 'workbench':
+        return True
+    me = self_info()
+    if sender_id and sender_id == me.get('open_dingtalk_id'):
+        return True
+    # 同事名单是人工登记的，用来纠正被当成客户的人，优先于企业比对
+    if sender_id and colleagues.is_colleague(Channel.DINGTALK, sender_id):
+        return True
+    corp = pick(raw, 'senderCorpId', 'sender_corp_id')
+    return bool(corp and me.get('corp_id') and corp == me['corp_id'])
+
+
+class DingTalkAdapter(ChannelAdapter):
+    channel = Channel.DINGTALK
+
+    async def parse(self, request):
+        raise NotImplementedError('钉钉消息由 dws 事件进程接收')
+
+    def is_customer(self, message):
+        return not is_internal(message.raw, message.sender_id)
+
+    def sender_kind(self, message):
+        return 'external' if self.is_customer(message) else 'internal'

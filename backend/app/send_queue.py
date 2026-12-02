@@ -31,7 +31,7 @@ S = SendStatus
 # 发送还没有结果、需要人跟进的状态：这些建议留在「待处理」里
 PENDING = {S.QUEUED, S.SENDING, S.FAILED, S.CANCELLED}
 NEEDS_ACTION = {S.FAILED, S.CANCELLED}  # 没发出去，要有人重发或手动处理
-SUPPORTED_CHANNELS = {Channel.WECOM, Channel.FEISHU}
+SUPPORTED_CHANNELS = {Channel.WECOM, Channel.FEISHU, Channel.DINGTALK}
 
 
 class SendRejected(Exception):
@@ -327,6 +327,9 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
 
     mentions：文字里要真正 @ 的群成员（mentions.check 核对过的），发送程序在企业微信里逐个 @。
     """
+    if channel == Channel.DINGTALK:
+        from app.channels.dingtalk.sending import enqueue as enqueue_dingtalk
+        return enqueue_dingtalk(session, group_id, content, attachment_ids, operator, sug, mentions)
     if channel == Channel.FEISHU:
         return _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, mentions)
     if channel not in SUPPORTED_CHANNELS:
@@ -362,7 +365,7 @@ def expire_stale(session: Session) -> None:
     stale = select(SendTask).where(SendTask.status == S.QUEUED, SendTask.created_at < queued_cutoff).with_for_update(skip_locked=True)
     for task in session.scalars(stale).all():
         task.status, task.finished_at = S.FAILED, now
-        why = "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "发送程序可能离线"
+        why = "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "钉钉账号可能没登录" if task.channel == Channel.DINGTALK else "发送程序可能离线"
         task.error = (f"排队超过 {settings.send_queue_timeout_minutes} 分钟没有发出（{why}），已取消，消息没有发出。"
                       "请重新发送或复制后手动发送")
         _sync(session, task)
@@ -389,7 +392,8 @@ def expire_stale(session: Session) -> None:
         select(SendTask).where(SendTask.status == S.SENDING, SendTask.claimed_at < sending_cutoff).with_for_update(skip_locked=True)
     ).all():
         task.status, task.finished_at, task.timed_out = S.FAILED, now, True
-        task.error = ("飞书发送结果未知，请先到飞书群里确认是否发出，避免重复" if task.channel == Channel.FEISHU else
+        task.error = ("钉钉发送结果未知，请先到钉钉群里确认是否发出，避免重复" if task.channel == Channel.DINGTALK else
+                      "飞书发送结果未知，请先到飞书群里确认是否发出，避免重复" if task.channel == Channel.FEISHU else
                       "发送程序一直没有回报结果，可能发出了也可能没有。请先到企业微信群里看一下，确认没发出再重新发送，避免重复")
         _sync(session, task)
     expire_recalls(session)
@@ -598,7 +602,7 @@ def recall_deadline(session: Session, task: SendTask) -> datetime | None:
     """企业微信最晚能撤回到什么时候。从发送程序开始发的那一刻算（比真正发出早一点，宁可早不可晚）。"""
     if task.status != S.SENT or task.channel not in SUPPORTED_CHANNELS:
         return None
-    if task.channel == Channel.FEISHU:
+    if task.channel in (Channel.FEISHU, Channel.DINGTALK):
         return _aware(task.finished_at) + RECALL_WINDOW if task.finished_at else None
     return _aware(task.claimed_at or task.finished_at or task.created_at) + RECALL_WINDOW
 
@@ -630,9 +634,9 @@ def request_recall(session: Session, task: SendTask, staff: Staff) -> None:
         raise ReportConflict("已经撤回了")
     deadline = recall_deadline(session, task)
     if deadline is None or _now() > deadline - RECALL_MARGIN:
-        app = "飞书" if task.channel == Channel.FEISHU else "企业微信"
+        app = "飞书" if task.channel == Channel.FEISHU else "钉钉" if task.channel == Channel.DINGTALK else "企业微信"
         raise ReportConflict(f"已超过{app}的撤回时间（只能撤回 24 小时内发出的消息），撤不回了")
-    if task.channel == Channel.FEISHU:
+    if task.channel in (Channel.FEISHU, Channel.DINGTALK):
         task.recall_status, task.recall_by, task.recall_error = "recalling", staff.name, None
         task.recall_deadline, task.recall_requested_at = deadline, _now()
         task.recall_claimed_at, task.recall_finished_at = _now(), None
@@ -702,7 +706,9 @@ def expire_recalls(session: Session) -> None:
             else:
                 continue
         elif now - _aware(task.recall_claimed_at) > RECALL_RESULT_TIMEOUT:
-            error = ("飞书撤回一直没有结果（可能工作台重启了），可能撤回了也可能没有，请到飞书群里看一下"
+            error = ("钉钉撤回一直没有结果，可能撤回了也可能没有，请到钉钉群里看一下"
+                     if task.channel == Channel.DINGTALK else
+                     "飞书撤回一直没有结果（可能工作台重启了），可能撤回了也可能没有，请到飞书群里看一下"
                      if task.channel == Channel.FEISHU else
                      "发送程序一直没有回报撤回结果，可能撤回了也可能没有，请到企业微信群里看一下")
         else:
@@ -792,9 +798,9 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
                   key=lambda t: _aware(t.claimed_at or t.created_at))
     out: dict[uuid.UUID, Landed] = {}
     for task in tasks:
-        if task.channel == Channel.FEISHU and task.status == S.SENT:
+        if task.channel in (Channel.FEISHU, Channel.DINGTALK) and task.status == S.SENT:
             ids = task.external_ids or []
-            found = list(session.scalars(select(Message).where(Message.channel == Channel.FEISHU, Message.external_id.in_(ids)))) if ids else []
+            found = list(session.scalars(select(Message).where(Message.channel == task.channel, Message.external_id.in_(ids)))) if ids else []
             by_id = {m.external_id: m for m in found}
             ordered = [by_id[i] for i in ids if i in by_id]
             out[task.id] = Landed(ordered, len(ordered) == int(bool(task.content.strip())) + len(task.attachment_ids or []))
@@ -1092,3 +1098,24 @@ def _recall_feishu(task_id):
             task.recall_status, task.recall_error = 'failed', '没有可撤回的消息'
         task.recall_finished_at = _now()
         session.commit()
+
+
+def kick(task):
+    if task.channel == Channel.FEISHU:
+        kick_feishu(task.id)
+    elif task.channel == Channel.DINGTALK:
+        from app.channels.dingtalk.sending import kick as kick_dingtalk
+        kick_dingtalk(task.id)
+
+
+def kick_recall(task):
+    if task.channel == Channel.FEISHU:
+        kick_feishu_recall(task.id)
+    elif task.channel == Channel.DINGTALK:
+        from app.channels.dingtalk.sending import kick_recall as kick_dingtalk_recall
+        kick_dingtalk_recall(task.id)
+
+
+def resume_dingtalk():
+    from app.channels.dingtalk.sending import resume
+    resume()
