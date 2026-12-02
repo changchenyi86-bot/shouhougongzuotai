@@ -130,6 +130,9 @@ class Settings(BaseSettings):
     # True：用长连接实时收事件（只接第一个应用，且要把应用的事件订阅方式改成长连接，原来推给七鱼的就收不到了）。
     # False（默认）：不动应用的事件配置，按 feishu_poll_seconds 轮询各群历史消息，和七鱼并行。
     feishu_listen: bool = False
+    # 只让这一个机器人（填 App ID）走长连接实时收，其余机器人照旧轮询；要先在飞书开发者后台把它的事件订阅改成长连接。
+    # 一个进程只能开一条长连接（飞书 SDK 的限制），所以只能填一个。填了就不看 feishu_listen。
+    feishu_listen_app: str = ""
     feishu_poll_seconds: int = 15
     feishu_backfill_hours: int = 72
     feishu_reconcile_minutes: int = 5  # 多久重新拉一次机器人所在的群列表、回看 24 小时内的撤回

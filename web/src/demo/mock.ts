@@ -992,7 +992,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       enabled: true,
       ready: AGENTS.some((a) => a.ready),
       agents: AGENTS.filter((a) => a.online),
-      feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "poll" },
+      feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "mixed", mode_note: `${FEISHU_BOT}实时收消息；平台-小帆和七鱼并行，每十几秒读一次` },
       dingtalk: {
         enabled: true,
         ready: dingtalkLoggedIn,

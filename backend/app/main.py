@@ -56,8 +56,9 @@ async def _poll_feishu():
             await asyncio.to_thread(reconcile)
         except Exception:
             log.exception("飞书对账失败")
-        await asyncio.sleep(max(settings.feishu_reconcile_minutes, 1) * 60 if settings.feishu_listen
-                            else max(settings.feishu_poll_seconds, 5))
+        from app.channels.feishu.client import polled_apps
+        await asyncio.sleep(max(settings.feishu_poll_seconds, 5) if polled_apps()
+                            else max(settings.feishu_reconcile_minutes, 1) * 60)
 
 
 async def _poll_dingtalk():

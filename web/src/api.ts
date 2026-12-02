@@ -240,8 +240,10 @@ export interface FeishuState {
   last_event_at: string | null;
   /** 上线测试期只允许往这些群发；null 是不限 */
   allow_chats: string[] | null;
-  /** listen：长连接实时收；poll：每十几秒读一次群消息（和七鱼并行） */
-  mode?: "listen" | "poll" | null;
+  /** listen：长连接实时收；poll：每十几秒读一次群消息（和七鱼并行）；mixed：一个机器人实时、其余轮询 */
+  mode?: "listen" | "poll" | "mixed" | null;
+  /** 收消息方式的一句话说明，比如「BI-小易实时收消息；平台-小帆和七鱼并行，每十几秒读一次」 */
+  mode_note?: string | null;
 }
 
 /** 机器人进过的飞书群 */

@@ -46,7 +46,7 @@ def send_status(session: Session = Depends(get_session)) -> SendStatusOut:
     allowed = [x.strip() for x in settings.feishu_send_allow_chats.split(',') if x.strip()]
     feishu = dict(enabled=state['enabled'], connected=state['connected'], bot_name=state['bot_names'],
                   ready=state['ready'], detail=state['detail'], last_event_at=state['last_event_at'],
-                  allow_chats=allowed or None, mode=state['mode'])
+                  allow_chats=allowed or None, mode=state['mode'], mode_note=state['mode_note'])
     from app.channels.dingtalk import listener as ding_listener
     ding = ding_listener.status()
     ding["allow_chats"] = [x.strip() for x in settings.dingtalk_send_allow_chats.split(",") if x.strip()] or None
