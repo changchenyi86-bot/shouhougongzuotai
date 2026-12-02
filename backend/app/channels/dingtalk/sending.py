@@ -114,13 +114,17 @@ def send(task_id):
             parts = []
             if task.content.strip():
                 text, at_ids, warnings = task.content, [], []
+                # @ 要用 openDingTalkId：在群里发过言的人用消息里的发言人编号；成员名单里带 openDingtalkId 的也行。
+                # 只有 memberDingtalkId 的不能拿来 @（12-02 实测），这些人按普通文字发、提示没提醒到
+                spoke = set(session.scalars(select(Message.sender_id).where(
+                    Message.channel == Channel.DINGTALK, Message.group_id == task.group_id).distinct())) if task.mentions else set()
                 try:
                     members = directory.members(task.group_id) if task.mentions else {}
                 except Exception:
                     members = {}
                 for mention in task.mentions or []:
                     name, user_id = mention.get('name', ''), mention.get('user_id') or mention.get('open_dingtalk_id')
-                    if not user_id or user_id not in members:
+                    if not user_id or (user_id not in spoke and not (members.get(user_id) or {}).get('open')):
                         warnings.append(f'未能提醒 {name}')
                     else:
                         text = text.replace('@' + name, f'<@{user_id}>', 1)
