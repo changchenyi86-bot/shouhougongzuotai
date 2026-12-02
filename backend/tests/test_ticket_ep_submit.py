@@ -365,7 +365,7 @@ def test_description_keeps_free_text_body():
             '已确认权限正常，<script> 不应执行')
     desc = ep_submit.description(ticket_like(body), [('https://img.invalid/a.png', 'a.png')])
     assert '<strong>客户：</strong>平安产险' in desc and '<strong>问题类别：</strong>功能异常' in desc
-    assert '返回空结果。<br>复现：<br>1. 打开智能问答<br>2. 输入 <strong>上月保费</strong>' in desc
+    assert '返回空结果。<br><strong>复现：</strong><br>1. 打开智能问答<br>2. 输入 <strong>上月保费</strong>' in desc
     assert '<p>已确认权限正常，&lt;script&gt; 不应执行</p>' in desc and '<script>' not in desc
     assert desc.endswith('<p><img src="https://img.invalid/a.png" alt="a.png"></p>')
     assert ep_submit.text_length(desc) > len('客户在智能问答里问上月保费返回空结果')
@@ -391,3 +391,10 @@ def test_verify_flags_truncated_description(client, fake_ep):
     fake_ep['created']['customFieldValues'] = json.dumps(fields)
     differences = ep_submit.verify(123, context)[0]
     assert [d['field'] for d in differences] == ['description']
+
+
+def test_description_free_labels_and_indent():
+    body = '问题：\n会话一直被占用\n\n现场临时处理（不换包）：\n第 97 行后加：\n    return {lost: true}; // TEMP'
+    desc = ep_submit.description(ticket_like(body), [])
+    assert '<p><strong>问题：</strong><br>会话一直被占用</p>' in desc
+    assert '<strong>现场临时处理（不换包）：</strong><br>第 97 行后加：<br>&nbsp;&nbsp;&nbsp;&nbsp;return {lost: true}; // TEMP' in desc

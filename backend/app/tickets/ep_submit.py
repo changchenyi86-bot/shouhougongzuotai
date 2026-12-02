@@ -74,10 +74,19 @@ def attachments(session, ticket, staff):
 
 
 BOLD = re.compile(r'\*\*(.+?)\*\*')
+LABEL_LINE = re.compile(r'[^\s，。；,;：:]{1,20}[：:]')
+
+
+def _line_html(line):
+    """一行文字转 HTML：转义、**加粗**、行首缩进保留，单独一行的「问题：」这类小标题加粗。"""
+    body = line.lstrip(' ')
+    indent = '&nbsp;' * (len(line) - len(body))
+    text = BOLD.sub(r'<strong>\1</strong>', html.escape(body))
+    return indent + (f'<strong>{text}</strong>' if LABEL_LINE.fullmatch(body.strip()) else text)
 
 
 def _text_html(value):
-    return BOLD.sub(r'<strong>\1</strong>', html.escape(value or '')).replace('\n', '<br>')
+    return '<br>'.join(_line_html(line) for line in (value or '').split('\n'))
 
 
 def description(ticket, images):
