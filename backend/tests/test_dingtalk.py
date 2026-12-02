@@ -475,11 +475,11 @@ def test_normalize_nested_event_and_logs_unknown_shape(caplog):
 def test_listen_args_and_events_fallback(monkeypatch):
     monkeypatch.setattr(listener, '_events_ok', True)
     args = listener.listen_args()
-    assert '--flatten' not in args and args[args.index('--events') + 1] == 'message,recall'
+    assert '--flatten' not in args and args[args.index('--events') + 1] == 'message'
     monkeypatch.setitem(listener._state, 'connected', False)
     monkeypatch.setitem(listener._state, 'detail', None)
     listener._diagnostics.clear()
-    listener._diagnostics.append('Error: [VALIDATION] invalid value for --events: recall')
+    listener._diagnostics.append('● Error: [VALIDATION] --kind all-group 不支持 event recall')
     listener._stop.clear()
     listener._exited(3, False)
     assert '--events' not in listener.listen_args() and '没连上' in listener.status()['detail']
