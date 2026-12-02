@@ -73,23 +73,48 @@ def attachments(session, ticket, staff):
     return [session.get(Attachment, item['id']) for item in items]
 
 
+BOLD = re.compile(r'\*\*(.+?)\*\*')
+
+
+def _text_html(value):
+    return BOLD.sub(r'<strong>\1</strong>', html.escape(value or '')).replace('\n', '<br>')
+
+
 def description(ticket, images):
+    """EP 正文：分类五行 + 工作台正文原样（段名加粗；段名前的文字、没有段名的正文也都带上），截图放在证据/实际现象后。"""
     def paragraph(name, value):
-        return f'<p><strong>{html.escape(name)}：</strong>{html.escape(value or "").replace(chr(10), "<br>")}</p>'
+        return f'<p><strong>{html.escape(name)}：</strong>{_text_html(value)}</p>'
+
+    def free(text):
+        return [f'<p>{_text_html(block.strip())}</p>' for block in re.split(r'\n\s*\n', text or '') if block.strip()]
+
+    def image_lines():
+        return [f'<p><img src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}"></p>' for src, name in images]
+
     lines = [paragraph(name, value) for name, value in (
         ('客户', ticket.customer), ('客户实际版本', ticket.customer_version), ('产品', ticket.product),
         ('业务模块', ticket.module), ('问题类别', ticket.category))]
-    sections = views.sections(ticket.body)
-    insert_after = '证据' if '证据' in sections else '实际现象' if '实际现象' in sections else None
-    def image_lines():
-        return [f'<p><img src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}"></p>' for src, name in images]
-    for name, value in sections.items():
+    parts = re.split(views.SECTION_PATTERN, (ticket.body or '').replace('\r\n', '\n'))
+    pairs = [(parts[i].strip(), parts[i + 1].strip()) for i in range(1, len(parts) - 1, 2)]
+    names = {name for name, _ in pairs}
+    insert_after = '证据' if '证据' in names else '实际现象' if '实际现象' in names else None
+    lines += free(parts[0])
+    placed = False
+    for name, value in pairs:
         lines.append(paragraph(name, value))
-        if name == insert_after:
+        if name == insert_after and not placed:
             lines.extend(image_lines())
-    if insert_after is None:
+            placed = True
+    if not placed:
         lines.extend(image_lines())
     return ''.join(lines)
+
+
+def text_length(markup):
+    """正文去掉标签后的字数（不算空白），用来回读核对 EP 有没有截断正文。"""
+    reader = TextReader()
+    reader.feed(markup or '')
+    return len(re.sub(r'\s+', '', html.unescape(''.join(reader.parts))))
 
 
 def form(session, ticket, staff, refresh=False):
@@ -180,6 +205,15 @@ def upload(session, ticket, staff):
     return images, files, warnings
 
 
+class TextReader(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
 class ImageCounter(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -204,6 +238,9 @@ def verify(ep_id, context):
     expected = {k: context[k] for k in actual}
     differences = [{'field': k, 'expected': expected[k], 'actual': actual[k]}
                    for k in expected if str(actual[k]) != str(expected[k])]
+    sent = context.get('description_chars')
+    if sent and text_length(desc) < sent * 0.9:
+        differences.append({'field': 'description', 'expected': sent, 'actual': text_length(desc)})
     state = ticket.get('state')
     return differences, result.get('stateName') or STATE_NAMES.get(state, str(state or '新建')), state
 
@@ -339,7 +376,8 @@ def submit(session, ticket, staff, body):
             session.commit()
             return {'duplicates': matches}
         images, files, warnings = upload(session, ticket, staff)
-        values = custom_values(fields, body.customer_id, body.customer_label, description(ticket, images), (body.version_text or '').strip())
+        desc = description(ticket, images)
+        values = custom_values(fields, body.customer_id, body.customer_label, desc, (body.version_text or '').strip())
         payload = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
                    'responseEmail': handler, 'submitEmail': company_email(staff), 'projectId': 0, 'customFieldValues': values}
         if files:
@@ -349,7 +387,7 @@ def submit(session, ticket, staff, body):
         context = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
                    'images': len(images), 'customer_id': body.customer_id, 'description_id': fields['description']['id'],
                    'customer_field_id': fields['customer']['id'], 'email': company_email(staff), 'handler': handler,
-                   'actor_id': str(staff.id), 'notify': body.notify}
+                   'actor_id': str(staff.id), 'notify': body.notify, 'description_chars': text_length(desc)}
         ticket.ep_submit_context = context
         session.commit()
         sent = True

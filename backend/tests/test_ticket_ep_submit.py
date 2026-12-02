@@ -127,7 +127,8 @@ def test_timeout_reconcile_and_failed(client, fake_ep):
     with db.SessionLocal() as session:
         ctx = session.get(Ticket, UUID(t['id'])).ep_submit_context
     fake_ep['created'] = {'name': t['title'], 'moduleId': ctx['moduleId'], 'level': ctx['level'],
-                          'customFieldValues': ep_submit.custom_values({'description': {'id': 915}, 'customer': {'id': 1566}}, 10, '测试客户', '', '')}
+                          'customFieldValues': ep_submit.custom_values({'description': {'id': 915}, 'customer': {'id': 1566}}, 10, '测试客户',
+                                                                       '<p>' + '正' * ctx['description_chars'] + '</p>', '')}
     fake_ep['list'] = [{'id': 123, 'name': t['title']}]
     r = client.post(f"/api/tickets/{t['id']}/ep-reconcile")
     assert r.json()['submit']['state'] == 'created' and r.json()['ep_number'] == 'Ticket-123'
@@ -352,3 +353,41 @@ def test_sso_email_fallback_and_follow_up(client, fake_ep):
     assert r.status_code == 200, r.text
     assert fake_ep['created']['submitEmail'] == 'lisi@corp.netease.com'
     assert all(kw.get('email') in (None, 'lisi@corp.netease.com') for _, _, kw in fake_ep['calls'])
+
+
+def ticket_like(body):
+    return SimpleNamespace(customer='平安产险', customer_version='lts10.3', product='知数', module='智能问答',
+                           category='功能异常', body=body)
+
+
+def test_description_keeps_free_text_body():
+    body = ('客户在智能问答里问「上月保费」，返回空结果。\n复现：\n1. 打开智能问答\n2. 输入 **上月保费**\n\n'
+            '已确认权限正常，<script> 不应执行')
+    desc = ep_submit.description(ticket_like(body), [('https://img.invalid/a.png', 'a.png')])
+    assert '<strong>客户：</strong>平安产险' in desc and '<strong>问题类别：</strong>功能异常' in desc
+    assert '返回空结果。<br>复现：<br>1. 打开智能问答<br>2. 输入 <strong>上月保费</strong>' in desc
+    assert '<p>已确认权限正常，&lt;script&gt; 不应执行</p>' in desc and '<script>' not in desc
+    assert desc.endswith('<p><img src="https://img.invalid/a.png" alt="a.png"></p>')
+    assert ep_submit.text_length(desc) > len('客户在智能问答里问上月保费返回空结果')
+
+
+def test_description_keeps_text_before_sections_and_places_images():
+    body = '客户反馈很急，今天要答复。\n场景：月底对账\n实际现象：打开报 500\n证据：见截图\n处理诉求：请定位'
+    desc = ep_submit.description(ticket_like(body), [('https://img.invalid/a.png', 'a.png')])
+    order = [desc.index(x) for x in ('客户反馈很急', '<strong>场景：</strong>', '<strong>证据：</strong>见截图',
+                                       '<img ', '<strong>处理诉求：</strong>请定位')]
+    assert order == sorted(order)
+
+
+def test_verify_flags_truncated_description(client, fake_ep):
+    t = new_ticket(client, module='后台管理')
+    assert submit(client, t).status_code == 200
+    with db.SessionLocal() as session:
+        context = session.get(Ticket, UUID(t['id'])).ep_submit_context
+    assert context['description_chars'] > 0
+    assert ep_submit.verify(123, context)[0] == []
+    fields = json.loads(fake_ep['created']['customFieldValues'])
+    fields[0]['value'][0]['customvalue'] = '<p>只剩一行</p>'
+    fake_ep['created']['customFieldValues'] = json.dumps(fields)
+    differences = ep_submit.verify(123, context)[0]
+    assert [d['field'] for d in differences] == ['description']
