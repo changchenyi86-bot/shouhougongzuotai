@@ -421,3 +421,71 @@ def test_disabled_does_not_run_dws(client, monkeypatch):
     listener.start()
     assert client.get('/api/send/status').json()['dingtalk'] is None
     assert client.post('/api/dingtalk/login').status_code == 409
+
+
+def test_dws_shapes_from_real_samples(monkeypatch):
+    """按 12-02 在 demo 上用真实账号采到的结构（只有字段名，值是编的）"""
+    calls = []
+    groups = {'complete': True, 'count': 4, 'groups': [
+        {'conversationId': 'g1', 'name': '客户群', 'memberCount': 9, 'type': 'NORMAL_GROUP'},
+        {'conversationId': 'g2', 'name': '内部群', 'memberCount': 3, 'type': 'INTERNAL_GROUP'},
+        {'conversationId': 'g3', 'name': '老外部群', 'memberCount': 5, 'type': 'OLD_EXTERNAL_GROUP'},
+        {'conversationId': 'g4', 'name': '不知道', 'memberCount': 2, 'type': 'UNKNOWN_TYPE'}], 'hasMore': False}
+    members = {'bots': [], 'buckets': {'bots': [], 'users': []}, 'counts': {'total': 2}, 'users': [
+        {'memberDingtalkId': 'u1', 'memberGroupNick': '', 'memberNick': '王工', 'nick': '王', 'name': '王某'},
+        {'memberDingtalkId': 'u2', 'memberGroupNick': '小易（售后）', 'memberNick': '小易', 'name': '易'}]}
+    status = {'success': True, 'authenticated': True, 'token_valid': True, 'corp_id': 'ours', 'corp_name': '公司',
+              'user_id': 'staff1', 'user_name': '小易'}
+    me = {'result': [{'orgEmployeeModel': {'openDingTalkId': 'open-self', 'userId': 'staff1', 'orgUserName': '小易', 'corpId': 'ours'}}]}
+    def runner(cmd, **kwargs):
+        calls.append(cmd)
+        out = groups if '+my-groups' in cmd else members if '+chat-members-list' in cmd else me if 'get-self' in cmd else status if 'status' in cmd else {}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+    c = Dws(runner)
+    assert {g['cid']: g['external'] for g in c.my_groups()} == {'g1': True, 'g2': False, 'g3': True, 'g4': True}
+    assert c.members('g1') == {'u1': {'name': '王工', 'corp_id': None, 'external': None},
+                               'u2': {'name': '小易（售后）', 'corp_id': None, 'external': None}}
+    info = c.identity()
+    assert info['logged_in'] is True and info['open_dingtalk_id'] == 'open-self' and info['corp_id'] == 'ours'
+    c.grant_cross_org()
+    assert '--yes' in calls[-1] and 'cross-org' in calls[-1]
+    # 查编号失败不影响登录状态
+    def no_self(cmd, **kwargs):
+        if 'get-self' in cmd: return SimpleNamespace(returncode=1, stdout='', stderr='boom')
+        return SimpleNamespace(returncode=0, stdout=json.dumps(status), stderr='')
+    info = Dws(no_self).identity()
+    assert info['logged_in'] is True and not info.get('open_dingtalk_id')
+
+
+def test_normalize_nested_event_and_logs_unknown_shape(caplog):
+    nested = {'eventType': 'message', 'data': {'msgId': 'n1', 'openConversationId': 'c1', 'senderDingtalkId': 'u1',
+              'senderNick': '王工', 'msgType': 'text', 'content': {'text': '你好'}, 'createAt': 1700000000000}}
+    n = events.normalize(nested, 'event')
+    assert n['message_id'] == 'n1' and n['cid'] == 'c1' and n['sender_id'] == 'u1' and events.content_of(n)[1] == '你好'
+    as_string = {'payload': json.dumps({'message': {'messageId': 'n2', 'conversationId': 'c1', 'createTime': 1700000000000}})}
+    assert events.normalize(as_string, 'event')['message_id'] == 'n2'
+    weird = {'kind': 'heartbeat', 'data': {'seq': 1, 'secret': '不该出现在日志里'}}
+    with caplog.at_level('WARNING'):
+        assert events.normalize(weird, 'event') is None
+        assert events.normalize(weird, 'event') is None
+    logged = [r.getMessage() for r in caplog.records if '字段结构' in r.getMessage()]
+    assert len(logged) == 1 and 'secret' in logged[0] and '不该出现' not in logged[0]
+
+
+def test_listen_args_and_events_fallback(monkeypatch):
+    monkeypatch.setattr(listener, '_events_ok', True)
+    args = listener.listen_args()
+    assert '--flatten' not in args and args[args.index('--events') + 1] == 'message,recall'
+    monkeypatch.setitem(listener._state, 'connected', False)
+    monkeypatch.setitem(listener._state, 'detail', None)
+    listener._diagnostics.clear()
+    listener._diagnostics.append('Error: [VALIDATION] invalid value for --events: recall')
+    listener._stop.clear()
+    listener._exited(3, False)
+    assert '--events' not in listener.listen_args() and '没连上' in listener.status()['detail']
+
+
+def test_own_messages_recognised_by_nick(ding):
+    save_self({'open_dingtalk_id': 'open-self', 'user_name': '小易', 'corp_id': 'ours'})
+    assert is_internal({'senderNick': '小易'}, 'member-123')
+    assert not is_internal({'senderNick': '王工'}, 'member-456')
