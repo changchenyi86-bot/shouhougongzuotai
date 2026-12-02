@@ -72,6 +72,26 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
   const [more, setMore] = useState(false);
   const [rdEdit, setRdEdit] = useState<string | null>(null);
   const logEnd = useRef<HTMLDivElement>(null);
+  const transferBtn = useRef<HTMLButtonElement>(null);
+  const collabBtn = useRef<HTMLButtonElement>(null);
+  const mentionBtn = useRef<HTMLButtonElement>(null);
+  const moreBox = useRef<HTMLSpanElement>(null);
+  const togglePicker = (p: "transfer" | "collab" | "mention") => setPicker((cur) => (cur === p ? null : p));
+
+  // 「…」菜单：点菜单外面、按 Esc 都收起
+  useEffect(() => {
+    if (!more) return;
+    const onDown = (e: MouseEvent) => {
+      if (!moreBox.current?.contains(e.target as Node)) setMore(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMore(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [more]);
   const can = t.permissions;
   const open = isOpen(t.status);
 
@@ -287,11 +307,11 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
           </span>
         )}
         <div className="tk-d-side">
-          {can.can_transfer && open && <button className="tk-btn" disabled={busy} onClick={() => setPicker("transfer")}>转交</button>}
-          {can.can_edit && open && <button className="tk-btn" disabled={busy} onClick={() => setPicker("collab")}>加协作人</button>}
+          {can.can_transfer && open && <button ref={transferBtn} className="tk-btn" disabled={busy} aria-expanded={picker === "transfer"} onClick={() => togglePicker("transfer")}>转交</button>}
+          {can.can_edit && open && <button ref={collabBtn} className="tk-btn" disabled={busy} aria-expanded={picker === "collab"} onClick={() => togglePicker("collab")}>加协作人</button>}
           {hasGroup && <button className="tk-btn" onClick={() => onOpenChat(t.channel!, t.group_id!)}>跳回聊天</button>}
           {can.can_edit && (
-            <span className="tk-more">
+            <span ref={moreBox} className="tk-more">
               <button className="tk-btn" aria-expanded={more} onClick={() => setMore((v) => !v)}>…</button>
               {more && (
                 <span className="menu" onMouseLeave={() => setMore(false)}>
@@ -305,6 +325,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
             <StaffPicker
               exclude={t.assignee ? [t.assignee.id] : []}
               hint="转给谁负责？对方会在「我的」里看到，时限不重新算。"
+              anchor={transferBtn}
               onPick={(s) => {
                 setPicker(null);
                 setTransferTo(s);
@@ -316,6 +337,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
             <StaffPicker
               exclude={[...(t.assignee ? [t.assignee.id] : []), ...t.collaborators.map((c) => c.id)]}
               hint="请谁一起看？负责人不变，对方能看和改这张工单。"
+              anchor={collabBtn}
               onPick={(s) => {
                 setPicker(null);
                 run(() => addCollaborator(t.id, s.id), `已请${s.name}协作`);
@@ -548,6 +570,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
           <StaffPicker
             exclude={[me.id]}
             hint="@ 的同事会加为协作人，能看到这张工单"
+            anchor={mentionBtn}
             onPick={(s) => {
               setPicker(null);
               setMentions((prev) => (prev.some((x) => x.id === s.id) ? prev : [...prev, s]));
@@ -569,7 +592,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
           }}
         />
         <div className="tk-comment-bar">
-          <button className="tk-btn" onClick={() => setPicker(picker === "mention" ? null : "mention")}>@ 同事</button>
+          <button ref={mentionBtn} className="tk-btn" aria-expanded={picker === "mention"} onClick={() => togglePicker("mention")}>@ 同事</button>
           <button className="tk-btn primary" disabled={busy || !comment.trim()} onClick={sendComment}>写跟进</button>
         </div>
       </div>
