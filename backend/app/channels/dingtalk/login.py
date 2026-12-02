@@ -58,7 +58,7 @@ def _run(generation):
             with _lock:
                 _state.update(state='failed', error='\n'.join(lines) or '钉钉登录失败')
             return
-        info = client.auth_status()
+        info = client.identity()
         if not info['logged_in']:
             raise ValueError('钉钉账号尚未登录')
         from app.channels.dingtalk import save_self

@@ -45,6 +45,10 @@ def is_internal(raw, sender_id=''):
     me = self_info()
     if sender_id and sender_id == me.get('open_dingtalk_id'):
         return True
+    # 群成员编号（memberDingtalkId）和 openDingTalkId 不是一种编号（12-02 实测），本账号自己发的再按昵称认一次
+    nick = pick(raw, 'senderNick', 'senderName', 'sender_nick', 'sender_name')
+    if isinstance(nick, str) and nick and nick == me.get('user_name'):
+        return True
     # 同事名单是人工登记的，用来纠正被当成客户的人，优先于企业比对
     if sender_id and colleagues.is_colleague(Channel.DINGTALK, sender_id):
         return True

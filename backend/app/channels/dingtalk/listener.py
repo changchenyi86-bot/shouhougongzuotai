@@ -18,6 +18,15 @@ _state = {'logged_in': False, 'connected': False, 'account_name': None, 'corp_na
           'detail': None, 'last_event_at': None, 'since': None, 'poll_ok': False, 'expired': False}
 _diagnostics = deque(maxlen=20)
 _last_auth_check = None
+_events_ok = True  # dws 不认 --events 的取值时置 False，退回默认只收消息
+
+
+def listen_args():
+    """1.0.70 的 +listen-im 不认 --flatten（带了进程一启动就退出，12-02 实测）；--events 默认只有 message，要收撤回得写上。"""
+    args = ['event', '+listen-im', '--kind', 'all-group', '-f', 'ndjson']
+    if settings.dingtalk_listen_events and _events_ok:
+        args += ['--events', settings.dingtalk_listen_events]
+    return args
 
 
 def status():
@@ -94,6 +103,23 @@ def _stderr(proc):
                 _confirm_from_log()
 
 
+def _exited(code, got_event):
+    """事件进程退出：退出码和最后几行报错写进日志；一直没连上就把原因显示在状态里。"""
+    global _events_ok
+    if _stop.is_set():
+        return
+    tail = list(_diagnostics)[-3:]
+    log.warning('钉钉事件进程退出 code=%s 最近输出：%s', code, ' | '.join(tail) or '无')
+    if _state['connected'] or got_event:
+        return
+    text = ' '.join(tail)
+    if code == 3 and _events_ok and '--events' in listen_args() and 'events' in text.lower():
+        _events_ok = False
+        log.warning('dws 不认 --events %s，改用默认（只收消息，撤回靠定时补拉发现）', settings.dingtalk_listen_events)
+    if tail:
+        _state['detail'] = f'实时收消息没连上：{tail[-1][:200]}'
+
+
 def _run():
     global _process
     delays = (5, 15, 60)
@@ -101,7 +127,8 @@ def _run():
     while not _stop.is_set() and _state['logged_in']:
         got_event = False
         try:
-            _process = subprocess.Popen(client.command(['event', '+listen-im', '--kind', 'all-group', '-f', 'ndjson', '--flatten']),
+            _diagnostics.clear()
+            _process = subprocess.Popen(client.command(listen_args()),
                                         env=client.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
             reader = threading.Thread(target=_stderr, args=(_process,), daemon=True)
             reader.start()
@@ -116,10 +143,12 @@ def _run():
                         _executor.submit(_process_event, obj)
                 except ValueError:
                     log.warning('无法解析钉钉事件行')
-            _process.wait()
+            code = _process.wait()
             reader.join(timeout=2)
+            _exited(code, got_event)
         except OSError as exc:
             _state['detail'] = f'钉钉事件进程启动失败：{exc}'
+            log.warning('钉钉事件进程启动失败：%s', exc)
         finally:
             # 这一轮连上过（报了就绪或收到过事件）就从头退避，免得重启过几次后每次断开都要等 5 分钟
             if _state['connected'] or got_event:
@@ -138,11 +167,12 @@ def start():
         return
     if not _state['logged_in']:
         try:
-            info = client.auth_status()
+            info = client.identity()
             set_account(info)
             if info.get("logged_in"):
                 from app.channels.dingtalk import save_self
                 save_self(info)
+                _grant_once()
         except DwsError as exc:
             if exc.auth:
                 auth_expired()
@@ -155,6 +185,18 @@ def start():
     _state.update(since=datetime.now(timezone.utc), connected=False)
     _thread = threading.Thread(target=_run, daemon=True, name='dingtalk-listener')
     _thread.start()
+
+
+_granted = False
+
+
+def _grant_once():
+    """客户建的外部群要跨组织授权才拉得到消息；登录时没授权成功的（12-01 版没加 --yes），启动后补一次。"""
+    global _granted
+    if _granted:
+        return
+    _granted = True
+    threading.Thread(target=client.grant_cross_org, daemon=True, name='dingtalk-cross-org').start()
 
 
 def stop():

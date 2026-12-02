@@ -61,6 +61,27 @@ def parse_json(text):
     return None
 
 
+def first(obj, *keys):
+    """取第一个有内容的值（空字符串也跳过）。"""
+    for key in keys:
+        value = pick(obj, key)
+        if value not in (None, ''):
+            return value
+    return None
+
+
+def group_external(x):
+    """外部群：有明确标记用标记；1.0.70 群列表只有 type（NORMAL_GROUP / INTERNAL_GROUP / OLD_EXTERNAL_GROUP / UNKNOWN_TYPE），
+    普通群里常有客户，只有内部群算内部。"""
+    value = pick(x, 'isExternal', 'is_external', 'external')
+    if value is not None:
+        return truth(value)
+    kind = pick(x, 'type', 'groupType', 'group_type')
+    if kind is None:
+        return None
+    return 'INTERNAL' not in str(kind).upper()
+
+
 def truth(value):
     if isinstance(value, str):
         return value.strip().lower() in ('true', '1', 'yes', 'external')
@@ -149,18 +170,41 @@ class Dws:
                 'corp_name': field(obj, 'corp_name', 'corpName'), 'corp_id': field(obj, 'corp_id', 'corpId', 'orgId'),
                 'expires_at': field(obj, 'expires_at', 'expiresAt')}
 
+    def self_profile(self):
+        """本账号的 openDingTalkId（auth status 里没有）。只取几个编号和名字，手机号等其他字段不碰。"""
+        obj = self.run(['contact', 'user', 'get-self', '--format', 'json'])
+        rows = items(obj, 'result')
+        row = rows[0] if rows and isinstance(rows[0], dict) else obj
+        emp = pick(row, 'orgEmployeeModel', 'org_employee_model') or row
+        return {'open_dingtalk_id': field(emp, 'openDingTalkId', 'open_dingtalk_id'), 'user_id': field(emp, 'userId', 'user_id'),
+                'user_name': field(emp, 'orgUserName', 'userName', 'name'), 'corp_id': field(emp, 'corpId', 'corp_id'),
+                'corp_name': field(emp, 'orgName', 'corpName')}
+
+    def identity(self):
+        """登录状态 + 本账号编号。查编号失败不影响登录状态。"""
+        info = self.auth_status()
+        if info.get('logged_in') and not info.get('open_dingtalk_id'):
+            try:
+                me = self.self_profile()
+            except DwsError as exc:
+                log.warning('查钉钉本账号编号失败：%s', exc)
+            else:
+                info = {**info, **{k: v for k, v in me.items() if v and not info.get(k)}}
+        return info
+
     def my_groups(self):
         return [dict(cid=pick(x, 'openConversationId', 'open_conversation_id', 'conversation_id', 'conversationId', 'cid'),
-                     name=pick(x, 'title', 'name'), member_count=pick(x, 'memberCount', 'member_count'),
-                     external=(truth(v) if (v := pick(x, 'isExternal', 'is_external', 'external', 'groupType')) is not None else None))
+                     name=pick(x, 'title', 'name'), member_count=pick(x, 'memberCount', 'member_count'), external=group_external(x))
                 for x in items(self.run(['chat', '+my-groups', '--page-all', '--format', 'json']), 'groups') if isinstance(x, dict)]
 
     def members(self, cid):
-        rows = items(self.run(['chat', '+chat-members-list', '--conversation-id', cid, '--format', 'json']), 'members')
-        return {str(key): {'name': pick(x, 'groupNick', 'group_nick', 'nick', 'name'),
+        # 1.0.70 实测：成员在 users 里，编号是 memberDingtalkId，名字有 memberGroupNick / memberNick / nick / name，没有企业编号
+        rows = items(self.run(['chat', '+chat-members-list', '--conversation-id', cid, '--format', 'json']), 'members', 'users')
+        return {str(key): {'name': first(x, 'groupNick', 'group_nick', 'memberGroupNick', 'memberNick', 'nick', 'name'),
                            'corp_id': pick(x, 'corpId', 'corp_id', 'orgId', 'org_id'),
                            'external': pick(x, 'isExternal', 'is_external', 'external')}
-                for x in rows if isinstance(x, dict) and (key := pick(x, 'openDingTalkId', 'open_dingtalk_id', 'id'))}
+                for x in rows if isinstance(x, dict)
+                and (key := pick(x, 'openDingTalkId', 'open_dingtalk_id', 'memberDingtalkId', 'member_dingtalk_id', 'id'))}
 
     def list_messages(self, cid, since, limit=100):
         current = timestamp(since)
@@ -204,7 +248,8 @@ class Dws:
 
     def grant_cross_org(self):
         try:
-            self.run(['chat', 'data-auth', 'cross-org', '--all', '--grant-type', 'permanent', '--format', 'json'])
+            # 不加 --yes 会要求交互确认，服务器上没法确认（12-02 实测）
+            self.run(['chat', 'data-auth', 'cross-org', '--all', '--grant-type', 'permanent', '--yes', '--format', 'json'])
         except DwsError as exc:
             log.warning('钉钉跨组织授权失败：%s', exc)
 

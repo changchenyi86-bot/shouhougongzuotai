@@ -18,22 +18,56 @@ def _body(value):
     return value
 
 
+MID = ('message_id', 'openMessageId', 'open_message_id', 'messageId', 'msgId', 'msg_id', 'openMsgId')
+CID = ('conversation_id', 'openConversationId', 'open_conversation_id', 'conversationId', 'cid', 'chatId', 'chat_id')
+SENT = ('create_time', 'createTime', 'sent_at', 'createAt', 'createdAt', 'sendTime', 'send_time', 'timestamp')
+_WRAPPERS = ('data', 'event', 'payload', 'message', 'msg', 'detail')
+_shapes_logged = set()
+
+
+def _unwrap(obj, depth=0):
+    """不带 --flatten 时消息可能套在 data / event / payload / message 里：本层没有消息编号就往里找，外层的键补进来。"""
+    if not isinstance(obj, dict) or depth > 3 or pick(obj, *MID):
+        return obj
+    for key in _WRAPPERS:
+        inner = _body(obj.get(key))
+        if isinstance(inner, dict) and inner:
+            found = _unwrap(inner, depth + 1)
+            if pick(found, *MID):
+                return {**{k: v for k, v in obj.items() if k != key}, **found}
+    return obj
+
+
+def shape(obj, depth=0):
+    """只要键名和层级、不要值，用来在日志里记下没认出来的格式。"""
+    if isinstance(obj, dict) and depth < 3:
+        return '{' + ','.join(f'{k}{shape(v, depth + 1)}' for k, v in list(obj.items())[:40]) + '}'
+    if isinstance(obj, list) and obj and depth < 3:
+        return '[' + shape(obj[0], depth + 1) + ']'
+    return ''
+
+
 def normalize(obj, source):
     if not isinstance(obj, dict):
         return None
-    mid = pick(obj, 'message_id', 'openMessageId', 'open_message_id', 'messageId')
-    cid = pick(obj, 'conversation_id', 'openConversationId', 'open_conversation_id', 'conversationId', 'cid')
-    sent = timestamp(pick(obj, 'create_time', 'createTime', 'sent_at'))
+    obj = _unwrap(obj)
+    mid = pick(obj, *MID)
+    cid = pick(obj, *CID)
+    sent = timestamp(pick(obj, *SENT))
     if not mid or not cid or not sent:
-        log.warning('钉钉消息字段不全，跳过 message_id=%s', mid)
+        form = shape(obj)
+        if form not in _shapes_logged and len(_shapes_logged) < 50:
+            _shapes_logged.add(form)
+            log.warning('钉钉%s字段不全，跳过；字段结构：%s', '事件' if source == 'event' else '消息', form)
         return None
-    sender = pick(obj, 'sender_open_dingtalk_id', 'senderOpenDingTalkId', 'sender_id', 'senderId') or ''
-    name = pick(obj, 'senderNick', 'senderName', 'sender_name', 'sender')
+    sender = pick(obj, 'sender_open_dingtalk_id', 'senderOpenDingTalkId', 'sender_id', 'senderId', 'senderDingtalkId',
+                  'senderDingTalkId', 'senderUserId', 'senderStaffId') or ''
+    name = pick(obj, 'senderNick', 'senderName', 'sender_name', 'sender_nick', 'sender')
     if isinstance(name, dict):
-        sender = sender or pick(name, 'openDingTalkId', 'id') or ''
+        sender = sender or pick(name, 'openDingTalkId', 'dingtalkId', 'id') or ''
         name = pick(name, 'nick', 'name')
-    body = _body(pick(obj, 'content', 'body'))
-    typ = pick(obj, 'msg_type', 'message_type', 'msgType', 'messageType') or 'text'
+    body = _body(pick(obj, 'content', 'body', 'text', 'msgContent'))
+    typ = pick(obj, 'msg_type', 'message_type', 'msgType', 'messageType', 'contentType', 'content_type', 'msgtype') or 'text'
     return dict(message_id=str(mid), cid=str(cid), sender_id=str(sender), sender_name=name, msg_type=str(typ),
                 content=body, create_time=sent, media=body if isinstance(body, dict) else {},
                 recalled=pick(obj, 'recalled', 'isRecalled', 'is_recalled') in (True, 1, 'true', '1'),
