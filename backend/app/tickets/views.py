@@ -178,13 +178,30 @@ def sections(body):
     return {parts[i].strip(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
 
 
+FREE_LABEL = re.compile(r"\s*([^\s，。；,;：:]{1,20})[：:]\s*")
+
+
+def free_section(body):
+    """正文没有固定段名时，取第一段：开头单独一行的「问题：」这类小标题和它下面的内容；没有小标题就取整段。"""
+    lines = (body or "").strip().splitlines()
+    head = FREE_LABEL.fullmatch(lines[0]) if lines else None
+    if not head:
+        return ("问题", re.sub(r"\s+", " ", body or "").strip())
+    taken = []
+    for line in lines[1:]:
+        if FREE_LABEL.fullmatch(line):
+            break
+        taken.append(line.strip())
+    return (head.group(1), " ".join(x for x in taken if x))
+
+
 def rd_card(ticket, staff):
     """泡泡发给研发的工单卡片：标题、正文（Markdown）、底部一行、不支持卡片时的文字版、会话列表里的摘要。"""
     found = sections(ticket.body)
     names = ("痛点", "期望效果") if ticket.kind == "suggestion" else ("实际现象", "处理诉求")
     picked = [(n, found[n]) for n in names if found.get(n) and "待补充" not in found[n]]
     if not picked:
-        picked = [("问题", re.sub(r"\s+", " ", ticket.body or "").strip())]
+        picked = [free_section(ticket.body)]
     clip = lambda v, n: v if len(v) <= n else v[:n - 1] + "…"
     ep_path = "advisedetail" if (ticket.ep_number or "").startswith("Advise-") else "ticketdetail"
     ep_url = f"https://overmind-project.netease.com/v2/my_workbench/{ep_path}/{ticket.ep_number}" if ticket.ep_number else ""
