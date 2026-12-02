@@ -436,7 +436,7 @@ def two_bots(client, monkeypatch, tmp_path):
         monkeypatch.setitem(listener._state, key, None)
     monkeypatch.setitem(listener._state, 'connected', False)
     monkeypatch.setattr(listener, '_bots', {})
-    monkeypatch.setattr(sync, '_last_deep', 0.0)
+    monkeypatch.setattr(sync, '_last_deep', None)
     return bi, zt
 
 
@@ -518,3 +518,11 @@ def test_poll_errors_show_in_status(two_bots, monkeypatch):
     sync.reconcile()
     st = listener.status()
     assert not st['ready'] and 'cli_bi' in st['detail'] and '缺少权限' in st['detail']
+
+
+def test_first_round_is_deep_right_after_boot(two_bots, monkeypatch):
+    # time.monotonic() 是开机时长：机器刚开机时它很小，第一轮也必须重拉群列表
+    monkeypatch.setattr(sync.time, 'monotonic', lambda: 30.0)
+    sync.reconcile()
+    with db.SessionLocal() as s:
+        assert {c.chat_id for c in s.scalars(select(FeishuChat))} == {'oc_bi', 'oc_both', 'oc_zt'}
