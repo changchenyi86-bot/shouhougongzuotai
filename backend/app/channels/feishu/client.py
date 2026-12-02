@@ -145,6 +145,21 @@ def primary_app():
     return configured[0][0] if configured else None
 
 
+def listen_app():
+    """走长连接实时收事件的那个机器人（App ID），没有就是 None，全部轮询。"""
+    configured = [a for a, _ in apps()]
+    chosen = settings.feishu_listen_app.strip()
+    if chosen:
+        return chosen if chosen in configured else None
+    return configured[0] if configured and settings.feishu_listen else None
+
+
+def polled_apps():
+    """靠轮询群历史收消息的机器人。"""
+    listen = listen_app()
+    return [a for a, _ in apps() if a != listen]
+
+
 def get_client(app_id=None):
     """app_id 为空时给主应用；指定了但没配置的应用返回 None。"""
     configured = apps()

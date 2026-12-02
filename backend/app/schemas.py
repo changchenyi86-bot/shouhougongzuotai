@@ -240,7 +240,8 @@ class FeishuStatusOut(BaseModel):
     detail: str | None
     last_event_at: datetime | None
     allow_chats: list[str] | None
-    mode: str | None = Field(default=None, description="listen：长连接实时收；poll：轮询群历史消息（和七鱼并行）")
+    mode: str | None = Field(default=None, description="listen：长连接实时收；poll：轮询群历史消息（和七鱼并行）；mixed：一个机器人实时、其余轮询")
+    mode_note: str | None = Field(default=None, description="收消息方式的一句话说明，给页面直接显示")
 
 
 class DingTalkStatusOut(BaseModel):

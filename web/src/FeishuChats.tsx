@@ -70,7 +70,9 @@ export default function FeishuChats({ notify }: { notify: (text: string) => void
         <span>机器人：</span>
         <BotState s={bot} />
         {bot?.last_event_at && <span className="muted">最近收到消息 {when(bot.last_event_at)}</span>}
-        {bot?.mode === "poll" && <span className="muted">和七鱼并行：每十几秒读一次群消息</span>}
+        {bot?.enabled && (bot.mode_note || bot.mode === "poll") && (
+          <span className="muted">{bot.mode_note || "和七鱼并行：每十几秒读一次群消息"}</span>
+        )}
         {testOnly && <span className="badge warn">上线测试中：只往 {testOnly.size} 个测试群发</span>}
       </div>
       <div className="table-wrap feishu-chats">

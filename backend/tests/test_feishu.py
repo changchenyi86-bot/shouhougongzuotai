@@ -356,10 +356,10 @@ def test_recall_event_for_own_message(feishu):
 def test_dispatch_keeps_header_without_token(monkeypatch):
     from types import SimpleNamespace
     captured = []
-    monkeypatch.setattr(listener._executor, 'submit', lambda fn, kind, data: captured.append((kind, data)))
+    monkeypatch.setattr(listener._executor, 'submit', lambda fn, kind, data, app_id: captured.append((kind, data, app_id)))
     obj = SimpleNamespace(header=SimpleNamespace(tenant_key='ours', event_id='event-1', token='secret'), event={'message': {}})
-    listener._dispatch('im.message.receive_v1', obj)
-    assert captured[0][1]['header'] == {'tenant_key': 'ours', 'event_id': 'event-1'}
+    listener._dispatch('im.message.receive_v1', obj, 'cli_bi')
+    assert captured[0][1]['header'] == {'tenant_key': 'ours', 'event_id': 'event-1'} and captured[0][2] == 'cli_bi'
 
 
 def test_http_400_keeps_feishu_hint_and_refreshes_token():
@@ -432,7 +432,7 @@ def two_bots(client, monkeypatch, tmp_path):
     directory = DirectoryFake()
     monkeypatch.setattr(sync, 'directory', directory)
     monkeypatch.setattr(directorymod, 'directory', directory)
-    for key in ('bot_open_id', 'bot_name', 'tenant_key', 'last_error'):
+    for key in ('bot_open_id', 'bot_name', 'tenant_key', 'last_error', 'poll_ok', 'poll_error'):
         monkeypatch.setitem(listener._state, key, None)
     monkeypatch.setitem(listener._state, 'connected', False)
     monkeypatch.setattr(listener, '_bots', {})
@@ -526,3 +526,69 @@ def test_first_round_is_deep_right_after_boot(two_bots, monkeypatch):
     sync.reconcile()
     with db.SessionLocal() as s:
         assert {c.chat_id for c in s.scalars(select(FeishuChat))} == {'oc_bi', 'oc_both', 'oc_zt'}
+
+
+def test_one_bot_live_other_polled(two_bots, monkeypatch):
+    bi, zt = two_bots
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi')
+    assert clientmod_listen() == 'cli_bi'
+    sync.reconcile()  # 第一轮是深轮：两个机器人的群都拉一遍
+    def item(mid):
+        return {'message_id': mid, 'create_time': _now_ms(seconds=10), 'msg_type': 'text',
+                'body': {'content': '{"text":"新问题"}'}, 'sender': {'id': 'ou_c', 'sender_type': 'user', 'tenant_key': 'cust'}}
+    bi.history['oc_bi'] = [item('om_bi_poll')]
+    zt.history['oc_zt'] = [item('om_zt_poll')]
+    sync.reconcile()  # 平常轮：只轮询小帆的群，小易的群等长连接推
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_zt_poll'))
+        assert s.scalar(select(Message).where(Message.external_id == 'om_bi_poll')) is None
+    e = event('om_bi_live'); e['event']['message']['chat_id'] = 'oc_bi'
+    sync.handle_event('im.message.receive_v1', e, 'cli_bi')
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_bi_live'))
+    st = listener.status()
+    assert st['mode'] == 'mixed' and not st['ready']  # 长连接还没连上
+    monkeypatch.setitem(listener._state, 'connected', True)
+    st = listener.status()
+    assert st['ready'] and [b['mode'] for b in st['bots']] == ['listen', 'poll']
+    assert st['mode_note'] == 'BI-小易实时收消息；平台-小帆和七鱼并行，每十几秒读一次'
+
+
+def clientmod_listen():
+    from app.channels.feishu import client as clientmod
+    return clientmod.listen_app()
+
+
+def test_listen_app_must_be_configured(two_bots, monkeypatch):
+    from app.channels.feishu import client as clientmod
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_unknown')
+    assert clientmod.listen_app() is None and clientmod.polled_apps() == ['cli_bi', 'cli_zt']
+    monkeypatch.setattr(settings, 'feishu_listen_app', '')
+    monkeypatch.setattr(settings, 'feishu_listen', True)
+    assert clientmod.listen_app() == 'cli_bi' and clientmod.polled_apps() == ['cli_zt']
+
+
+def test_live_bot_events_only_touch_its_own_groups(two_bots, monkeypatch):
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi')
+    sync.reconcile()
+    sync.handle_event('im.chat.member.bot.deleted_v1', {'event': {'chat_id': 'oc_zt'}}, 'cli_bi')
+    with db.SessionLocal() as s:
+        assert s.get(FeishuChat, 'oc_zt').bot_in  # 小帆的群，小易的「机器人离群」事件不算
+    sync.handle_event('im.chat.member.bot.deleted_v1', {'event': {'chat_id': 'oc_bi'}}, 'cli_bi')
+    e = event('om_new_group'); e['event']['message']['chat_id'] = 'oc_new'
+    sync.handle_event('im.message.receive_v1', e, 'cli_bi')
+    with db.SessionLocal() as s:
+        assert not s.get(FeishuChat, 'oc_bi').bot_in
+        assert s.get(FeishuChat, 'oc_new').app_id == 'cli_bi'
+
+
+def test_listener_starts_only_for_live_bot(two_bots, monkeypatch):
+    started = []
+    monkeypatch.setattr(listener, '_run', lambda app_id, secret: started.append((app_id, secret)))
+    monkeypatch.setattr(listener, '_thread', None)
+    listener.start()
+    assert started == []  # 没指定实时的机器人：不开长连接
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_zt')
+    listener.start()
+    listener._thread.join(timeout=5)
+    assert started == [('cli_zt', 's2')]
