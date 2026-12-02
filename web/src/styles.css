@@ -409,6 +409,13 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .feishu-bot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 13px; }
 .feishu-chats .group-cell > .ext, .feishu-chats .group-cell > .badge { margin-left: 6px; }
 .feishu-chats .note { font-size: 12px; margin-top: 2px; }
+/* 团队设置 · 钉钉群：登录工作台专用的钉钉账号（网址 + 确认码） */
+.dingtalk-login-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-bottom: 12px; font-size: 13px; }
+.dingtalk-login { margin-bottom: 14px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent-soft); font-size: 13px; line-height: 1.7; }
+.dingtalk-login ol { margin: 6px 0 0; padding-left: 20px; }
+.dingtalk-login a { word-break: break-all; margin-left: 4px; }
+.dingtalk-login .note { margin: 6px 0 0; font-size: 12px; }
+.login-code { font-size: 15px; font-weight: 600; letter-spacing: 2px; padding: 1px 8px; border-radius: 5px; background: var(--panel); color: var(--accent-text); font-family: var(--mono); }
 /* 企业微信发送电脑、飞书机器人各一个，并排放在标题右边 */
 .send-indicators { display: flex; gap: 8px; min-width: 0; margin-left: 14px; margin-right: auto; }
 .send-indicators .send-indicator { margin: 0; white-space: nowrap; }

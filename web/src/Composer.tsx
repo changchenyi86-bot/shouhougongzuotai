@@ -126,12 +126,15 @@ interface Props {
 /** 本组的发送号发不了，问同事要不要改用别组在群里的号（不静默换组） */
 type AltAgent = { agentId: string; label: string; message: string };
 
-/** 会话底部：AI 建议 + 输入框（文字、图片、文件），确认后由发送电脑（企业微信）或机器人（飞书）发到群里。 */
+/** 会话底部：AI 建议 + 输入框（文字、图片、文件），确认后由发送电脑（企业微信）、机器人（飞书）或工作台的钉钉账号（钉钉）发到群里。 */
 export default function Composer(props: Props) {
   const { channel, groupId, groupName, canAutoSend, focus, onChanged, notify } = props;
-  // 发不了时的说法：企业微信是发送电脑不在线，飞书是机器人没连上
+  // 发不了时的说法：企业微信是发送电脑不在线，飞书是机器人没连上，钉钉是工作台的钉钉账号没登录或没连上
   const app = CHANNEL_LABEL[channel];
-  const offline = channel === "feishu" ? "飞书机器人没连上" : `${SENDER_OF[channel]}不在线`;
+  const offline =
+    channel === "feishu" ? "飞书机器人没连上" : channel === "dingtalk" ? "工作台的钉钉账号没连上" : `${SENDER_OF[channel]}不在线`;
+  // 飞书、钉钉由后端按群 id 直接发，不需要群名，也不经过发送电脑
+  const direct = channel === "feishu" || channel === "dingtalk";
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Pending[]>([]);
   const [linked, setLinked] = useState<InboxItem | null>(null);
@@ -153,8 +156,8 @@ export default function Composer(props: Props) {
   const keyMenuBox = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
   // @ 群成员
-  // 企业微信由发送电脑在客户端里点选 @，飞书由机器人按成员 id 发 @；钉钉还没接
-  const canMention = channel === "wecom" || channel === "feishu";
+  // 企业微信由发送电脑在客户端里点选 @，飞书、钉钉由后端按成员 id 发 @
+  const canMention = channel === "wecom" || channel === "feishu" || channel === "dingtalk";
   const [members, setMembers] = useState<Member[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Picked>({});
@@ -287,8 +290,8 @@ export default function Composer(props: Props) {
   const readyImages = ready.filter(isImage);
   const viewImage = useImageViewer();
   const hasContent = !!text.trim() || ready.length > 0;
-  // 企业微信的发送电脑靠群名找群；飞书机器人按群 id 发，不需要群名
-  const canSend = canAutoSend && hasContent && !uploading && (!!groupName || channel === "feishu");
+  // 企业微信的发送电脑靠群名找群；飞书、钉钉按群 id 发，不需要群名
+  const canSend = canAutoSend && hasContent && !uploading && (!!groupName || direct);
 
   // 发送快捷键菜单：点别处或按 Esc 收起
   useEffect(() => {
@@ -634,7 +637,7 @@ export default function Composer(props: Props) {
       </button>
     );
   const atNames = [...new Set(spans.map((sp) => sp.member.name))];
-  // 飞书按选中的成员 id 发 @，同名不会 @ 错；企业微信靠发送电脑按名字点选，同名时可能选不中
+  // 飞书、钉钉按选中的成员 id 发 @，同名不会 @ 错；企业微信靠发送电脑按名字点选，同名时可能选不中
   const atDup = channel === "wecom" ? [...new Set(spans.filter((sp) => sp.member.duplicate).map((sp) => sp.member.name))] : [];
   const askersToAt = askersOf(linked).filter((who) => !spans.some((sp) => sp.member.name === who.name));
   const focusAskers = s?.content ? askersOf(focus).filter((who) => !s.content!.includes(`@${who.name}`)) : [];
@@ -976,7 +979,7 @@ export default function Composer(props: Props) {
       {confirming && !alt && (
         <div className="confirm-send">
           <span>
-            {channel === "feishu" ? "将由飞书机器人" : route?.agent ? <>将由「<b>{route.agent.label}</b>」</> : "将以客服账号"}把{what}发到{app}群「<b>{groupName ?? "未命名的群"}</b>」
+            {channel === "feishu" ? "将由飞书机器人" : channel === "dingtalk" ? "将以工作台的钉钉账号" : route?.agent ? <>将由「<b>{route.agent.label}</b>」</> : "将以客服账号"}把{what}发到{app}群「<b>{groupName ?? "未命名的群"}</b>」
             {atNames.length > 0 && <>，并 @ {atNames.join("、")}</>}，确认发送？
             {route && !route.agent && route.message && <small className="confirm-warn">{route.message}</small>}
             {atDup.length > 0 && (
@@ -1031,7 +1034,7 @@ export default function Composer(props: Props) {
             <button
               className="primary"
               disabled={busy || !canSend || confirming}
-              title={groupName || channel === "feishu" ? undefined : "还不知道这个群的名字，无法自动发送"}
+              title={groupName || direct ? undefined : "还不知道这个群的名字，无法自动发送"}
               onClick={() => setConfirming(true)}
             >
               {uploading ? "上传中…" : "发送"}

@@ -224,6 +224,8 @@ export interface SendState {
   agents: SendAgent[];
   /** 飞书机器人：后端直接发，不经过发送电脑；没配飞书时是 null */
   feishu?: FeishuState | null;
+  /** 钉钉账号：后端用钉钉官方命令行工具以这个账号的身份收发；没开钉钉时是 null */
+  dingtalk?: DingTalkState | null;
 }
 
 /** 飞书机器人的连接状态 */
@@ -267,8 +269,67 @@ export const fetchFeishuChats = () => call<FeishuChat[]>("/api/feishu/chats");
 export const syncFeishuChat = (chatId: string) =>
   post<{ created: number }>(`/api/feishu/chats/${encodeURIComponent(chatId)}/sync`);
 
-/** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发 */
-export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "发送程序" };
+/** 工作台用来收发钉钉群消息的钉钉账号（以这个人本人的身份，客户看不到机器人） */
+export interface DingTalkState {
+  enabled: boolean;
+  /** 已登录、在收消息：可以发 */
+  ready: boolean;
+  logged_in: boolean;
+  /** 实时收消息的连接是否连着 */
+  connected: boolean;
+  account_name: string | null;
+  /** 账号所属的钉钉组织 */
+  corp_name: string | null;
+  /** 没就绪的原因 */
+  detail: string | null;
+  last_event_at: string | null;
+  /** 上线测试期只允许往这些群发；null 是不限 */
+  allow_chats: string[] | null;
+  /** 上线测试期只收这些群；null 是账号在的群都收 */
+  receive_chats?: string[] | null;
+  /** listen：实时收；poll：定时读群消息 */
+  mode?: "listen" | "poll" | null;
+}
+
+/** 在钉钉上确认登录：打开网址、核对确认码，用工作台专用的钉钉账号点同意 */
+export interface DingTalkLogin {
+  state: "idle" | "waiting" | "done" | "failed" | "expired";
+  url: string | null;
+  code: string | null;
+  started_at: string | null;
+  error: string | null;
+}
+
+/** 工作台钉钉账号所在的群 */
+export interface DingTalkChat {
+  cid: string;
+  name: string | null;
+  external: boolean;
+  member_count: number | null;
+  /** 账号现在还在不在群里 */
+  in_group: boolean;
+  /** 上线测试期只收部分群：false 是账号在群里、但工作台暂时不收 */
+  receiving?: boolean;
+  joined_at: string | null;
+  left_at: string | null;
+  last_synced_at: string | null;
+  last_error: string | null;
+  message_count: number;
+  last_message_at: string | null;
+  owner: StaffBrief | null;
+}
+
+export const fetchDingTalkChats = () => call<DingTalkChat[]>("/api/dingtalk/chats");
+/** 立即补拉这个群最近的历史消息，返回新进来的条数 */
+export const syncDingTalkChat = (cid: string) =>
+  post<{ created: number }>(`/api/dingtalk/chats/${encodeURIComponent(cid)}/sync`);
+export const fetchDingTalkLogin = () => call<DingTalkLogin>("/api/dingtalk/login");
+/** 开始登录钉钉账号（已经在等确认时返回同一个） */
+export const startDingTalkLogin = () => post<DingTalkLogin>("/api/dingtalk/login");
+export const logoutDingTalk = () => post<{ ok: boolean }>("/api/dingtalk/logout");
+
+/** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发，钉钉由工作台用钉钉账号直接发 */
+export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "钉钉账号" };
 
 export interface InboxItem {
   message: Message;

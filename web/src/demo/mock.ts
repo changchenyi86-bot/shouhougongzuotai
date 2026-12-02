@@ -1,5 +1,7 @@
 // 演示模式：不连后台，接口全部用内置的假数据应答，只用来看界面效果。
 import type {
+  DingTalkChat,
+  DingTalkLogin,
   FeishuChat,
   AdoptionRow,
   Attachment,
@@ -154,9 +156,48 @@ function feishuChats(): FeishuChat[] {
     });
 }
 
-/** 由谁发：企业微信按组选发送号，飞书是机器人 */
+/** 演示里工作台的钉钉账号：在制造客户群里，另有一个已经退出的群 */
+const DINGTALK_ACCOUNT = "售后小钉";
+let dingtalkLogin: DingTalkLogin = { state: "idle", url: null, code: null, started_at: null, error: null };
+let dingtalkLoggedIn = true;
+function dingtalkChats(): DingTalkChat[] {
+  return rooms
+    .filter((r) => r.group.channel === "dingtalk")
+    .map((r): DingTalkChat => ({
+      cid: r.group.group_id,
+      name: r.group.group_name,
+      external: r.group.is_external_group,
+      member_count: 23,
+      in_group: true,
+      receiving: true,
+      joined_at: at(8, 5),
+      left_at: null,
+      last_synced_at: at(9, 41),
+      last_error: null,
+      message_count: r.group.message_count,
+      last_message_at: r.group.last_message_at,
+      owner: null,
+    }))
+    .concat({
+      cid: "cid-old",
+      name: "已结项客户-交付群",
+      external: true,
+      member_count: 12,
+      in_group: false,
+      joined_at: at(8, 5),
+      left_at: at(8, 30),
+      last_synced_at: at(8, 30),
+      last_error: null,
+      message_count: 0,
+      last_message_at: null,
+      owner: null,
+    });
+}
+
+/** 由谁发：企业微信按组选发送号，飞书是机器人，钉钉是工作台的钉钉账号 */
 function senderFor(r: Room, agentId: unknown) {
   if (r.group.channel === "feishu") return { agent_id: "feishu-bot", label: `飞书机器人（${FEISHU_BOT}）` };
+  if (r.group.channel === "dingtalk") return { agent_id: "dingtalk-account", label: `钉钉账号（${DINGTALK_ACCOUNT}）` };
   return r.group.channel === "wecom" ? routeFor(r.group.group_id, agentId) : null;
 }
 
@@ -952,9 +993,45 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       ready: AGENTS.some((a) => a.ready),
       agents: AGENTS.filter((a) => a.online),
       feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "poll" },
+      dingtalk: {
+        enabled: true,
+        ready: dingtalkLoggedIn,
+        logged_in: dingtalkLoggedIn,
+        connected: dingtalkLoggedIn,
+        account_name: dingtalkLoggedIn ? DINGTALK_ACCOUNT : null,
+        corp_name: dingtalkLoggedIn ? "网易数帆售后" : null,
+        detail: dingtalkLoggedIn ? null : "还没登录钉钉账号",
+        last_event_at: at(9, 38),
+        allow_chats: ["g2"],
+        receive_chats: null,
+        mode: "listen",
+      },
     };
   if (path === "feishu/chats") return feishuChats();
   if (/^feishu\/chats\/[^/]+\/sync$/.test(path)) return { created: 0 };
+  if (path === "dingtalk/chats") return dingtalkChats();
+  if (/^dingtalk\/chats\/[^/]+\/sync$/.test(path)) return { created: 2 };
+  if (path === "dingtalk/login" && method === "POST")
+    return (dingtalkLogin = {
+      state: "waiting",
+      url: "https://login.dingtalk.com/oauth2/device/verify",
+      code: "QWER-7K2D",
+      started_at: new Date().toISOString(),
+      error: null,
+    });
+  if (path === "dingtalk/login") {
+    // 演示：等 8 秒当作已在手机上点了同意
+    if (dingtalkLogin.state === "waiting" && Date.now() - Date.parse(dingtalkLogin.started_at ?? "") > 8000) {
+      dingtalkLogin = { ...dingtalkLogin, state: "done" };
+      dingtalkLoggedIn = true;
+    }
+    return dingtalkLogin;
+  }
+  if (path === "dingtalk/logout") {
+    dingtalkLoggedIn = false;
+    dingtalkLogin = { state: "idle", url: null, code: null, started_at: null, error: null };
+    return { ok: true };
+  }
   if (path === "send/agents") return AGENTS;
   if (path === "send/accounts") return SEND_ACCOUNTS;
   if (path === "send/route" && method === "GET") return routeOf(query.get("group_id") ?? "");
