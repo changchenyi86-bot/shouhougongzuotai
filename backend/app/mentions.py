@@ -90,7 +90,13 @@ def group_members(session: Session, channel: Channel, group_id: str,
         .group_by(Message.sender_id)
     ).all()
     last = {sender: at for sender, _, at in spoke}
-    if not names:
+    if channel == Channel.DINGTALK:
+        # 钉钉成员名单的编号（memberDingtalkId）不能直接 @；说过话的人用消息里的 openDingTalkId，
+        # 名单里同名的就不再重复列；没说过话的先按名单列出
+        said = {sender: name for sender, name, _ in spoke if name}
+        spoken_names = set(said.values())
+        names = {**{k: v for k, v in (names or {}).items() if v not in spoken_names}, **said}
+    elif not names:
         names = {sender: name for sender, name, _ in spoke if name}
     me = agent_accounts(session, channel)
     names = {user_id: name for user_id, name in names.items() if user_id not in me}

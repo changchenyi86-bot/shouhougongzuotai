@@ -433,7 +433,7 @@ def test_dws_shapes_from_real_samples(monkeypatch):
         {'conversationId': 'g4', 'name': '不知道', 'memberCount': 2, 'type': 'UNKNOWN_TYPE'}], 'hasMore': False}
     members = {'bots': [], 'buckets': {'bots': [], 'users': []}, 'counts': {'total': 2}, 'users': [
         {'memberDingtalkId': 'u1', 'memberGroupNick': '', 'memberNick': '王工', 'nick': '王', 'name': '王某'},
-        {'memberDingtalkId': 'u2', 'memberGroupNick': '小易（售后）', 'memberNick': '小易', 'name': '易'}]}
+        {'memberDingtalkId': 'u2', 'openDingtalkId': 'DLb-u2', 'memberGroupNick': '小易（售后）', 'memberNick': '小易', 'name': '易', 'role': 'member'}]}
     status = {'success': True, 'authenticated': True, 'token_valid': True, 'corp_id': 'ours', 'corp_name': '公司',
               'user_id': 'staff1', 'user_name': '小易'}
     me = {'result': [{'orgEmployeeModel': {'openDingTalkId': 'open-self', 'userId': 'staff1', 'orgUserName': '小易', 'corpId': 'ours'}}]}
@@ -443,8 +443,8 @@ def test_dws_shapes_from_real_samples(monkeypatch):
         return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
     c = Dws(runner)
     assert {g['cid']: g['external'] for g in c.my_groups()} == {'g1': True, 'g2': False, 'g3': True, 'g4': True}
-    assert c.members('g1') == {'u1': {'name': '王工', 'corp_id': None, 'external': None},
-                               'u2': {'name': '小易（售后）', 'corp_id': None, 'external': None}}
+    assert c.members('g1') == {'u1': {'name': '王工', 'corp_id': None, 'external': None, 'open': False},
+                               'DLb-u2': {'name': '小易（售后）', 'corp_id': None, 'external': None, 'open': True}}
     info = c.identity()
     assert info['logged_in'] is True and info['open_dingtalk_id'] == 'open-self' and info['corp_id'] == 'ours'
     c.grant_cross_org()
@@ -489,3 +489,25 @@ def test_own_messages_recognised_by_nick(ding):
     save_self({'open_dingtalk_id': 'open-self', 'user_name': '小易', 'corp_id': 'ours'})
     assert is_internal({'senderNick': '小易'}, 'member-123')
     assert not is_internal({'senderNick': '王工'}, 'member-456')
+
+
+def test_mention_by_sender_open_id_not_in_member_list(ding):
+    """12-02 实测：成员名单编号是 memberDingtalkId，消息发言人是 openDingTalkId；@ 发过言的人要用后者"""
+    from app import mentions
+    ding.members = lambda cid: {'member-1': {'name': '黄晓薇', 'corp_id': None, 'open': False},
+                                'member-2': {'name': '没说过话', 'corp_id': None, 'open': False},
+                                'DLb-open-3': {'name': '有编号', 'corp_id': None, 'open': True}}
+    with db.SessionLocal() as s:
+        e = event('q1', sender='DLb-open-1'); e['sender'] = '黄晓薇'
+        sync.receive(s, e)
+    with db.SessionLocal() as s:
+        listed = {m.name: m.id for m in mentions.group_members(s, Channel.DINGTALK, 'c1')}
+        assert listed == {'黄晓薇': 'DLb-open-1', '没说过话': 'member-2', '有编号': 'DLb-open-3'}
+        task = send_queue.enqueue(s, Channel.DINGTALK, 'c1', '@黄晓薇 @有编号 @没说过话 好的', [], '李四', None,
+                                  [{'name': '黄晓薇', 'user_id': 'DLb-open-1'}, {'name': '有编号', 'user_id': 'DLb-open-3'},
+                                   {'name': '没说过话', 'user_id': 'member-2'}])
+        tid = task.id; s.commit()
+    sending.send(tid)
+    assert ding.calls[-1][2] == '<@DLb-open-1> <@DLb-open-3> @没说过话 好的' and ding.calls[-1][3] == ['DLb-open-1', 'DLb-open-3']
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, tid).warning == '未能提醒 没说过话'

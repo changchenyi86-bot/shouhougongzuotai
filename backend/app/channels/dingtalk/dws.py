@@ -198,13 +198,20 @@ class Dws:
                 for x in items(self.run(['chat', '+my-groups', '--page-all', '--format', 'json']), 'groups') if isinstance(x, dict)]
 
     def members(self, cid):
-        # 1.0.70 实测：成员在 users 里，编号是 memberDingtalkId，名字有 memberGroupNick / memberNick / nick / name，没有企业编号
+        # 1.0.70 实测：成员在 users 里；有的群带 openDingtalkId（t 小写，@ 要用这种），有的群只有 memberDingtalkId（不能 @）。
+        # 名字有 memberGroupNick / memberNick / nick / name，没有企业编号
         rows = items(self.run(['chat', '+chat-members-list', '--conversation-id', cid, '--format', 'json']), 'members', 'users')
-        return {str(key): {'name': first(x, 'groupNick', 'group_nick', 'memberGroupNick', 'memberNick', 'nick', 'name'),
-                           'corp_id': pick(x, 'corpId', 'corp_id', 'orgId', 'org_id'),
-                           'external': pick(x, 'isExternal', 'is_external', 'external')}
-                for x in rows if isinstance(x, dict)
-                and (key := pick(x, 'openDingTalkId', 'open_dingtalk_id', 'memberDingtalkId', 'member_dingtalk_id', 'id'))}
+        out = {}
+        for x in rows:
+            if not isinstance(x, dict):
+                continue
+            open_id = pick(x, 'openDingtalkId', 'openDingTalkId', 'open_dingtalk_id')
+            key = open_id or pick(x, 'memberDingtalkId', 'member_dingtalk_id', 'id')
+            if key:
+                out[str(key)] = {'name': first(x, 'groupNick', 'group_nick', 'memberGroupNick', 'memberNick', 'nick', 'name'),
+                                 'corp_id': pick(x, 'corpId', 'corp_id', 'orgId', 'org_id'),
+                                 'external': pick(x, 'isExternal', 'is_external', 'external'), 'open': bool(open_id)}
+        return out
 
     def list_messages(self, cid, since, limit=100):
         current = timestamp(since)
