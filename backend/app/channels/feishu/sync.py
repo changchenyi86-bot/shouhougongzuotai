@@ -218,7 +218,7 @@ def discover(session):
     return errors
 
 
-_last_deep = 0.0
+_last_deep = None  # 还没做过深轮；不能用 0：time.monotonic() 是开机时长，刚开机几分钟内会小于间隔
 _deep_errors = []
 
 
@@ -229,7 +229,7 @@ def reconcile():
     from app.channels.feishu import listener
     if not clientmod.apps():
         return
-    deep = time.monotonic() - _last_deep >= max(settings.feishu_reconcile_minutes, 1) * 60
+    deep = _last_deep is None or time.monotonic() - _last_deep >= max(settings.feishu_reconcile_minutes, 1) * 60
     failed = []
     with db.SessionLocal() as session:
         if deep:
