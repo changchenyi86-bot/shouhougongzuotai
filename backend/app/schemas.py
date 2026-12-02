@@ -243,11 +243,26 @@ class FeishuStatusOut(BaseModel):
     mode: str | None = Field(default=None, description="listen：长连接实时收；poll：轮询群历史消息（和七鱼并行）")
 
 
+class DingTalkStatusOut(BaseModel):
+    enabled: bool
+    ready: bool
+    logged_in: bool
+    connected: bool
+    account_name: str | None
+    corp_name: str | None
+    detail: str | None
+    last_event_at: datetime | None
+    allow_chats: list[str] | None
+    receive_chats: list[str] | None = None
+    mode: str | None
+
+
 class SendStatusOut(BaseModel):
     enabled: bool = Field(description="服务端是否配置了发送程序口令")
     ready: bool = Field(description="是否有在线且企业微信已登录的发送程序")
     agents: list[AgentOut]
     feishu: FeishuStatusOut | None = None
+    dingtalk: DingTalkStatusOut | None = None
 
 
 class MemberOut(BaseModel):

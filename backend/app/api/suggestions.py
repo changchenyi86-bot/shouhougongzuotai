@@ -116,8 +116,8 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
             raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc
         detail = "已加入发送队列"
     session.commit()
-    if body.send and task.channel == Channel.FEISHU:
-        send_queue.kick_feishu(task.id)
+    if body.send:
+        send_queue.kick(task)
     worker.submit(reflow.after_reply, sug.id)
     return AdoptOut(suggestion=SuggestionOut.model_validate(sug), delivery=sug.delivery, detail=detail)
 

@@ -32,6 +32,8 @@ services:
       - ops-data:/data/ops
       # 图片、文件附件
       - attachments:/data/attachments
+      # 钉钉：工作台钉钉账号的登录态（dws 存在 $HOME 下，后端跑 dws 时把 HOME 指到这里）
+      - dingtalk-data:/data/dingtalk
     # 让容器能访问本机端口（如转到内网 embedding 服务的 SSH 隧道）
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -55,3 +57,4 @@ volumes:
   pgdata:
   attachments:
   ops-data:
+  dingtalk-data:

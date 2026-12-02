@@ -400,8 +400,7 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc
     session.commit()
-    if task.channel == Channel.FEISHU:
-        send_queue.kick_feishu(task.id)
+    send_queue.kick(task)
     if sug is not None:
         worker.submit(reflow.after_reply, sug.id)
     return task_out(session, task)
@@ -456,9 +455,11 @@ def fetch_media(message_id: uuid.UUID, staff: Staff = Depends(current_staff),
     routing.ensure_access(session, staff, msg.channel, msg.group_id)
     if msg.channel == Channel.FEISHU:
         from app.channels.feishu import media
+    elif msg.channel == Channel.DINGTALK:
+        from app.channels.dingtalk import media
     else:
         from app.channels.wecom import media
-    if msg.channel not in (Channel.WECOM, Channel.FEISHU) or not media.wants_media(msg):
+    if msg.channel not in (Channel.WECOM, Channel.FEISHU, Channel.DINGTALK) or not media.wants_media(msg):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "这条消息没有可下载的图片或文件")
     media.fetch(msg.id)
     session.expire_all()

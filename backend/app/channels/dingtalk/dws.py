@@ -1,0 +1,212 @@
+"""钉钉官方命令行的薄封装；不记录消息正文。"""
+import json
+import logging
+import os
+import subprocess
+from datetime import datetime, timedelta, timezone
+
+from app.config import settings
+
+log = logging.getLogger(__name__)
+BEIJING = timezone(timedelta(hours=8))
+
+
+def pick(obj, *keys):
+    if not isinstance(obj, dict):
+        return None
+    for key in keys:
+        if key in obj and obj[key] is not None:
+            return obj[key]
+    return None
+
+
+def items(obj, *names):
+    if isinstance(obj, list):
+        return obj
+    if not isinstance(obj, dict):
+        return []
+    for name in (*names, 'items', 'messages', 'groups', 'members', 'list'):
+        value = obj.get(name)
+        if isinstance(value, list):
+            return value
+    for name in ('data', 'result'):
+        value = obj.get(name)
+        if isinstance(value, (dict, list)):
+            result = items(value, *names)
+            if result:
+                return result
+    return []
+
+
+def field(obj, *keys):
+    result = pick(obj, *keys)
+    if result is not None:
+        return result
+    if isinstance(obj, dict):
+        for k in ('data', 'result'):
+            result = field(obj.get(k), *keys)
+            if result is not None:
+                return result
+    return None
+
+
+def parse_json(text):
+    decoder = json.JSONDecoder()
+    for i, char in enumerate(text or ''):
+        if char in '{[':
+            try:
+                return decoder.raw_decode(text[i:])[0]
+            except ValueError:
+                continue
+    return None
+
+
+def truth(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ('true', '1', 'yes', 'external')
+    return bool(value)
+
+
+def timestamp(value):
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=BEIJING) if value.tzinfo is None else value
+    if value is None:
+        return None
+    try:
+        n = float(value)
+        return datetime.fromtimestamp(n / 1000 if abs(n) > 1e11 else n, timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        try:
+            return timestamp(datetime.fromisoformat(str(value).replace('Z', '+00:00')))
+        except ValueError:
+            return None
+
+
+class DwsError(Exception):
+    def __init__(self, message, code=None, auth=False, hint=None, action_url=None, suspect=False):
+        self.code, self.message, self.auth, self.hint, self.action_url = code, message, auth, hint, action_url
+        # 报错里只是带 auth、token 这类字样，不能断定登录失效，调用方要再查一次登录状态
+        self.suspect = suspect
+        super().__init__(message)
+
+
+def _login_state(value):
+    """登录状态字段认得出才给 True/False，认不出给 None，免得把「看不懂」当成「没登录」。"""
+    if value is None or isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'yes', 'logged_in', 'loggedin', 'authenticated', 'success'):
+        return True
+    if text in ('false', '0', 'no', 'logged_out', 'not_logged_in', 'unauthenticated', 'expired'):
+        return False
+    return None
+
+
+class Dws:
+    def __init__(self, runner=None):
+        self.runner = runner or subprocess.run
+
+    def command(self, args):
+        return [settings.dingtalk_dws_bin, *(['--profile', settings.dingtalk_profile] if settings.dingtalk_profile else []), *args]
+
+    def env(self):
+        return {**os.environ, 'HOME': settings.dingtalk_home, 'DWS_DISABLE_KEYCHAIN': '1', 'NO_COLOR': '1'}
+
+    def run(self, args, timeout=None, json_out=True):
+        try:
+            result = self.runner(self.command(args), env=self.env(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                 timeout=timeout or settings.dingtalk_cmd_timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise DwsError('钉钉命令超时') from exc
+        except OSError as exc:
+            raise DwsError(f'无法运行钉钉命令：{exc}') from exc
+        stdout, stderr = result.stdout or '', result.stderr or ''
+        if result.returncode:
+            obj = parse_json(stdout) or parse_json(stderr) or {}
+            error = obj.get('error') if isinstance(obj, dict) else None
+            reason = pick(error, 'message', 'friendly_hint') if isinstance(error, dict) else error
+            hint = field(obj, 'friendly_hint', 'hint')
+            reason = reason or field(obj, 'message') or hint or '\n'.join(stderr.splitlines()[-3:]) or '未知错误'
+            # 退出码 2 是 dws 约定的登录问题；其余报错带登录类字样的只算疑似
+            auth = result.returncode == 2
+            suspect = not auth and any(x in (stdout + stderr).lower() for x in ('auth', 'login', 'token', '登录', '认证'))
+            raise DwsError(('钉钉账号登录失效' if auth else '钉钉命令执行失败') + f'：{reason}', result.returncode, auth, hint,
+                           field(obj, 'action_url', 'actionUrl'), suspect)
+        if not json_out:
+            return stdout
+        obj = parse_json(stdout)
+        if obj is None:
+            raise DwsError('钉钉命令返回的数据无法解析')
+        return obj
+
+    def auth_status(self):
+        obj = self.run(['auth', 'status', '--format', 'json'])
+        state = _login_state(field(obj, 'logged_in', 'loggedIn', 'authenticated', 'isLoggedIn'))
+        if state is None:
+            state = _login_state(field(obj, 'status'))
+        return {'logged_in': state, 'user_name': field(obj, 'user_name', 'userName', 'name', 'nick'),
+                'user_id': field(obj, 'user_id', 'userId'), 'open_dingtalk_id': field(obj, 'open_dingtalk_id', 'openDingTalkId'),
+                'corp_name': field(obj, 'corp_name', 'corpName'), 'corp_id': field(obj, 'corp_id', 'corpId', 'orgId'),
+                'expires_at': field(obj, 'expires_at', 'expiresAt')}
+
+    def my_groups(self):
+        return [dict(cid=pick(x, 'openConversationId', 'open_conversation_id', 'conversation_id', 'conversationId', 'cid'),
+                     name=pick(x, 'title', 'name'), member_count=pick(x, 'memberCount', 'member_count'),
+                     external=(truth(v) if (v := pick(x, 'isExternal', 'is_external', 'external', 'groupType')) is not None else None))
+                for x in items(self.run(['chat', '+my-groups', '--page-all', '--format', 'json']), 'groups') if isinstance(x, dict)]
+
+    def members(self, cid):
+        rows = items(self.run(['chat', '+chat-members-list', '--conversation-id', cid, '--format', 'json']), 'members')
+        return {str(key): {'name': pick(x, 'groupNick', 'group_nick', 'nick', 'name'),
+                           'corp_id': pick(x, 'corpId', 'corp_id', 'orgId', 'org_id'),
+                           'external': pick(x, 'isExternal', 'is_external', 'external')}
+                for x in rows if isinstance(x, dict) and (key := pick(x, 'openDingTalkId', 'open_dingtalk_id', 'id'))}
+
+    def list_messages(self, cid, since, limit=100):
+        current = timestamp(since)
+        for _ in range(20):
+            obj = self.run(['chat', 'message', 'list', '--group', cid, '--time', current.astimezone(BEIJING).strftime('%Y-%m-%d %H:%M:%S'),
+                            '--direction', 'newer', '--limit', str(limit), '--format', 'json'])
+            rows = items(obj, 'messages')
+            rows = sorted((x for x in rows if isinstance(x, dict)), key=lambda x: timestamp(pick(x, 'createTime', 'create_time')) or current)
+            yield from rows
+            if not truth(field(obj, 'hasMore', 'has_more')) or not rows:
+                break
+            nxt = timestamp(pick(rows[-1], 'createTime', 'create_time'))
+            if not nxt or nxt <= current:
+                break
+            current = nxt
+
+    def send_text(self, cid, text, at_ids, key):
+        args = ['chat', 'message', 'send', '--conversation-id', cid, '--content', text, '--idempotency-key', key, '--ai-tag=false']
+        if at_ids:
+            args += ['--at-open-dingtalk-ids', ','.join(at_ids)]
+        return field(self.run(args + ['--format', 'json']), 'openTaskId', 'open_task_id')
+
+    def send_file(self, cid, path, key):
+        return field(self.run(['chat', 'message', 'send', '--conversation-id', cid, '--msg-type', 'file', '--file', str(path),
+                               '--idempotency-key', key, '--ai-tag=false', '--format', 'json'], timeout=120), 'openTaskId', 'open_task_id')
+
+    def send_status(self, task_id):
+        obj = self.run(['chat', 'message', 'query-send-status', '--open-task-id', task_id, '--format', 'json'])
+        status = str(field(obj, 'sendStatus', 'send_status', 'status') or '').upper()
+        return {'status': 'sent' if status in ('SUCCESS', 'SENT') else 'failed' if status in ('FAILED', 'FAIL', 'ERROR') else 'pending',
+                'message_id': field(obj, 'openMessageId', 'open_message_id', 'message_id'),
+                'conversation_id': field(obj, 'openConversationId', 'open_conversation_id', 'conversation_id'),
+                'error': field(obj, 'reason', 'errorMsg', 'error_msg')}
+
+    def recall(self, cid, message_id):
+        return self.run(['chat', 'message', 'recall', '--conversation-id', cid, '--msg-id', message_id, '--format', 'json'])
+
+    def download(self, cid, message_id, media_id, out_path):
+        return self.run(['chat', 'message', 'download-media', '--type', 'mediaId', '--resource-id', media_id, '--message-id', message_id,
+                         '--open-conversation-id', cid, '--output', str(out_path)], timeout=120, json_out=False)
+
+    def grant_cross_org(self):
+        try:
+            self.run(['chat', 'data-auth', 'cross-org', '--all', '--grant-type', 'permanent', '--format', 'json'])
+        except DwsError as exc:
+            log.warning('钉钉跨组织授权失败：%s', exc)
+
+
+client = Dws()

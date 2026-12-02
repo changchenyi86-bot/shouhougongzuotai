@@ -102,6 +102,20 @@ class Settings(BaseSettings):
     customer_sync_minutes: int = 60  # 多久同步一次；服务记录按更新时间增量取
     customer_records_in_prompt: int = 5  # 生成建议时带上这个群最近几条服务记录
 
+    # ---- 钉钉：用一个专用钉钉账号本人身份收发（官方命令行 dws），默认关 ----
+    # 两个白名单填测试群 cid（逗号分隔）：SEND 只往这些群发，RECEIVE 只收这些群；留空表示不限
+    dingtalk_enabled: bool = False
+    dingtalk_dws_bin: str = "dws"
+    dingtalk_home: str = "/data/dingtalk"
+    dingtalk_profile: str = ""
+    dingtalk_listen: bool = True
+    dingtalk_poll_seconds: int = 60
+    dingtalk_reconcile_minutes: int = 10
+    dingtalk_backfill_hours: int = 72
+    dingtalk_send_allow_chats: str = ""
+    dingtalk_receive_chats: str = ""
+    dingtalk_cmd_timeout: int = 30
+
     # ---- 飞书机器人 ----
     # 最多三个机器人应用（比如 BI 一个、中台一个）。同一个群里有两个机器人时，用先发现它的那个收发。
     feishu_app_id: str = ""

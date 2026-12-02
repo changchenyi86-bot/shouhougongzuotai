@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type Channel, type FeishuState, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type Channel, type DingTalkState, type FeishuState, type SendState, type Staff } from "./api";
 import Conversations from "./Conversations";
 import EvalPage from "./EvalPage";
 import KnowledgePage from "./KnowledgePage";
@@ -262,10 +262,12 @@ export default function App() {
       <main>
         <header>
           <h2>{current}</h2>
-          {current === "会话" && sendState && (sendState.enabled || sendState.feishu?.enabled) && (
+          {current === "会话" && sendState && (sendState.enabled || sendState.feishu?.enabled || sendState.dingtalk?.logged_in) && (
             <div className="send-indicators">
               {sendState.enabled && <SendIndicator state={sendState} />}
               {sendState.feishu?.enabled && <FeishuIndicator state={sendState.feishu} />}
+              {/* 钉钉账号登录前不显示，免得开通期间大家都看到一个「没登录」 */}
+              {sendState.dingtalk?.logged_in && <DingTalkIndicator state={sendState.dingtalk} />}
             </div>
           )}
           <div className="header-tools">
@@ -298,7 +300,9 @@ export default function App() {
         <div className={`page ${current === "会话" ? "" : "hidden"}`}>
           <Conversations
             me={me}
-            canAutoSend={(c) => (c === "wecom" ? !!sendState?.ready : c === "feishu" ? !!sendState?.feishu?.ready : false)}
+            canAutoSend={(c) =>
+              c === "wecom" ? !!sendState?.ready : c === "feishu" ? !!sendState?.feishu?.ready : !!sendState?.dingtalk?.ready
+            }
             notify={notify}
             onOpenKnowledge={() => setPage("知识库")}
             onKnowledgeChanged={loadCounts}
@@ -331,6 +335,26 @@ function FeishuIndicator({ state }: { state: FeishuState }) {
     state.mode === "poll" ? "和七鱼并行：每十几秒读一次群消息，比实时晚一点" : "",
     state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
     state.last_event_at ? `最近收到飞书消息：${new Date(state.last_event_at).toLocaleString()}` : "",
+  ].filter(Boolean).join("\n");
+  return (
+    <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
+      <i />
+      {text}
+    </span>
+  );
+}
+
+/** 工作台的钉钉账号在不在线：在线就能在工作台里直接以这个账号发到钉钉群 */
+function DingTalkIndicator({ state }: { state: DingTalkState }) {
+  const name = state.account_name ? `（${state.account_name}）` : "";
+  const text = state.ready
+    ? `钉钉账号在线${name}`
+    : `钉钉账号${name}${state.detail ? `：${state.detail}` : "没连上：只能复制文字后手动发送"}`;
+  const tip = [
+    "钉钉群的回复以这个钉钉账号本人的名义直接发出，不经过发送电脑",
+    state.corp_name ? `所属组织：${state.corp_name}` : "",
+    state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
+    state.last_event_at ? `最近收到钉钉消息：${new Date(state.last_event_at).toLocaleString()}` : "",
   ].filter(Boolean).join("\n");
   return (
     <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>

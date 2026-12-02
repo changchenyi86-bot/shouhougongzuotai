@@ -25,6 +25,9 @@ def _kind(channel: Channel, user_id: str) -> str:
     if channel == Channel.FEISHU:
         from app.channels.feishu import is_internal
         return "internal" if is_internal(None, user_id) else "external"
+    if channel == Channel.DINGTALK:
+        from app.channels.dingtalk import is_internal
+        return "internal" if is_internal(None, user_id) else "external"
     if channel == Channel.WECOM:
         from app.channels.wecom.archive import sender_kind
 
@@ -36,6 +39,9 @@ def _directory_members(channel: Channel, group_id: str) -> dict[str, str]:
     if channel == Channel.FEISHU:
         from app.channels.feishu.directory import directory
         return directory.members(group_id)
+    if channel == Channel.DINGTALK:
+        from app.channels.dingtalk.directory import directory
+        return {k: v.get("name") for k, v in directory.members(group_id).items() if v.get("name")}
     if channel != Channel.WECOM:
         return {}
     from app.channels.wecom.archive import get_syncer
@@ -59,6 +65,11 @@ def agent_accounts(session: Session, channel: Channel) -> set[str]:
         .order_by(SendTask.created_at.desc()).limit(200)
     )
     matched = {sender for sender, sent, created in rows if sent - created <= timedelta(minutes=10)}
+    if channel == Channel.DINGTALK:
+        from app.channels.dingtalk import self_info
+        own = self_info(session).get("open_dingtalk_id")
+        if own:
+            matched.add(own)
     if channel == Channel.WECOM:
         matched.update(session.scalars(select(SendAgent.account_id).where(SendAgent.account_id.is_not(None))))
     return matched
@@ -87,6 +98,14 @@ def group_members(session: Session, channel: Channel, group_id: str,
     members = []
     for user_id, name in names.items():
         kind = _kind(channel, user_id)
+        if channel == Channel.DINGTALK and kind != "internal":
+            from app.channels.dingtalk import is_internal
+            from app.channels.dingtalk.directory import directory as ding_directory
+            try:
+                info = ding_directory.members(group_id).get(user_id) or {}
+                kind = "internal" if is_internal({"sender_corp_id": info.get("corp_id")}, user_id) else "external"
+            except Exception:
+                pass
         if channel == Channel.FEISHU and kind != "internal":
             from app.channels.feishu import is_internal
             recent = session.scalar(select(Message).where(Message.channel == channel, Message.group_id == group_id,

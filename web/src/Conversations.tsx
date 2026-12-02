@@ -1189,11 +1189,15 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               {nameDraft === null ? (
                 <>
                   <b className={groupName ? "" : "unnamed"}>{groupName ?? "未命名的群"}</b>
-                  {/* 飞书群名由机器人从飞书取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差 */}
-                  {(target.channel !== "feishu" || !groupName) && (
+                  {/* 飞书、钉钉的群名由工作台自动取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差 */}
+                  {((target.channel !== "feishu" && target.channel !== "dingtalk") || !groupName) && (
                     <button
                       className="link name-btn"
-                      title={target.channel === "feishu" ? "飞书没给群名时，填一个方便在工作台里认出来" : "照企业微信里显示的群名填写，自动发送靠它找群"}
+                      title={
+                        target.channel === "wecom"
+                          ? "照企业微信里显示的群名填写，自动发送靠它找群"
+                          : `${CHANNEL_LABEL[target.channel]}没给群名时，填一个方便在工作台里认出来`
+                      }
                       onClick={() => setNameDraft(groupName ?? "")}
                     >
                       {groupName ? "改群名" : "填写群名"}
@@ -1212,7 +1216,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     autoFocus
                     value={nameDraft}
                     maxLength={256}
-                    placeholder={target.channel === "feishu" ? "在工作台里显示的群名" : "和企业微信里显示的群名一字不差"}
+                    placeholder={target.channel === "wecom" ? "和企业微信里显示的群名一字不差" : "在工作台里显示的群名"}
                     onChange={(e) => setNameDraft(e.target.value)}
                     onKeyDown={(e) => e.key === "Escape" && setNameDraft(null)}
                   />

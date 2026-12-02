@@ -1,0 +1,171 @@
+import json
+import logging
+import subprocess
+import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from app.channels.dingtalk.dws import client, DwsError
+from app.config import settings
+
+log = logging.getLogger(__name__)
+_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='dingtalk-event')
+_thread = None
+_process = None
+_stop = threading.Event()
+_state = {'logged_in': False, 'connected': False, 'account_name': None, 'corp_name': None,
+          'detail': None, 'last_event_at': None, 'since': None, 'poll_ok': False, 'expired': False}
+_diagnostics = deque(maxlen=20)
+_last_auth_check = None
+
+
+def status():
+    mode = 'listen' if settings.dingtalk_listen else 'poll'
+    return {**_state, 'enabled': settings.dingtalk_enabled, 'mode': mode,
+            'ready': bool(settings.dingtalk_enabled and _state['logged_in'] and
+                          (_state['connected'] if settings.dingtalk_listen else _state['poll_ok']))}
+
+
+def set_account(info):
+    _state.update(logged_in=bool(info.get('logged_in')), account_name=info.get('user_name'),
+                  corp_name=info.get('corp_name'), detail=None, poll_ok=False, expired=False)
+
+
+def auth_expired():
+    _state.update(logged_in=False, connected=False, poll_ok=False, expired=True,
+                  detail='钉钉账号登录已失效，请在团队设置 · 钉钉群里重新登录')
+    _stop.set()
+    if _process and _process.poll() is None:
+        _process.terminate()
+
+
+def logged_out():
+    """再查一次 dws 登录状态。明确没登录才算失效；超时、认不出字段这类查不出结果的，按没失效处理、照常重连。"""
+    try:
+        return client.auth_status()['logged_in'] is False
+    except DwsError as exc:
+        return exc.auth
+
+
+def check_auth(exc):
+    """命令报错后判断是否登录失效：退出码明确是登录问题，或疑似时复查确实没登录，才停止收消息。返回是否已停。"""
+    if exc.auth or (exc.suspect and logged_out()):
+        auth_expired()
+        return True
+    return False
+
+
+def _confirm_from_log():
+    # 日志带登录类字样不一定是失效（比如刷新令牌），复查一次；一分钟内只查一次，免得日志刷屏时反复调 dws
+    global _last_auth_check
+    now = time.monotonic()
+    if _last_auth_check is not None and now - _last_auth_check < 60:
+        return
+    _last_auth_check = now
+    if logged_out():
+        auth_expired()
+
+
+def _process_event(obj):
+    from app import db
+    from app.channels.dingtalk.sync import receive
+    try:
+        with db.SessionLocal() as session:
+            receive(session, obj, 'event')
+    except Exception:
+        log.exception('处理钉钉事件失败 message_id=%s', obj.get('message_id'))
+
+
+def _stderr(proc):
+    for line in proc.stderr:
+        line = line.strip()
+        if '[event] ready' in line:
+            _state.update(connected=True, detail=None)
+        else:
+            # JSON 和可能含凭据的行不留原文，普通进程诊断保留供排错。
+            if line.startswith(('{', '[')) and not line.startswith('[event]'):
+                _diagnostics.append('钉钉事件进程结构化诊断（已隐藏）')
+            elif any(word in line.lower() for word in ('token', 'secret', 'password', 'authorization', 'content', '正文')):
+                _diagnostics.append('钉钉事件进程敏感诊断（已隐藏）')
+            else:
+                _diagnostics.append(line[:500])
+            if any(x in line.lower() for x in ('auth', 'login', 'token', '登录', '认证')):
+                _confirm_from_log()
+
+
+def _run():
+    global _process
+    delays = (5, 15, 60)
+    attempts = 0
+    while not _stop.is_set() and _state['logged_in']:
+        got_event = False
+        try:
+            _process = subprocess.Popen(client.command(['event', '+listen-im', '--kind', 'all-group', '-f', 'ndjson', '--flatten']),
+                                        env=client.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+            reader = threading.Thread(target=_stderr, args=(_process,), daemon=True)
+            reader.start()
+            for line in _process.stdout:
+                if _stop.is_set():
+                    break
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        got_event = True
+                        _state['last_event_at'] = datetime.now(timezone.utc)
+                        _executor.submit(_process_event, obj)
+                except ValueError:
+                    log.warning('无法解析钉钉事件行')
+            _process.wait()
+            reader.join(timeout=2)
+        except OSError as exc:
+            _state['detail'] = f'钉钉事件进程启动失败：{exc}'
+        finally:
+            # 这一轮连上过（报了就绪或收到过事件）就从头退避，免得重启过几次后每次断开都要等 5 分钟
+            if _state['connected'] or got_event:
+                attempts = 0
+            _state['connected'] = False
+            _process = None
+        if not _stop.is_set():
+            delay = delays[attempts] if attempts < len(delays) else 300
+            attempts += 1
+            _stop.wait(delay)
+
+
+def start():
+    global _thread
+    if not settings.dingtalk_enabled:
+        return
+    if not _state['logged_in']:
+        try:
+            info = client.auth_status()
+            set_account(info)
+            if info.get("logged_in"):
+                from app.channels.dingtalk import save_self
+                save_self(info)
+        except DwsError as exc:
+            if exc.auth:
+                auth_expired()
+            else:
+                _state['detail'] = str(exc)
+            return
+    if not settings.dingtalk_listen or not _state['logged_in'] or (_thread and _thread.is_alive()):
+        return
+    _stop.clear()
+    _state.update(since=datetime.now(timezone.utc), connected=False)
+    _thread = threading.Thread(target=_run, daemon=True, name='dingtalk-listener')
+    _thread.start()
+
+
+def stop():
+    _stop.set()
+    proc = _process
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            log.warning('钉钉事件进程未在 10 秒内退出')
+    if _thread and _thread is not threading.current_thread():
+        _thread.join(timeout=10)
+    _state['connected'] = False

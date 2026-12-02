@@ -16,6 +16,7 @@ from app.api import (assist, attachments, candidates, colleague_accounts, conver
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
 from app.api import feishu as feishu_api
+from app.api import dingtalk as dingtalk_api
 from app.channels.wecom.archive import get_syncer
 from app import send_queue
 from app.config import settings
@@ -57,6 +58,22 @@ async def _poll_feishu():
             log.exception("飞书对账失败")
         await asyncio.sleep(max(settings.feishu_reconcile_minutes, 1) * 60 if settings.feishu_listen
                             else max(settings.feishu_poll_seconds, 5))
+
+
+async def _poll_dingtalk():
+    from app.channels.dingtalk.sync import poll, reconcile
+    import time
+    last_reconcile = 0.0
+    while True:
+        try:
+            if not last_reconcile or time.monotonic() - last_reconcile >= max(settings.dingtalk_reconcile_minutes, 1) * 60:
+                await asyncio.to_thread(reconcile)
+                last_reconcile = time.monotonic()
+            else:
+                await asyncio.to_thread(poll)
+        except Exception:
+            log.exception("钉钉同步失败")
+        await asyncio.sleep(max(settings.dingtalk_poll_seconds, 1))
 
 
 async def _auto_review() -> None:
@@ -170,6 +187,11 @@ async def lifespan(_: FastAPI):
         listener.start()
         send_queue.resume_feishu()
         tasks.append(asyncio.create_task(_poll_feishu()))
+    if settings.dingtalk_enabled:
+        from app.channels.dingtalk import listener as ding_listener
+        await asyncio.to_thread(ding_listener.start)
+        send_queue.resume_dingtalk()
+        tasks.append(asyncio.create_task(_poll_dingtalk()))
     tasks.append(asyncio.create_task(_ticket_sweep()))
     tasks.append(asyncio.create_task(_ep_sweep()))
     if settings.eval_rolling_enabled or settings.eval_weekly_enabled:
@@ -190,6 +212,9 @@ async def lifespan(_: FastAPI):
         with contextlib.suppress(asyncio.CancelledError):
             await task
     listener.stop()
+    if settings.dingtalk_enabled:
+        from app.channels.dingtalk import listener as ding_listener
+        ding_listener.stop()
     await ops_scheduler.shutdown()
     worker.shutdown()
     evaluate.shutdown()
@@ -208,6 +233,7 @@ app.include_router(messages.router)
 app.include_router(suggestions.router)
 app.include_router(sending.router)
 app.include_router(feishu_api.router)
+app.include_router(dingtalk_api.router)
 app.include_router(conversations.router)
 app.include_router(group_products.router)
 app.include_router(attachments.router)
