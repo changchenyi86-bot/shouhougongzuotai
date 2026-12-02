@@ -184,11 +184,11 @@ function Members({ me, notify }: Props) {
   const freeStaff = staff.filter((s) => s.active && !s.sso_subject);
 
   return (
-    <>
+    <div className="members-stack">
       {pending.length > 0 && (
         <PendingAccounts accounts={pending} freeStaff={freeStaff} busy={busy} run={run} />
       )}
-      <div className="card">
+      <div className="card members-card">
         <div className="card-head">
           <div>
             <h3>成员 {activeCount} 人</h3>
@@ -348,7 +348,7 @@ function Members({ me, notify }: Props) {
           </table>
         </div>
       </div>
-    </>
+    </div>
   );
 }
 

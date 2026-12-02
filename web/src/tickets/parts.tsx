@@ -1,5 +1,5 @@
 // 工单页、会话页共用的小部件：状态、时限、带「待补充」标记的正文、EP 规范稿、选同事
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { fetchStaff, type Staff } from "../api";
 import CopyButton, { copyText } from "../CopyButton";
 import { EpOneClick } from "./EpSubmit";
@@ -82,36 +82,53 @@ export function missingSections(body: string): string[] {
   return out;
 }
 
-/** 选一位同事：在线的、手上活少的排前面 */
+/**
+ * 选一位同事：在线的、手上活少的排前面。
+ * 点面板外面、按 Esc 都会关；anchor 是打开它的按钮，点那个按钮交给按钮自己切换开关。
+ */
 export function StaffPicker({
   exclude = [],
   hint,
+  anchor,
   onPick,
   onClose,
 }: {
   exclude?: string[];
   hint?: string;
+  anchor?: RefObject<HTMLElement>;
   onPick: (s: Staff) => void;
   onClose: () => void;
 }) {
   const [staff, setStaff] = useState<Staff[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     fetchStaff()
       .then(setStaff)
       .catch((e: Error) => setError(e.message));
   }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (box.current?.contains(target) || anchor?.current?.contains(target)) return;
+      close.current();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [anchor]);
   const list = (staff ?? [])
     .filter((s) => s.active && !exclude.includes(s.id) && (!q.trim() || s.name.includes(q.trim())))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
   return (
-    <div className="transfer-pop tk-picker" role="dialog">
+    <div ref={box} className="transfer-pop tk-picker" role="dialog">
       {hint && <p className="hint">{hint}</p>}
       <input className="tk-picker-q" autoFocus placeholder="搜同事" value={q} onChange={(e) => setQ(e.target.value)} />
       {error && <p className="hint err">加载同事失败：{error}</p>}

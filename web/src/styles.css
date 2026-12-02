@@ -1822,6 +1822,11 @@ table.t select { padding-right: 4px; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
 table.t .check input, .check input { width: auto; min-width: 0; height: auto; }
 
+/* 团队设置 · 成员：待绑定账号和组长两块按内容完整显示，成员表占剩下的高度、在表里滚；屏幕太矮时整页滚 */
+.members-stack { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 0 2px 2px; margin: 0 -2px; }
+.members-stack > .card { flex: none; }
+.members-stack > .card.members-card { flex: 1 1 auto; min-height: 300px; }
+
 /* 团队设置 · 群负责人 */
 .card.fill { flex: 1; }
 .card h3 .missing { margin-left: 10px; font-size: 12.5px; font-weight: 500; color: var(--warn); }
