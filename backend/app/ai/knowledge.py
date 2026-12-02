@@ -284,21 +284,46 @@ class KnowledgeClient:
 
     # ---- 文档配图 ----
     def images(self, item: KnowledgeItem) -> list[dict]:
-        """一篇手册或 FAQ 的配图：先取离线识别好的（带所在段落和图里的文字），没有再取原文里的图片链接。
-        只返回公开帮助文档上的图（study.sf.163.com）；工单、缺陷单的图多是客户环境截图，一律不取。"""
+        """一篇手册或 FAQ 的配图，按原文先后：带所在段落标题、图前文字，并按地址合并离线识别的文字，去掉装饰图。
+        原文读不到图时退回离线识别，再退回原文图片接口。只返回公开帮助文档上的图（study.sf.163.com）；
+        工单、缺陷单的图多是客户环境截图，一律不取。"""
         if not item.public_url:
             return []
-        out = []
         try:
             res = self.call("image_caption", {"file": item.source_id})
         except KnowledgeError:
             res = None
+        captions = {}
         for img in (res.get("images") if isinstance(res, dict) else None) or []:
-            url, caption = img.get("url") or "", img.get("caption") or ""
-            if url.startswith(PUBLIC_IMAGE_PREFIX) and "装饰图" not in caption:
-                out.append({"url": url, "section": img.get("sec_title") or "",
+            url = _image_url(img.get("url") or "", item.url or "")
+            if url:
+                captions[url] = img
+        try:
+            article = self.call("read_article", {"file": item.source_id})
+        except KnowledgeError:
+            article = None
+        if isinstance(article, str) and not article.startswith("File not found"):
+            parsed = _article_images(article, item.url or "")
+            if parsed:
+                out = []
+                for img in parsed:
+                    info = captions.get(img["url"], {})
+                    caption = info.get("caption") or ""
+                    if "装饰图" in caption:
+                        continue
+                    recognized = " ".join(x for x in (caption, info.get("ocr_text") or "") if x)
+                    img["text"] = recognized or _image_alt(img.pop("alt"))
+                    img.pop("alt", None)
+                    out.append(img)
+                return out
+        out = []
+        for url, img in captions.items():
+            caption = img.get("caption") or ""
+            if "装饰图" not in caption:
+                out.append({"url": url, "section": img.get("sec_title") or "", "before": "",
+                            "group": img.get("sec_title") or "",
                             "text": " ".join(x for x in (caption, img.get("ocr_text") or "") if x)})
-        if out:
+        if captions:
             return out
         try:
             res = self.call("get_article_images", {"file": item.source_id})
@@ -306,9 +331,9 @@ class KnowledgeClient:
             return []
         for img in (res.get("images") if isinstance(res, dict) else None) or []:
             url = _image_url(img.get("url") or "", item.url or "")
-            alt = (img.get("alt") or "").strip()
             if url:
-                out.append({"url": url, "section": "", "text": "" if alt.lower() in ("image", "图片") else alt})
+                out.append({"url": url, "section": "", "before": "", "group": "",
+                            "text": _image_alt(img.get("alt") or "")})
         return out
 
 
@@ -318,7 +343,10 @@ _SPACE = re.compile(r"/documents/read/([^/]+)/")
 
 def _image_url(url: str, source_url: str) -> str | None:
     """原文里的图片地址转成完整的公开地址：/documents/uploads/... 补上域名；
-    ../attachments/YYYYMM/x.png 换成 /documents/uploads/projects/{空间}/YYYYMM/x.png，空间取原文链接里 /documents/read/ 后的第一段。"""
+    ../attachments/YYYYMM/x.png 换成 /documents/uploads/projects/{空间}/YYYYMM/x.png，空间取原文链接里 /documents/read/ 后的第一段。
+    先去掉两边的尖括号和地址后面的 Markdown 标题（"标题" 或 '标题'），否则拼出来的地址打不开。"""
+    url = url.strip().split(maxsplit=1)[0] if url.strip() else ""
+    url = url.removeprefix("<").removesuffix(">")
     if url.startswith(PUBLIC_IMAGE_PREFIX):
         return url
     if url.startswith("/documents/uploads/"):
@@ -328,6 +356,48 @@ def _image_url(url: str, source_url: str) -> str | None:
         if m:
             return f"{PUBLIC_IMAGE_PREFIX}projects/{m.group(1)}/{url[len('../attachments/'):]}"
     return None
+
+
+_ARTICLE_IMAGE = re.compile(
+    r'!\[([^\]]*)\]\(([^)]*)\)|<img\b[^>]*?\bsrc\s*=\s*["\']([^"\']+)["\'][^>]*>', re.I)
+_HTML_ALT = re.compile(r'\balt\s*=\s*["\']([^"\']*)["\']', re.I)
+_HEADING = re.compile(r'^\s{0,3}#{1,4}\s+(.+?)\s*#*\s*$')
+
+
+def _image_alt(alt: str) -> str:
+    alt = alt.strip()
+    return "" if alt.lower() in ("image", "图片") else alt
+
+
+def _article_images(article: str, source_url: str) -> list[dict]:
+    """按原文顺序记录图片、最近标题和图前同段文字。"""
+    article = _FRONTMATTER.sub("", article, count=1)
+    images, section, before, paragraph, group = [], "", "", [], 0
+    for line in article.splitlines():
+        heading = _HEADING.match(line)
+        if heading:
+            section, before, paragraph, group = heading.group(1), "", [], group + 1
+            continue
+        if not line.strip():
+            if paragraph:
+                before, paragraph = " ".join(paragraph), []
+            continue
+        pos = 0
+        for match in _ARTICLE_IMAGE.finditer(line):
+            preceding = line[pos:match.start()].strip()
+            if preceding:
+                paragraph.append(preceding)
+            nearby = " ".join(paragraph) if paragraph else before
+            url = _image_url(match.group(2) or match.group(3) or "", source_url)
+            if url:
+                html_alt = _HTML_ALT.search(match.group()) if match.group(3) else None
+                images.append({"url": url, "section": section, "before": nearby[:200],
+                               "alt": match.group(1) or (html_alt.group(1) if html_alt else ""), "group": group})
+            pos = match.end()
+        trailing = line[pos:].strip()
+        if trailing:
+            paragraph.append(trailing)
+    return images
 
 
 def _bigrams(text: str) -> set[str]:
@@ -344,33 +414,52 @@ MAX_IMAGES = 3
 
 
 def pick_images(client: KnowledgeClient | None, items: list[KnowledgeItem], text: str) -> list[dict]:
-    """给建议挑文档截图：只看建议引用了的手册和 FAQ，按图所在段落标题、图里识别出的文字和问题、回复的重合程度挑，
-    最多 MAX_IMAGES 张，按引用顺序。不调用任何模型（截图不发给模型）。查不到或出错时返回空。"""
+    """给建议挑文档截图，规则同售后数字人：只看建议引用了的手册和 FAQ，按引用顺序，全部最多 MAX_IMAGES 张。
+    每篇先取和问答最相关那一段的第一张图（入口图），再按重合程度补；同一篇按原文先后输出。
+    不调用任何模型（截图不发给模型）。查不到或出错时返回空。"""
     if client is None:
         return []
     want = _bigrams(text)
-    scored = []
-    for order, item in enumerate(k for k in items if k.cited and k.kind in ("manual", "faq")):
+    seen, out = set(), []
+    for item in (k for k in items if k.cited and k.kind in ("manual", "faq")):
+        if len(out) >= MAX_IMAGES:
+            break
         try:
             imgs = client.images(item)
         except Exception:  # noqa: BLE001  配图是可选的
             log.warning("取文档配图失败 %s", item.source_id, exc_info=True)
             continue
-        for i, img in enumerate(imgs):
-            words = _bigrams(f"{img['section']} {img['text']}")
-            hit = len(words & want)
-            # FAQ 的图多是报错或配置截图、没有识别文字，只有一两张时直接用
-            if hit >= 2 or (item.kind == "faq" and not img["text"].strip() and len(imgs) <= 2):
-                scored.append((-hit, order, i, {**img, "ref": item.ref, "doc_title": item.title, "doc_url": item.url}))
-    scored.sort(key=lambda x: (x[1], x[0], x[2]))
-    seen, out = set(), []
-    for *_, img in scored:
-        if img["url"] not in seen:
+        hits = [len(_bigrams(f"{img['section']} {img['before']} {img['text']}") & want) for img in imgs]
+        groups = {}
+        for img in imgs:
+            groups.setdefault(img["group"], set()).update(_bigrams(f"{img['section']} {img['before']} {img['text']}"))
+        relevant = max(groups, key=lambda group: len(groups[group] & want), default=None)
+        chosen = []
+        if relevant is not None and len(groups[relevant] & want) >= 2:
+            entrance = next((i for i, img in enumerate(imgs)
+                             if img["group"] == relevant and img["url"] not in seen), None)
+            if entrance is not None:
+                chosen.append(entrance)
+        candidates = sorted(range(len(imgs)), key=lambda i: (-hits[i], i))
+        for i in candidates:
+            img = imgs[i]
+            if (hits[i] >= 2 or (item.kind == "faq" and len(imgs) <= 2 and not img["text"].strip())) \
+                    and i not in chosen and img["url"] not in seen:
+                chosen.append(i)
+        selected = []
+        for i in chosen:
+            img = imgs[i]
+            if img["url"] in seen:
+                continue
             seen.add(img["url"])
-            out.append({"url": img["url"], "section": img["section"], "ref": img["ref"],
-                        "doc_title": img["doc_title"], "doc_url": img["doc_url"]})
-        if len(out) >= MAX_IMAGES:
-            break
+            selected.append(i)
+            if len(selected) >= MAX_IMAGES - len(out):
+                break
+        for i in sorted(selected):
+            img = imgs[i]
+            out.append({"url": img["url"], "section": img["section"], "ref": item.ref,
+                        "doc_title": item.title, "doc_url": item.url})
+        log.info("文档配图 %s：%s", item.source_id, [(imgs[i]["url"], hits[i]) for i in sorted(selected)])
     return out
 
 
