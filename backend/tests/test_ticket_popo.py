@@ -222,3 +222,17 @@ def test_ticket_card_template_has_ep_button(client, popo_robot, monkeypatch):
     assert card['linkText'] == '打开 EP 工单 Ticket-44957'
     assert set(card) == {'title', 'body', 'result', 'url', 'linkText'} and '工作台工单' not in card['result']
     assert 'Ticket-44957' in body['message']['options']['compatibleMessage']
+
+
+def test_rd_card_free_form_body_takes_first_labelled_part():
+    from types import SimpleNamespace
+    from app.tickets import views
+
+    body = '问题：\n客户提问一直报会话被占用。\n前端还弹出调用栈。\n\n影响版本：\nV10.2 起\n\n复现：\n1. 禁用脚本'
+    ticket = SimpleNamespace(body=body, kind='rd_support', ep_number='Ticket-46236', product='知数', module='智能问答',
+                             customer='平安产险', customer_version='lts10.3', priority='P2', title='【平安产险】会话锁')
+    card = views.rd_card(ticket, SimpleNamespace(name='易永洁'))
+    assert '**问题**：客户提问一直报会话被占用。 前端还弹出调用栈。' in card['body']
+    assert '影响版本' not in card['body'] and '问题：问题' not in card['body'].replace('*', '')
+    plain = SimpleNamespace(**{**ticket.__dict__, 'body': '客户说报表打不开'})
+    assert '**问题**：客户说报表打不开' in views.rd_card(plain, SimpleNamespace(name='易永洁'))['body']
