@@ -311,6 +311,20 @@ const PHONE_SHOT = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="
 <polyline points="80,960 180,880 280,910 380,800 480,830 580,700 640,720" fill="none" stroke="#c7cbd6" stroke-width="6"/>
 </svg>`;
 
+/** 帮助文档里的截图（演示用的示意图）：建议卡上的「文档截图」，点采纳会一起带上 */
+function docShot(title: string, lines: string[]): string {
+  const rows = lines.map((t, i) => `<text x="40" y="${118 + i * 34}" font-family="sans-serif" font-size="15" fill="#333">${t}</text>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+<rect width="640" height="360" fill="#f7f8fa"/><rect width="640" height="48" fill="#fff" stroke="#e3e5ea"/>
+<text x="20" y="30" font-family="sans-serif" font-size="15" fill="#2f6bff">${title}</text>
+<rect x="24" y="72" width="592" height="260" fill="#fff" stroke="#d9dce3"/>${rows}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+const DOC_SHOTS = [
+  docShot("消息中心 · 导出任务", ["2026 年 Q3 网点经营日报.xlsx　　排队中", "门店销售明细.xlsx　　　　　　　排队中", "点「查看排队原因」看前面还有几个任务"]),
+  docShot("系统设置 · 导出服务", ["导出服务状态：运行中", "同时导出上限：5 个任务", "排队超过 10 分钟请检查导出服务日志"]),
+];
+
 /** 附件内容：演示里图片、文件都放在内存里。 */
 const files = new Map<string, string>([
   ["demo-img", `data:image/svg+xml;charset=utf-8,${encodeURIComponent(SCREENSHOT)}`],
@@ -606,6 +620,10 @@ function build(): Room[] {
     can_answer: true,
     confidence: "medium",
     reason: "前面已经让客户改成后台导出，客户反馈任务一直排队，FAQ 里有后台导出排队的排查办法",
+    images: [
+      { url: DOC_SHOTS[0], section: "查看导出任务排队情况", ref: "K1", doc_title: "后台导出任务一直排队中的排查方法", doc_url: "https://study.sf.163.com/documents/read/privatization/bgdc03" },
+      { url: DOC_SHOTS[1], section: "检查导出服务", ref: "K1", doc_title: "后台导出任务一直排队中的排查方法", doc_url: "https://study.sf.163.com/documents/read/privatization/bgdc03" },
+    ],
     knowledge: [
       kn("K1", "faq", "有数", "后台导出任务一直排队中的排查方法", true, "https://study.sf.163.com/documents/read/privatization/bgdc03"),
       kn("K2", "manual", "有数", "导出", false, "https://study.sf.163.com/documents/read/manual/daochu.md"),
@@ -1142,6 +1160,15 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     r.group.conversation_open = false;
     r.group.assignee = null;
     return end;
+  }
+
+  // 建议卡上的文档截图存成附件（真实环境是后台去公开帮助文档下载）
+  if (path === "attachments/from-url" && method === "POST") {
+    const shot = DOC_SHOTS.indexOf(String(data.url));
+    const att: Attachment = { id: `doc${++seq}`, filename: `文档截图${shot + 1}.png`, mime: "image/svg+xml", size: 48_000 };
+    files.set(att.id, String(data.url));
+    uploaded.set(att.id, att);
+    return att;
   }
 
   if (path === "attachments" && method === "POST" && body instanceof FormData) {

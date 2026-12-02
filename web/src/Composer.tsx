@@ -334,7 +334,7 @@ export default function Composer(props: Props) {
   };
 
   const removeFile = (f: Pending) => {
-    if (f.preview) URL.revokeObjectURL(f.preview);
+    if (f.preview?.startsWith("blob:")) URL.revokeObjectURL(f.preview);
     setFiles((prev) => prev.filter((x) => x.key !== f.key));
   };
 
@@ -367,21 +367,34 @@ export default function Composer(props: Props) {
     return () => document.removeEventListener("paste", onPaste);
   }, []);
 
-  // 建议卡上的文档截图加入回复：后台去公开帮助文档下载成附件，和手动加的图片一样随回复发出
-  const addDocImage = (url: string, name: string) => {
+  // 建议卡上的文档截图加入回复：后台去公开帮助文档下载成附件，和手动加的图片一样随回复发出。
+  // adopting：点「采纳」时自动带上，发不了图（发送电脑不在线等）或放不下时不提示、只带文字；
+  // 之前采纳别的建议带进来的文档截图换掉（自己粘贴、拖进来的图和文件不动）
+  const addDocImages = (images: DocImage[], adopting = false) => {
     if (!canAutoSend) {
-      notify(`${offline}，暂时发不了图片和文件，只能复制文字后到${app}里手动发`);
+      if (!adopting) notify(`${offline}，暂时发不了图片和文件，只能复制文字后到${app}里手动发`);
       return;
     }
-    if (files.length >= MAX_FILES) {
-      notify(`一次最多发 ${MAX_FILES} 个图片或文件`);
-      return;
+    const urls = new Set(images.map((img) => img.url));
+    // 留下的：不是文档截图的；这次要的图里已经下载好或正在下载的；手动加图时别的文档截图也留着
+    const keep = files.filter((f) => !f.from || urls.has(f.from) || !adopting);
+    const have = new Set(keep.filter((f) => f.from).map((f) => f.from!));
+    const want = images.filter((img) => !have.has(img.url)).slice(0, Math.max(0, MAX_FILES - keep.length));
+    if (want.length < images.filter((img) => !have.has(img.url)).length && !adopting) notify(`一次最多发 ${MAX_FILES} 个图片或文件`);
+    // 缩略图直接用帮助文档上的原图地址，和粘贴的截图一样大小显示
+    const added = want.map((img) => ({ key: ++seq.current, name: `${img.section || img.doc_title}.png`, from: img.url, preview: img.url }));
+    const keepKeys = new Set(keep.map((f) => f.key));
+    if (keep.length === files.length && !added.length) return;
+    setFiles((prev) => [...prev.filter((f) => keepKeys.has(f.key) || !files.some((x) => x.key === f.key)), ...added]);
+    for (const f of added) {
+      attachFromUrl(f.from)
+        .then((att) => setFiles((prev) => prev.map((x) => (x.key === f.key ? { ...x, att } : x))))
+        .catch((e: Error) => {
+          // 下载不到的文档截图直接去掉（文字照常发），不留一张「上传失败」在输入框上面
+          setFiles((prev) => prev.filter((x) => x.key !== f.key));
+          notify(`有一张文档截图没取到，已去掉：${e.message}`);
+        });
     }
-    const key = ++seq.current;
-    setFiles((prev) => [...prev, { key, name, from: url }]);
-    attachFromUrl(url)
-      .then((att) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, att } : f))))
-      .catch((e: Error) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, error: e.message } : f))));
   };
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -400,7 +413,7 @@ export default function Composer(props: Props) {
     setText("");
     setPicked({});
     setDismissedAt(null);
-    files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+    files.forEach((f) => f.preview?.startsWith("blob:") && URL.revokeObjectURL(f.preview));
     setFiles([]);
     setLinked(null);
     setBasis(null);
@@ -560,9 +573,13 @@ export default function Composer(props: Props) {
     else setConfirming(true);
   };
 
-  /** 采纳：建议填进输入框（开头 @ 提问的客户），光标放到最后，可以再改，按发送键走原来的确认发送 */
+  /**
+   * 采纳：建议填进输入框（开头 @ 提问的客户），光标放到最后，可以再改，按发送键走原来的确认发送。
+   * 建议卡上挑好的文档截图一起带上（和售后数字人一样默认配图），不要的在输入框上方点 × 去掉。
+   */
   const applySuggestion = (item: InboxItem) => {
     const content = withAt(item.suggestion?.content ?? "", item);
+    addDocImages(item.suggestion?.images ?? [], true);
     setText(content);
     setLinked(item);
     setBasis("suggestion");
@@ -609,6 +626,8 @@ export default function Composer(props: Props) {
   const basisInfo = s ? knowledgeBasis(s) : null;
   const verdict = s ? verdictOf(s, maybeNoReply, basisInfo!.tone !== "warn") : null;
   const canAdopt = !!s && s.status === "ready" && !!s.content && !inUse;
+  // 输入框里带着的、这条建议的文档截图张数
+  const docShots = s?.images ? files.filter((f) => f.from && !f.error && s.images!.some((img) => img.url === f.from)).length : 0;
   const toggleDetail = () =>
     setDetailOpen((v) => {
       try {
@@ -700,7 +719,13 @@ export default function Composer(props: Props) {
             </div>
           )}
           {s.status === "failed" && <p className="sug-state err">生成失败：{s.error}</p>}
-          {inUse && <p className="sug-state ok">已采纳，填进了下方输入框，可以再改改，确认后发送。</p>}
+          {inUse && (
+            <p className="sug-state ok">
+              {docShots > 0
+                ? `已采纳，文字和 ${docShots} 张文档截图填进了下方输入框，不要的图点 × 去掉，确认后一起发送。`
+                : "已采纳，填进了下方输入框，可以再改改，确认后发送。"}
+            </p>
+          )}
 
           {!inUse && s.status === "ready" && (
             <div className="sug-grid">
@@ -789,7 +814,7 @@ export default function Composer(props: Props) {
                     <DocImages
                       images={s.images}
                       added={new Set(files.filter((f) => f.from && !f.error).map((f) => f.from!))}
-                      onAdd={(img) => addDocImage(img.url, `${img.section || img.doc_title}.png`)}
+                      onAdd={(img) => addDocImages([img])}
                     />
                   )}
                 </div>
@@ -1165,7 +1190,7 @@ function ProductLine({ s, busy, onChange }: { s: Suggestion; busy: boolean; onCh
 function DocImages({ images, added, onAdd }: { images: DocImage[]; added: Set<string>; onAdd: (img: DocImage) => void }) {
   return (
     <div className="doc-images">
-      <p className="doc-images-head">文档截图 · 选了才会随回复发出</p>
+      <p className="doc-images-head">文档截图 · 点「采纳」会一起带上，发送前可以去掉</p>
       <div className="doc-images-row">
         {images.map((img) => {
           const isAdded = added.has(img.url);
