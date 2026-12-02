@@ -109,7 +109,8 @@ class Settings(BaseSettings):
     dingtalk_home: str = "/data/dingtalk"
     dingtalk_profile: str = ""
     dingtalk_listen: bool = True
-    dingtalk_listen_events: str = "message,recall"  # dws event +listen-im --events；留空用 dws 默认（只收消息）
+    # dws event +listen-im --events；all-group 模式不支持 recall（12-02 实测），撤回靠定时补拉发现；留空用 dws 默认
+    dingtalk_listen_events: str = "message"
     dingtalk_poll_seconds: int = 60
     dingtalk_reconcile_minutes: int = 10
     dingtalk_backfill_hours: int = 72

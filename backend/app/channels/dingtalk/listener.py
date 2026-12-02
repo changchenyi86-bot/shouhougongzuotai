@@ -22,7 +22,7 @@ _events_ok = True  # dws 不认 --events 的取值时置 False，退回默认只
 
 
 def listen_args():
-    """1.0.70 的 +listen-im 不认 --flatten（带了进程一启动就退出，12-02 实测）；--events 默认只有 message，要收撤回得写上。"""
+    """1.0.70 的 +listen-im 不认 --flatten（带了进程一启动就退出，12-02 实测）；all-group 模式下 --events 也不能带 recall。"""
     args = ['event', '+listen-im', '--kind', 'all-group', '-f', 'ndjson']
     if settings.dingtalk_listen_events and _events_ok:
         args += ['--events', settings.dingtalk_listen_events]
@@ -113,7 +113,8 @@ def _exited(code, got_event):
     if _state['connected'] or got_event:
         return
     text = ' '.join(tail)
-    if code == 3 and _events_ok and '--events' in listen_args() and 'events' in text.lower():
+    # 退出码 3 是参数校验不过（比如「--kind all-group 不支持 event recall」）：一次都没连上过就去掉 --events 再试
+    if code == 3 and _events_ok and '--events' in listen_args():
         _events_ok = False
         log.warning('dws 不认 --events %s，改用默认（只收消息，撤回靠定时补拉发现）', settings.dingtalk_listen_events)
     if tail:
