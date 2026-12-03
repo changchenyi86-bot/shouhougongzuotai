@@ -11,21 +11,39 @@ from wecom_agent import config as config_mod
 from wecom_agent.config import DIAG_DIR, Config
 from wecom_agent.matching import find_title, match_title
 from wecom_agent.ui import (DEFAULT_WINDOW_SIZE, OcrLine, Rect, UIError, WeComDriver, auto_window_size,
-                            list_windows, screenshot, truncated_name)
+                            console_front, list_windows, screenshot, set_console_title, truncated_name)
+
+TITLE = "企业微信发送程序 · 校准"
+GROUP_WAIT = 15  # 第 3 步切到企业微信后，留给人点开群的秒数
 
 
-def _ask_position(driver: WeComDriver, what: str, seconds: int = 5) -> tuple[int, int]:
-    input(f"\n准备好后按回车：企业微信会自动切到最前面，然后在 {seconds} 秒内把鼠标移到【{what}】上并停住（不要点击）…")
-    try:
-        driver.window()  # 按回车后这个黑色窗口在最前面，会挡住企业微信：替人把企业微信切到前面
-    except UIError as exc:
-        print(f"  没能把企业微信切到前面（{exc}），请自己点一下企业微信右边聊天记录的空白处")
+def _ask(prompt: str) -> str:
+    """要人按回车或输入之前，先把这个黑色窗口切回最前面（企业微信铺满屏幕时会把它盖住）。"""
+    console_front(TITLE)
+    return input(prompt)
+
+
+def _countdown(seconds: int) -> None:
     for i in range(seconds, 0, -1):
         print(f"  {i}…", flush=True)
         time.sleep(1)
+
+
+def _ask_position(driver: WeComDriver, what: str, seconds: int = 5) -> tuple[int, int]:
+    _ask(f"\n准备好后按回车：企业微信会自动切到最前面，然后在 {seconds} 秒内把鼠标移到【{what}】上并停住（不要点击）…")
+    _wecom_front(driver)
+    _countdown(seconds)
     x, y = driver.gui.position()
+    console_front(TITLE)
     print(f"  已记录位置 ({x}, {y})")
     return x, y
+
+
+def _wecom_front(driver: WeComDriver) -> None:
+    try:
+        driver.window()  # 按回车后这个黑色窗口在最前面，会挡住企业微信：替人把企业微信切到前面
+    except UIError as exc:
+        print(f"  没能把企业微信切到前面（{exc}），请自己点一下屏幕最下面任务栏里的企业微信")
 
 
 def _frac(rect: Rect, x: int, y: int) -> tuple[float, float]:
@@ -60,11 +78,20 @@ def _dump_diagnostics(driver: WeComDriver, rect: Rect, lines: list[OcrLine] | No
 
 
 def run(cfg: Config) -> bool:
+    set_console_title(TITLE)
+    try:
+        return _run(cfg)
+    finally:
+        console_front(TITLE)  # 最后的结果（校准完成或哪里没通过）要让人看得到
+
+
+def _run(cfg: Config) -> bool:
     ui = cfg.ui
     driver = WeComDriver(ui)
     print("=" * 60)
     print("企业微信发送程序 · 校准")
-    print("校准过程中请不要移动或缩放企业微信窗口。如果这个黑色窗口挡住了企业微信，先把它拖到旁边。")
+    print("校准过程中请不要移动或缩放企业微信窗口。企业微信可能会铺满屏幕；"
+          "需要你按回车或输入的时候，程序会自己把这个黑色窗口切回前面。")
     print("=" * 60)
 
     # 窗口大小没有手动改过时，按这台电脑的屏幕缩放比例自动选（缩放 200% 的屏幕上默认大小太窄）
@@ -78,12 +105,15 @@ def run(cfg: Config) -> bool:
     rect = driver.window()
     ui.search_x, ui.search_y = _frac(rect, *_ask_position(driver, "搜索框"))
 
-    print("\n第 3 步：请在企业微信里手动点开一个群（建议用专门建的测试群），然后点屏幕最下面任务栏里的这个黑色窗口回到这里。")
-    input("点开群后按回车…")
+    print(f"\n第 3 步：按回车后企业微信会切到前面，请在 {GROUP_WAIT} 秒内点开一个群（建议用专门建的测试群），"
+          "然后等着，程序会自己回到这里。")
+    _ask("准备好后按回车…")
+    _wecom_front(driver)
+    _countdown(GROUP_WAIT)
     rect = driver.window()
     ui.input_x, ui.input_y = _frac(rect, *_ask_position(driver, "聊天输入框（打字的地方）"))
 
-    name = input("\n第 4 步：请输入刚才点开的群的名字（和企业微信里显示的一字不差）：").strip()
+    name = _ask("\n第 4 步：请输入刚才点开的群的名字（和企业微信里显示的一字不差）：").strip()
     if any(ch.isspace() for ch in name):
         print("  注意：群名里有空格。截屏识字经常认不出空格，这个群可能核对不过；建议换一个名字里没有空格的群来校准。")
     rect = driver.window()

@@ -464,6 +464,54 @@ def _foreground(hwnd: int) -> bool:
             return False
 
 
+def set_console_title(title: str) -> None:
+    """给运行本程序的黑色窗口起个名字，之后靠它把窗口找回来（见 console_front）。"""
+    if sys.platform == "win32":
+        ctypes.WinDLL("kernel32").SetConsoleTitleW(title)
+
+
+def disable_quick_edit() -> None:
+    """关掉黑色窗口的「快速编辑」。
+
+    开着时在窗口文字上点一下鼠标就进入选字状态（标题前多出「选择」），程序随即暂停，按回车只会退出选字：
+    12-03 虚拟机校准时就这样「按回车没反应」。发送程序的窗口被人误点也会在打印日志时卡住、不再发送。
+    """
+    if sys.platform != "win32":
+        return
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    handle = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+    mode = wintypes.DWORD()
+    if handle and kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        # 去掉 ENABLE_QUICK_EDIT_MODE；要带上 ENABLE_EXTENDED_FLAGS 这个改动才生效
+        kernel32.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)
+
+
+def console_front(title: str) -> bool:
+    """把运行本程序的黑色窗口切回最前面。
+
+    小屏幕上企业微信几乎铺满整个屏幕，切到前面后会把黑色窗口整个盖住，人按的回车、输入的群名会进企业微信
+    （虚拟机上 12-03 校准时「按回车没反应」）。所以每次要人按回车或输入之前先调这个。
+    老式控制台的窗口就是 GetConsoleWindow；Windows 终端里 GetConsoleWindow 是个看不见的替身窗口，
+    要按标题（set_console_title 起的名字）找它真正的窗口。
+    """
+    if sys.platform != "win32":
+        return False
+    found: list[int] = []
+
+    def callback(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and title in _text(user32.GetWindowTextW, hwnd):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(callback), 0)
+    console = ctypes.WinDLL("kernel32").GetConsoleWindow()
+    for hwnd in found + ([console] if console else []):
+        if _foreground(hwnd):
+            return True
+    return False
+
+
 def _window_rect(hwnd: int) -> tuple[int, int, int, int]:
     r = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(r))
