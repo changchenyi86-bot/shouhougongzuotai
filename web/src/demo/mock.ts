@@ -1182,12 +1182,14 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       .map(summary)
       .filter((g) =>
         view === "todo"
-          ? g.pending_count > 0
+          // 待处理：分给我、没结束的会话都在（回完了也在，等结束）；管理员另外看所有有待处理消息的群
+          ? (g.conversation_open && g.assignee?.id === ME.id) || (g.pending_count > 0 && (ME.role === "admin" || !g.conversation_open))
           : view === "unassigned"
             ? g.conversation_open && !g.assignee
             : true,
       )
-      .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at));
+      .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
+      .sort((a, b) => (view === "todo" ? Number(a.pending_count === 0) - Number(b.pending_count === 0) : 0));
   }
 
   if (path === "groups/name" && method === "PUT") {
