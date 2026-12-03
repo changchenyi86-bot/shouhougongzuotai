@@ -37,6 +37,7 @@ import CustomerCard from "./CustomerCard";
 import { ImageGallery } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
+import { MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import { MentionText } from "./Mentions";
@@ -1432,6 +1433,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                                 title={`引用这条消息回复，发到群里会显示成${CHANNEL_LABEL[target.channel]}的引用`}
                                 onClick={() => quoteMessage(m, suggestion)}
                               >
+                                <MessageSquareQuote aria-hidden strokeWidth={2} />
                                 引用
                               </button>
                             )}
