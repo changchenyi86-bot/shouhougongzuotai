@@ -18,7 +18,7 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import (find_file_name, find_text_block, find_title, match_title, message_text, normalize,
+from wecom_agent.matching import (find_file_name, find_text_block, find_title, match_title, match_truncated, message_text, normalize,
                                   quote_target)
 from wecom_agent.mention import Mention
 from wecom_agent.runner import RecallResult, SendResult
@@ -753,6 +753,7 @@ class WeComDriver:
         self._result_texts: list[str] = []
         self._result_lines: list[OcrLine] = []
         self._in_popup = False  # 这次的搜索结果是不是在搜索下拉面板里找的
+        self._truncated_hit = False  # 这次认的搜索结果是不是群名显示不全、按开头一截认的
         self._search_moved = True  # 输入群名后搜索区有没有过变化
         self._recall_seen: list[OcrLine] = []  # 找消息（撤回、引用）时最后一屏识别到的文字（没找到时写进日志）
         self._pages_seen: list[str] = []  # 找消息时每一屏从哪条到哪条（没找到时写进日志，看翻屏有没有漏）
@@ -1064,11 +1065,15 @@ class WeComDriver:
 
         def is_result(line: OcrLine) -> bool:
             cx, cy = line.center
-            return (bool(match_title(line.text, name, exact_name=True))
-                    and not (line.y0 - 4 <= sy <= line.y1 + 4)  # 搜索框里就是刚输入的群名
+            return (not (line.y0 - 4 <= sy <= line.y1 + 4)  # 搜索框里就是刚输入的群名
                     and not (hx0 <= cx <= hx1 and hy0 <= cy <= hy1))  # 当前打开的聊天标题
 
-        return [line for line in lines if is_result(line)]
+        shown = [line for line in lines if is_result(line)]
+        hits = [line for line in shown if match_title(line.text, name, exact_name=True)]
+        # 搜索面板宽度固定，长群名会被省略号截断：没有一字不差的结果时，认开头一截对得上的。
+        # 点开后 _wait_header 还会逐字核对聊天标题，对不上就不发
+        self._truncated_hit = not hits
+        return hits or [line for line in shown if match_truncated(line.text, name)]
 
     def _settled_results(self, rect: Rect, name: str, before) -> list[OcrLine]:
         """等搜索结果出齐，再识字找出和群名完全一样的结果。before 是输入群名之前的样子。
@@ -1159,7 +1164,12 @@ class WeComDriver:
             raise GroupNotFound(f"在企业微信里搜不到群「{name}」（这个号可能不在这个群里，或群名改了），未发送")
         if len(hits) > 1:
             self._search_failed()
+            if self._truncated_hit:
+                raise GroupAmbiguous(f"搜索「{name}」有 {len(hits)} 个结果群名显示不全、开头都和它一样，"
+                                     "无法确定是哪个群，未发送")
             raise GroupAmbiguous(f"搜索「{name}」有 {len(hits)} 个同名结果，无法确定是哪个群，未发送")
+        if self._truncated_hit:
+            self._notes.append(f"搜索结果里群名显示不全（「{hits[0].text}」），按开头一截点开后核对聊天标题")
         popups = self._popups()
         self.gui.click(*hits[0].center)
         try:

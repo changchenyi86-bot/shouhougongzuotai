@@ -37,6 +37,8 @@ class FakeChat:
         self.input_broken = False
         self.send_broken = False
         self.switch_before_send = None
+        self.truncate_at = None  # 搜索结果里群名超过这么多字就显示成「开头一截 + 省略号」
+        self.ellipsis = "…"
         self.seq = 0  # 剪贴板修改次数
         self.popup = None  # 搜索下拉面板在屏幕上的位置；None = 这个版本没有单独的面板
         self.list_rows: list[OcrLine] = []  # 左侧会话列表里、没被搜索面板盖住的行
@@ -137,7 +139,9 @@ class FakeChat:
                         self.stray_on_click -= 1
                         self.stray = {77: ("SearchWnd", (300, 0, 1000, 800))}
                         return
-                    self.current, self.focus = line.text.split("(")[0], None
+                    shown = line.text.split("(")[0]
+                    self.current = next((g for g in self.groups if self._shown(g) == shown), shown)
+                    self.focus = None
                     self.chat_selected = None
         self.selected = False
 
@@ -243,9 +247,14 @@ class FakeChat:
         elif self.focus == "input":
             self.inputs[self.current] = text
 
+    def _shown(self, group):
+        if self.truncate_at and len(group) > self.truncate_at:
+            return group[:self.truncate_at] + self.ellipsis
+        return group
+
     def result_lines(self):
         hits = [g for g in self.groups if self.search and self.search in g]
-        label = {g: g + (f"({self.groups[g]})" if self.groups[g] else "") for g in hits}
+        label = {g: self._shown(g) + (f"({self.groups[g]})" if self.groups[g] else "") for g in hits}
         return [OcrLine(label[g], 20, 100 + 40 * i, 200, 120 + 40 * i) for i, g in enumerate(hits)]
 
     def frame(self, box):
@@ -793,8 +802,8 @@ def test_hopeless_failures_tell_workbench_not_to_retry(chat, monkeypatch):
     monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("同名群(3)", 20, 100, 200, 120),
                                                         OcrLine("同名群(5)", 20, 140, 200, 160)])
     assert chat.driver.send("同名群", "回复").reason == "ambiguous_group"
-    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数项…", 20, 100, 200, 120)])
-    assert chat.driver.send("某客户-有数项目群", "回复").reason == "name_truncated"
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数项", 20, 100, 200, 120)])
+    assert chat.driver.send("某客户-有数项目群", "回复").reason == "name_truncated"  # 识字漏了省略号：认不出
 
 
 def test_person_with_same_name_rejected(chat):
@@ -922,11 +931,50 @@ def test_file_paste_failed_reports_progress(chat, monkeypatch):
 
 
 def test_truncated_search_result_explained(chat, monkeypatch):
-    # 窗口太窄时企业微信把长群名截断成「前半截…」：不能点，但要把原因说清楚
-    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数项...", 20, 100, 200, 120)])
+    # 识字漏掉了省略号、只剩开头一截：看不出是不是截断，不点，但要把原因说清楚
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数项", 20, 100, 200, 120)])
     r = chat.driver.send("某客户-有数项目群", "回复")
     assert not r.ok and "显示不全" in r.error and "window_width" in r.error
     assert chat.sent == [] and chat.current == "别的群"
+
+
+@pytest.mark.parametrize("ellipsis", ["…", "...", "台"])  # 真机 12-03：省略号被认成了「台」
+def test_truncated_search_result_opened_then_title_checked(chat, ellipsis):
+    # 搜索面板宽度固定，长群名显示成「开头一截…」：点开它，再逐字核对聊天标题
+    del chat.groups["某客户-有数项目群二期"]
+    chat.truncate_at, chat.ellipsis = 6, ellipsis
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.ok and chat.sent == [("某客户-有数项目群", "回复")]
+    assert any("显示不全" in note for note in chat.driver._notes)
+
+
+def test_truncated_result_of_another_group_not_sent(chat, monkeypatch):
+    # 开头一截对得上、点开却是别的群（要发的群这个号搜不到）：标题核对不过，不发
+    chat.groups = {"某客户-有数项目群二期": 8}
+    chat.truncate_at = 6
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and r.nothing_sent and chat.sent == []
+    assert chat.current == "某客户-有数项目群二期"
+
+
+def test_two_truncated_results_ambiguous(chat):
+    chat.truncate_at = 6  # 「某客户-有数项目群」「…二期」都显示成「某客户-有数…」
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.reason == "ambiguous_group" and "显示不全" in r.error and chat.sent == []
+
+
+def test_match_truncated():
+    from wecom_agent.matching import match_truncated
+    name = "测试1群-外部客户两个员工账号"
+    head = "测试1群-外部客户两个员工"
+    assert match_truncated("测试1群-外部客户两个员工台（9）外部", name) == head  # 省略号认成了「台」
+    assert match_truncated("测试1群-外部客户两个员工…(9)外部", name) == head
+    assert match_truncated("测试1群-外部客户两个员工...", name) == head
+    assert match_truncated(name + "(9)", name) is None  # 完整的群名走逐字核对
+    assert match_truncated("测试1群-外部客户两个员工", name) is None  # 看不出截断：可能是名字更短的另一个群
+    assert match_truncated(name + "2", name) is None
+    assert match_truncated("测试2群-外部客户两个员工…", name) is None
+    assert match_truncated("测试1群…", name) is None  # 太短
 
 
 def test_truncated_name_only_matches_real_prefix():

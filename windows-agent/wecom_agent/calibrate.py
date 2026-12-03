@@ -9,7 +9,7 @@ import time
 
 from wecom_agent import config as config_mod
 from wecom_agent.config import DIAG_DIR, Config
-from wecom_agent.matching import find_title, match_title
+from wecom_agent.matching import find_title, match_title, match_truncated
 from wecom_agent.ui import (DEFAULT_WINDOW_SIZE, OcrLine, Rect, UIError, WeComDriver, auto_window_size,
                             console_front, list_windows, screenshot, set_console_title, truncated_name)
 
@@ -148,9 +148,11 @@ def _run(cfg: Config) -> bool:
     lines = driver.ocr.read(full)
     hx0, hy0, hx1, hy1 = rect.box(ui.header_left, ui.header_top, ui.header_right, ui.header_bottom)
     _, sy = rect.point(ui.search_x, ui.search_y)
-    hits = [ln for ln in lines if match_title(ln.text, name, exact_name=True)
-            and not (ln.y0 - 4 <= sy <= ln.y1 + 4)  # 搜索框本身
-            and not (hx0 <= ln.center[0] <= hx1 and hy0 <= ln.center[1] <= hy1)]  # 聊天标题
+    shown = [ln for ln in lines if not (ln.y0 - 4 <= sy <= ln.y1 + 4)  # 搜索框本身
+             and not (hx0 <= ln.center[0] <= hx1 and hy0 <= ln.center[1] <= hy1)]  # 聊天标题
+    # 搜索面板宽度固定，长群名会显示不全：没有一字不差的，就认开头一截对得上的（发送时点开后还会核对标题）
+    hits = ([ln for ln in shown if match_title(ln.text, name, exact_name=True)]
+            or [ln for ln in shown if match_truncated(ln.text, name)])
     driver._keys("esc")
     if not hits:
         _dump_diagnostics(driver, rect, lines)

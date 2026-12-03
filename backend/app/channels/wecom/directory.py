@@ -11,6 +11,8 @@ log = logging.getLogger(__name__)
 
 API = "https://qyapi.weixin.qq.com/cgi-bin"
 MEMBER_RECHECK = 600  # 发消息的人不在缓存的成员名单里（刚进群）时，同一个群最多每 10 分钟重查一次
+# 发送前要查的号不在缓存的名单里时，名单超过这么多秒就重查：号可能是刚拉进群的（12-03 新群被误判成不在群里）
+MEMBER_REFRESH = 60
 # 两个接口都说群 id 无效（如联调假数据、已解散的群）：重试也查不到，按查询成功一样缓存 1 天，免得每 10 分钟报一次错
 INVALID_ID_ERRCODES = {"externalcontact/groupchat/get": {40050}, "msgaudit/groupchat/get": {301039}}
 
@@ -78,8 +80,9 @@ class GroupDirectory:
         """群成员 userid → 群里显示的名字。缓存超过 10 分钟就重查，刚进群的人也能 @ 到。"""
         return self.lookup(room_id, max_age=MEMBER_RECHECK).members
 
-    def member_ids(self, room_id: str) -> set[str]:
-        return self.lookup(room_id, max_age=MEMBER_RECHECK).member_ids
+    def member_ids(self, room_id: str, fresh: bool = False) -> set[str]:
+        """fresh：要查的人不在缓存的名单里时用，名单超过 1 分钟就重查一次。"""
+        return self.lookup(room_id, max_age=MEMBER_REFRESH if fresh else MEMBER_RECHECK).member_ids
 
     def _post(self, tokens: _TokenCache, path: str, body: dict, client: httpx.Client | None = None,
               invalid: list[str] | None = None) -> dict | None:

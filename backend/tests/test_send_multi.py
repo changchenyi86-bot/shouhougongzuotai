@@ -13,7 +13,7 @@ from tests.test_sending import AUTH, GROUP, _adopt_send, _claim, _msg, _online, 
 def multi(client, monkeypatch):
     monkeypatch.setattr(settings, 'send_agent_token', 'test-token')
     monkeypatch.setattr(settings, 'send_min_interval_seconds', 0)
-    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userA', 'userB'})
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: {'userA', 'userB'})
     for agent in ('A', 'B'):
         _online(client, agent=agent)
         assert client.patch(f'/api/send/agents/{agent}', json={'account_id': 'user' + agent}).status_code == 200
@@ -50,12 +50,12 @@ def send(c, n=1, **kwargs):
 
 
 def test_directory_and_independent_throttle(multi, monkeypatch):
-    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userA'})
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: {'userA'})
     monkeypatch.setattr(settings, 'send_min_interval_seconds', 30)
     assert send(multi)[0].status_code == 200
     assert _claim(multi, 'B')['task'] is None
     assert _claim(multi, 'A')['task'] is not None
-    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userB'})
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: {'userB'})
     assert send(multi, 2)[0].status_code == 200
     assert _claim(multi, 'B')['task'] is not None
 
@@ -67,7 +67,7 @@ def test_team_and_absent_team_fallback(multi, monkeypatch):
     assert send(multi)[0].json()['suggestion']['send_agent'] == 'A'
     my_team(mid)
     assert send(multi, 2)[0].json()['suggestion']['send_agent'] == 'B'
-    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: {'userA'})
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: {'userA'})
     assert send(multi, 3)[0].json()['suggestion']['send_agent'] == 'A'
 
 
@@ -109,7 +109,7 @@ def test_safe_and_unsafe_failure(multi):
 
 
 def test_group_not_found(multi, monkeypatch):
-    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: set())  # 查不到成员名单时，以发送程序的回报为准
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: set())  # 查不到成员名单时，以发送程序的回报为准
     assert send(multi)[0].status_code == 200
     task = _claim(multi, 'A')['task']
     result = multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
@@ -139,7 +139,7 @@ def test_not_found_overruled_by_directory_or_later_message(multi, monkeypatch):
     offline('B')
     assert send(multi, 2)[0].json()['suggestion']['send_agent'] == 'A'
     # 名单里没有、之后也没在群里说过话：不算
-    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: set())
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: set())
     assert _members(multi)['A'] is False
     # 之后会话存档里这个号在群里说话了：又算在群里
     later = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
@@ -171,7 +171,7 @@ def test_wecom_unavailable_switches_agent_without_marking_not_member(multi):
 
 
 def test_learn_and_admin_override(multi, monkeypatch):
-    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: set())
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: set())
     multi.patch('/api/send/agents/A', json={'account_id': None})
     assert send(multi)[0].status_code == 200
     task = _claim(multi, 'A')['task']
@@ -277,3 +277,44 @@ def test_group_not_found_does_not_automatically_switch_teams(multi, monkeypatch)
     assert _claim(multi, 'B')['task'] is None
     with db.SessionLocal() as s:
         assert '可以改用 B' in s.get(SendTask, uuid.UUID(task['id'])).error
+
+
+def test_directory_refreshed_when_account_missing(multi, monkeypatch):
+    """缓存的成员名单是号进群前查的（新群）：查不到这个号时再查一次最新的，不直接判成不在群里。"""
+    calls = []
+
+    def member_ids(channel, group_id, fresh=False):
+        calls.append(fresh)
+        return {'userA', 'userB'} if fresh else {'userB'}
+
+    monkeypatch.setattr(send_queue, '_directory_member_ids', member_ids)
+    assert _members(multi)['A'] is True
+    assert True in calls
+
+
+def test_route_message_names_accounts_outside_group(multi, monkeypatch):
+    """只剩「不知道在不在群里」的号又不在线时，说清楚另一个号是不在成员名单里，不说成都不在线。"""
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: {'userB', 'someone'})
+    with db.SessionLocal() as s:
+        s.get(SendAgent, 'B').account_id = None
+        s.commit()
+    offline('B')
+    message = multi.get('/api/send/route', params={'channel': 'wecom', 'group_id': GROUP['group_id']}).json()['message']
+    assert message.startswith('还没确认在这个群里的发送号 B 不在线；A 不在这个群的成员名单里')
+    assert '都不在线' not in message
+
+
+def test_directory_fresh_member_ids_refetch_after_a_minute(monkeypatch):
+    from app.channels.wecom import directory as directory_mod
+    d = directory_mod.GroupDirectory('corp', 'archive', 'contact')
+    lists = [[{'userid': 'old'}], [{'userid': 'old'}, {'userid': 'new'}]]
+    d._post = lambda tokens, path, body, client=None, invalid=None: {'group_chat': {'member_list': lists[0]}}
+    now = [1000.0]
+    monkeypatch.setattr(directory_mod.time, 'time', lambda: now[0])
+    assert d.member_ids('room') == {'old'}
+    lists.pop(0)
+    now[0] += 30
+    assert d.member_ids('room', fresh=True) == {'old'}  # 不到 1 分钟不重查
+    now[0] += 31
+    assert d.member_ids('room') == {'old'}  # 平时 10 分钟内用缓存
+    assert d.member_ids('room', fresh=True) == {'old', 'new'}

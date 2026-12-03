@@ -1178,7 +1178,7 @@ function RouteChip({ route, admin, busy, onPick }: { route: SendRoute; admin: bo
   const sameTeam = route.accounts.filter((a) => a.member !== false && a.team_id === route.team_id);
   return (
     <span className={`send-route ${route.agent ? "" : "off"}`} title={[route.agent ? `由 ${route.agent.label} 发` : route.message, tip].filter(Boolean).join("\n")}>
-      {route.agent ? <>由 <b>{accountOf(route.agent.label)}</b> 发</> : route.confirm ? `${route.team_name ?? "本组"}的号不在线` : "群里的发送号都不在线"}
+      {route.agent ? <>由 <b>{accountOf(route.agent.label)}</b> 发</> : route.confirm ? `${route.team_name ?? "本组"}的号不在线` : inGroup.length ? "群里的发送号都不在线" : "没有能发这个群的号"}
       {admin && sameTeam.length > 1 && (
         <select
           aria-label="这个群的主发送号"
