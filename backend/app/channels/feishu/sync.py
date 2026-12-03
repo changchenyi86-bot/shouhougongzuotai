@@ -3,12 +3,12 @@ import time
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from app import db, ingest, send_queue
+from app import db, ingest, quotes, send_queue
 from app.channels.feishu import events, media
 from app.channels.feishu import client as clientmod
 from app.channels.feishu.directory import directory
 from app.config import settings
-from app.models import Channel, FeishuChat, Message, SendStatus, SendTask, SyncCursor
+from app.models import Channel, FeishuChat, Message, MessageType, SendStatus, SendTask, SyncCursor
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +29,12 @@ def receive(session, event):
     data = events.to_message_in(event, directory)
     if not data:
         return False
+    if message.get('parent_id') and data.msg_type == MessageType.TEXT:
+        # 群里的引用回复：飞书只给被引用消息的编号。按企业微信引用的写法拼在前面，会话页显示成引用、点一下能跳过去。
+        # 被引用的那条早于工作台收消息的范围（没收进来）时就不拼。
+        quoted = session.scalar(select(Message).where(Message.channel == Channel.FEISHU,
+                                                      Message.external_id == message['parent_id']))
+        data.content = quotes.with_prefix(quoted, data.content)
     msg, created = ingest.ingest(session, data)
     if created:
         from app.channels.feishu import listener
