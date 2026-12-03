@@ -48,21 +48,28 @@ export function parseQuote(content: string): ParsedQuote | null {
 
 const squash = (text: string) => text.replace(/\s+/g, "");
 
-/** 在已加载的聊天记录里找被引用的那条：按原话对（太长的只比开头），认得出名字的还要对上发的人，取最近的一条 */
+/**
+ * 在已加载的聊天记录里找被引用的那条：按原话对（太长的只比开头），取最近的一条。
+ * 认得出名字的先找名字也对得上的；引用里的名字（微信昵称）和群里显示的名字不一样时，再只按原话找。
+ */
 export function findQuoted(messages: Message[], q: { who: string | null; quoted: string }, before?: string): Message | null {
   const want = squash(q.quoted).replace(/…$/, "");
   if (!want) return null;
   const head = want.slice(0, 40);
+  const sameWho = (m: Message) =>
+    !q.who || !m.sender_name || m.sender_name.includes(q.who) || q.who.includes(m.sender_name);
   let found: Message | null = null;
+  let byText: Message | null = null;
   for (const m of messages) {
     if (before && m.sent_at > before) break;
     if (m.msg_type !== "text" || m.recalled_at) continue;
-    if (q.who && m.sender_name && !m.sender_name.includes(q.who) && !q.who.includes(m.sender_name)) continue;
     const own = parseQuote(m.content);
     const text = squash(own ? own.reply : m.content);
-    if (text === want || (want.length >= 6 && text.startsWith(head))) found = m;
+    if (text !== want && !(want.length >= 6 && text.startsWith(head))) continue;
+    byText = m;
+    if (sameWho(m)) found = m;
   }
-  return found;
+  return found ?? byText;
 }
 
 /** 一条消息的一句话摘要（和后台给的引用摘要一个口径） */
