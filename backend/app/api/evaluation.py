@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -85,7 +86,7 @@ async def import_set(name: str, file: UploadFile = File(...), me: Staff = Depend
     if not all(isinstance(r, dict) for r in records):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "每一题应是一个 JSON 对象")
     try:
-        counts = evaluate.import_cases(session, name, records, by=me.name)
+        counts = await run_in_threadpool(evaluate.import_cases, session, name, records, by=me.name)
     except EvalError as exc:
         session.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

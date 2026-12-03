@@ -328,3 +328,41 @@ def test_mark_group_as_no_customer(client, synced):
     card = _card(client, "wrJiaBI")
     assert card["link"] == {"customer": None, "source": "manual", "candidates": [], "updated_by": "李四"}
     assert card["profile"] is None and card["alerts"] == []
+
+
+def _task(name, product, role, who, status="in_progress", stage="非售前", due="2026-12-31 23:59:59"):
+    return {"customer_name": name, "product_type": product, "task_role": role, "assignee": who, "status": status,
+            "customer_stage": stage, "due_at": datetime.fromisoformat(due)}
+
+
+def test_task_sheet_is_the_source_for_people_and_maintenance(client, synced):
+    calls, state = synced
+    state["src"] = _source()
+    state["src"]["service_tasks"] = [
+        _task("甲方股份", "有数BI", "技术支持", "宋奔"),
+        _task("甲方股份", "有数BI", "技术支持", "宋奔", status="completed", due="2025-12-31 23:59:59"),
+        _task("乙方汽车", "数开平台", "技术支持", "曹俊", status="completed", due="2025-12-31 23:59:59"),
+        _task("丁方银行", "有数BI", "技术支持", "姜瑜", due="2044-01-01 23:59:59"),  # 任务表里的名字和售后系统不一样
+        _task("丙方快递", "知数", "技术支持", "唐已杰", stage="售前"),
+    ]
+    customers.sync_once()
+    with db.SessionLocal() as s:
+        p = s.get(CustomerProfile, "甲方股份")
+        bi, bd = p.maintenance
+        # 有数BI：任务表里有进行中的服务任务 → 在保，到期日取任务截止日
+        assert (bi["status"], bi["next_expire"], bi["source"]) == ("在保", "2026-12-31", "任务表")
+        # 数据中台：任务表里没有 → 用维保总览补
+        assert (bd["status"], bd["next_expire"], bd["source"]) == ("半过期", "2027-03-23", "维保总览")
+        envs = {e["product"]: e for e in p.environments}
+        # 技术支持以任务表为准；任务表里没有运维、没有数据中台的，用运维门户补
+        assert (envs["有数BI"]["tech_support"], envs["有数BI"]["tech_source"]) == ("宋奔", "任务表")
+        assert (envs["有数BI"]["ops_support"], envs["有数BI"]["ops_source"]) == ("胡耀民", "运维门户")
+        assert (envs["数据中台"]["tech_support"], envs["数据中台"]["tech_source"]) == ("楚展航", "运维门户")
+        ding = s.get(CustomerProfile, "某金科-丁方银行")  # 同一个群两边名字不同，任务表的数据归到售后系统的简称
+        assert ding.maintenance == [{"line": "BI", "label": "有数BI", "status": "在保", "structure": "长期服务任务",
+                                     "next_expire": None, "expire": None, "source": "任务表"}]
+        assert [e["tech_support"] for e in ding.environments] == ["姜瑜"]
+        assert s.get(CustomerProfile, "丙方快递").maintenance[0]["status"] == "售前"
+    # 任务表里没有进行中的服务任务、最后一个已经到期 → 只给内部看的提醒
+    assert _card(client, "wrYi")["alerts"] == ["数据中台维保过期：任务表里没有进行中的服务任务，最后一个任务 2025-12-31 到期"]
+    assert _card(client, "wrJia")["profile"]["maintenance"][0]["source"] == "任务表"

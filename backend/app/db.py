@@ -5,7 +5,11 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
 
-engine = create_engine(settings.database_url, pool_pre_ping=True)
+# 连接池默认只有 5+10=15 个连接，比 FastAPI 处理同步请求的线程（40 个）还少：连接被占满时，
+# 拿着连接的请求在等线程、占着线程的请求在等连接，后台整个卡死（12-03 18:13 白屏 10 分钟）。
+_pool = ({"pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow, "pool_timeout": settings.db_pool_timeout}
+         if settings.database_url.startswith("postgresql") else {})
+engine = create_engine(settings.database_url, pool_pre_ping=True, **_pool)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
