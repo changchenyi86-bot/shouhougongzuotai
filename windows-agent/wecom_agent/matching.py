@@ -66,31 +66,58 @@ def find_title(
     return None
 
 
-def _message_text(text: str) -> str:
+def message_text(text: str) -> str:
     # 表情等符号在截图识字中通常不存在，两边按同一口径去掉。
     return "".join(c for c in normalize(text) if not unicodedata.category(c).startswith(("S", "C")))
 
 
-def find_text_block(lines, content: str):
-    """找相邻识字行组成的消息，返回最下面匹配块的屏幕范围。"""
-    target = _message_text(content)
+def _visual_rows(lines):
+    """把识字结果按屏幕上的行排好：同一行（上下有一半以上重叠）的几段按从左到右拼起来。
+
+    识字有时把一行拆成几段，几段的上沿差一两个像素；直接按上沿排序会把后半段排到前半段前面。
+    """
+    rows: list[list] = []
+    for line in sorted(lines, key=lambda ln: ((ln.y0 + ln.y1) / 2, ln.x0)):
+        if rows:
+            row = rows[-1]
+            top, bottom = min(x.y0 for x in row), max(x.y1 for x in row)
+            overlap = min(bottom, line.y1) - max(top, line.y0)
+            if overlap >= 0.5 * min(bottom - top, line.y1 - line.y0):
+                row.append(line)
+                continue
+        rows.append([line])
+    return [sorted(row, key=lambda ln: ln.x0) for row in rows]
+
+
+def find_text_block(lines, content: str, *, reach_right: float | None = None):
+    """找相邻识字行组成的消息，返回最下面匹配块的屏幕范围。
+
+    reach_right：只认最右边伸到这个横坐标以右的块（自己发的消息靠右，长消息会占满宽度）。
+    """
+    target = message_text(content)
     if not target:
         return None
-    rows = sorted(lines, key=lambda line: (line.y0, line.x0))
+    rows = _visual_rows(lines)
     candidates = []
     for start in range(len(rows)):
-        block = []
-        for line in rows[start:]:
+        block: list = []
+        for row in rows[start:]:
             if block:
                 previous = block[-1]
-                height = max(previous.y1 - previous.y0, line.y1 - line.y0, 1)
-                if line.y0 - previous.y1 >= 1.6 * height:
+                height = max(max(x.y1 for x in previous) - min(x.y0 for x in previous),
+                             max(x.y1 for x in row) - min(x.y0 for x in row), 1)
+                if min(x.y0 for x in row) - max(x.y1 for x in previous) >= 1.6 * height:
                     break
-            block.append(line)
-            text = _message_text("".join(item.text for item in block))
+            block.append(row)
+            items = [item for r in block for item in r]
+            text = message_text("".join(item.text for item in items))
             if (text == target if len(target) <= 3 else SequenceMatcher(None, text, target).ratio() >= 0.8):
-                candidates.append((min(x.x0 for x in block), min(x.y0 for x in block),
-                                   max(x.x1 for x in block), max(x.y1 for x in block)))
+                box = (min(x.x0 for x in items), min(x.y0 for x in items),
+                       max(x.x1 for x in items), max(x.y1 for x in items))
+                if reach_right is None or box[2] >= reach_right:
+                    candidates.append(box)
+            if len(text) > 1.5 * len(target) + 10:
+                break  # 已经比要找的长很多了，再往下拼只会更不像
     return max(candidates, key=lambda box: (box[3], box[1])) if candidates else None
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import find_file_name, find_text_block, find_title, match_title, normalize
+from wecom_agent.matching import find_file_name, find_text_block, find_title, match_title, message_text, normalize
 from wecom_agent.mention import Mention
 from wecom_agent.runner import RecallResult, SendResult
 
@@ -49,6 +49,11 @@ AT_CLOSE_WAIT = 0.6  # 选中成员后最多等成员列表收起多少秒
 # 自己发的消息在右边：气泡靠右、文字在气泡里左对齐，所以每一行（包括多行消息最后那行短的）左边缘都离左边较远；
 # 别人的消息从左边头像旁开始（约消息区宽度的 5%~10%）。行（或图片）的左边缘在这个比例以右才算自己发的；真机可调
 OWN_LEFT = 0.15
+# 自己发的长消息会占满气泡最大宽度，每行左边缘可能越过 OWN_LEFT（真机 12-03：89 个字的回复撤回时「没找到」）；
+# 这时改认「最右边伸到消息区这个比例以右」的块。别人发的同样内容的长消息几乎不可能出现，
+# 万一认错了，右键菜单里也没有「撤回」，不会撤掉别人的消息。
+OWN_RIGHT = 0.70
+LONG_TEXT = 12  # 去掉空白、符号后至少这么多字才按长消息放宽
 MENU_ANCHORS = {"复制", "转发", "多选", "收藏", "删除", "引用", "另存为", "翻译", "回复"}  # 右键菜单里常见的项
 RECALL_TOOLBAR_HEIGHT = 0.06  # 输入框上方工具栏占窗口高度的比例；真机可调
 RECALL_IMAGE_SCORE = 0.85  # 图片匹配阈值；真机可调
@@ -78,6 +83,15 @@ class WeComUnavailable(UIError):
 
 class WindowBlocked(WeComUnavailable):
     """企业微信被别的程序的窗口挡住了（真机上出现过：POPO 盖在企业微信上面，点击和打字都进了 POPO）。"""
+
+
+class FocusLost(WindowBlocked):
+    """打字、粘贴前发现键盘在别的程序那里（真机 12-03：有人在发送电脑上用 POPO，@ 到一半键盘被抢走）。"""
+
+    def __init__(self, who: str):
+        super().__init__(f"键盘被「{who}」抢走了，未发送（这台电脑有人在用？请不要在发送电脑上用{who}，"
+                         "发送时也不要点别的窗口）")
+        self.who = who
 
 
 def failure_reason(exc: Exception) -> str | None:
@@ -460,6 +474,23 @@ def cover_at(win: Window, points: list[tuple[int, int]], topmost_only: bool = Fa
     return None
 
 
+def focus_owner(win: Window) -> str | None:
+    """键盘现在打给谁：是企业微信（含它自己的小窗口，如 @ 成员列表）返回 None，不是就返回那个程序的名字。
+
+    真机 12-03：打完 @ 成员列表一闪就没了，后面打的名字和粘贴的正文都没进企业微信——
+    这台电脑上有人在用 POPO，键盘被抢走了。打字、粘贴前看一下，不往别的程序里打字。
+    """
+    fg = user32.GetForegroundWindow()
+    if not fg:
+        return None
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+    if pid.value == win.pid:
+        return None
+    name, own = _process_name(pid.value), _process_name(win.pid)
+    return None if name.lower() == own.lower() else name
+
+
 _placed: dict[int, tuple[int, int, int, int]] = {}  # 窗口上次摆好后实际停在哪（企业微信不一定接受指定的大小）
 
 
@@ -640,6 +671,7 @@ class WeComDriver:
         self._result_lines: list[OcrLine] = []
         self._in_popup = False  # 这次的搜索结果是不是在搜索下拉面板里找的
         self._search_moved = True  # 输入群名后搜索区有没有过变化
+        self._recall_seen: list[OcrLine] = []  # 撤回找消息时最后一屏识别到的文字（没找到时写进日志）
         self._pressed = False
         self._ever_pressed = False  # 这次发送有没有按过发送键（没按过 = 肯定什么都没发出去）
         self._win: Window | None = None  # 上次找到的企业微信主窗口
@@ -757,6 +789,7 @@ class WeComDriver:
         和要发的文字一样才算通过（图片、文件：复制出了东西就说明输入框里有东西）。
         认不出是不是企业微信写的剪贴板时，退回原来的办法：等够时间，再用占位文字读一遍输入框。
         """
+        self._check_focus()  # 不往别的程序里粘贴（回复内容会出现在别人的聊天框里）
         seq = self.clip.sequence()
         started = time.monotonic()
         self._keys("ctrl+v")
@@ -1035,13 +1068,19 @@ class WeComDriver:
                            self.cfg.input_y - RECALL_TOOLBAR_HEIGHT)
             if self.cfg.recall_debug:
                 save_screen("recall-open")
+            # 消息区里滚轮、右键要落的几个位置：被别的程序（如 POPO）的窗口盖住时，看到的不是这个群的聊天
+            area = [((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), (box[0] + (box[2] - box[0]) // 4, box[3] - 10),
+                    (box[2] - (box[2] - box[0]) // 4, box[3] - 10), ((box[0] + box[2]) // 2, box[1] + 10)]
             for current, (kind, value, label) in enumerate(items):
                 # 每条从最新位置开始，避免上一次向上翻页后漏掉后发的消息。
+                self._ensure_front(rect, area)
                 self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
                 self._wheel(-RECALL_BOTTOM_NOTCHES)
                 time.sleep(0.15)
                 location = None
+                self._recall_seen = []
                 for page in range(4):
+                    self._ensure_front(rect, area)
                     frame = self._grab(box)[0]
                     location = self._locate_recall(box, frame, kind, value)
                     if location:
@@ -1051,11 +1090,16 @@ class WeComDriver:
                         time.sleep(0.2)
                 self._mark(f"查找{label}")
                 if not location:
+                    shot = save_screen("recall-notfound")
+                    log.warning("撤回时没找到%s；最后一屏消息区识别到：%s（截图 %s）", label,
+                                "；".join(f"{ln.text}@({ln.x0},{ln.y0},{ln.x1},{ln.y1})" for ln in self._recall_seen)
+                                or "没有文字", shot)
                     failures.append((label, "聊天里没找到", "not_found"))
                     continue
                 self.verify_header(rect, group_name)
-                before = self._popups()
                 x, y = (location[0] + location[2]) // 2, (location[1] + location[3]) // 2
+                self._ensure_front(rect, [(x, y)])  # 右键之前确认这里露出来的是企业微信
+                before = self._popups()
                 self.gui.rightClick(x, y)
                 # 右键菜单一般是单独的小窗口；万一这个版本画在主窗口里，就只看点击点周围（下面要认出菜单项才会点）
                 popup = self._wait_popup(before, 1.0)
@@ -1172,9 +1216,15 @@ class WeComDriver:
         if kind == "图片":
             return self._locate_image(box, frame, value)
         lines = self.ocr.read(box, image=frame)
-        threshold = box[0] + OWN_LEFT * (box[2] - box[0])
-        own = [ln for ln in lines if ln.x0 >= threshold]
-        return find_text_block(own, value) if kind == "文字" else find_file_name(own, value.name)
+        self._recall_seen = lines
+        width = box[2] - box[0]
+        own = [ln for ln in lines if ln.x0 >= box[0] + OWN_LEFT * width]
+        if kind != "文字":
+            return find_file_name(own, value.name)
+        found = find_text_block(own, value)
+        if found is None and len(message_text(value)) >= LONG_TEXT:
+            found = find_text_block(lines, value, reach_right=box[0] + OWN_RIGHT * width)
+        return found
 
     def _locate_image(self, box, frame, path):
         """仅在消息区右侧对图片缩略图做多尺度匹配。"""
@@ -1256,6 +1306,11 @@ class WeComDriver:
         except UIError:
             self._clear_input(ix, iy)
             raise
+        if self._win is not None and focus_owner(self._win):
+            # 发送键不能按进别的程序（会替用这台电脑的人发出他打了一半的消息）：切回企业微信再看一次
+            time.sleep(COVER_RECHECK)
+            _foreground(self._win.hwnd)
+            self._check_focus()
         self._pressed = self._ever_pressed = True
         self._keys(self.cfg.send_key)
         return pane
@@ -1294,10 +1349,21 @@ class WeComDriver:
             return
         self._ensure_front(rect, [(ix, iy)])  # 粘贴前确认输入框上面没有别的程序的窗口
         # 核对 1：回复确实进了输入框（而不是别处）
-        if at:
-            self._fill_with_mentions(rect, content, at, ix, iy)
-        else:
-            self._fill_plain(content, ix, iy)
+        kept = len(self._warnings)
+        for attempt in range(2):
+            try:
+                if at:
+                    self._fill_with_mentions(rect, content, at, ix, iy)
+                else:
+                    self._fill_plain(content, ix, iy)
+                break
+            except FocusLost as lost:
+                # 键盘被别的程序抢走了：把企业微信切回来、清空输入框，从头再填一次；切不回来或又被抢就不发
+                log.warning("填回复时键盘被「%s」抢走了（第 %d 次）", lost.who, attempt + 1)
+                if not self._refocus_and_clear(ix, iy) or attempt == 1:
+                    raise  # 第二次：能切回来就先清空输入框，不留填了一半的回复
+                del self._warnings[kept:]
+                self._notes.append("键盘被别的程序抢走过，清空后重填了一次")
         self._mark("填写并核对")
         # 核对 2：按发送键前再确认一次还是这个群
         before = self._press_send(rect, name, ix, iy)
@@ -1330,30 +1396,7 @@ class WeComDriver:
         names = [m.name for m in at]
         failed: list[str] = [f"「{m.name}」（回复里找不到「@{m.name}」）" for m in missing]
         real: list[str] = []
-        self.gui.click(ix, iy)
-        time.sleep(0.1)
-        after_at = False
-        for part in parts:
-            if isinstance(part, str):
-                # 企业微信 @ 完会自己加一个空格，回复里名字后面的空格就不再重复输入
-                if after_at and self._at_space:
-                    part = part.lstrip(" ")
-                after_at = False
-                if part:
-                    self.clip.set_text(part)
-                    time.sleep(PASTE_SETTLE)
-                    self._keys("ctrl+v")
-                continue
-            problem = self._mention(rect, part)
-            if problem:
-                failed.append(f"「{part.name}」（{problem}）")
-                after_at = False
-                continue
-            real.append(part.name)
-            after_at = True
-            if self._at_space is None:
-                self._at_space = bool(re.search(r"\s$", self._input_now()))
-                log.info("企业微信 @ 完一个人后%s自动加空格", "会" if self._at_space else "不会")
+        self._fill_parts(rect, parts, failed, real, ix, iy)
         got = self._input_now()
         if getattr(self.cfg, "mention_debug", False):
             try:
@@ -1373,6 +1416,58 @@ class WeComDriver:
             log.info("已在企业微信里 @：%s", "、".join(real))
         if failed:
             self._warnings.append(f"{'、'.join(failed)}没 @ 上，按普通文字发出，对方收不到 @ 提醒")
+
+    def _fill_parts(self, rect: Rect, parts: list, failed: list[str], real: list[str], ix: int, iy: int) -> None:
+        """按顺序填：文字粘贴，要 @ 的人走 _mention。每一步前看键盘还在不在企业微信。"""
+        self.gui.click(ix, iy)
+        time.sleep(0.1)
+        after_at = False
+        for part in parts:
+            self._check_focus()
+            if isinstance(part, str):
+                # 企业微信 @ 完会自己加一个空格，回复里名字后面的空格就不再重复输入
+                if after_at and self._at_space:
+                    part = part.lstrip(" ")
+                after_at = False
+                if part:
+                    self.clip.set_text(part)
+                    time.sleep(PASTE_SETTLE)
+                    self._check_focus()
+                    self._keys("ctrl+v")
+                continue
+            problem = self._mention(rect, part)
+            if problem:
+                failed.append(f"「{part.name}」（{problem}）")
+                after_at = False
+                continue
+            real.append(part.name)
+            after_at = True
+            if self._at_space is None:
+                self._at_space = bool(re.search(r"\s$", self._input_now()))
+                log.info("企业微信 @ 完一个人后%s自动加空格", "会" if self._at_space else "不会")
+        self._check_focus()
+
+    def _refocus_and_clear(self, ix: int, iy: int) -> bool:
+        """键盘被抢走后：把企业微信切回前台、清空输入框（不留填了一半的回复）。
+
+        切不回来（输入框被别的窗口挡住、或者点了以后键盘还在别的程序）就什么都不按，返回 False。
+        """
+        time.sleep(COVER_RECHECK)
+        _foreground(self._win.hwnd)
+        if cover_at(self._win, [(ix, iy)]):
+            return False
+        self.gui.click(ix, iy)
+        time.sleep(0.1)
+        if focus_owner(self._win):
+            return False
+        self._keys("ctrl+a")
+        self._keys("delete")
+        return True
+
+    def _check_focus(self) -> None:
+        """打字、粘贴前看键盘是不是还在企业微信；不在就停下（不往别的程序里打字）。"""
+        if self._win is not None and (who := focus_owner(self._win)):
+            raise FocusLost(who)
 
     def _input_now(self, timeout: float = 1.0) -> str:
         """全选、复制输入框现在的内容。不先动剪贴板，所以前面还没处理完的粘贴不会被打乱。
@@ -1424,6 +1519,7 @@ class WeComDriver:
         """
         ways = [self._at_keys] if self._at_keys else ["unicode", "shift2"]
         for way in ways:
+            self._check_focus()
             before = self._popups()
             if way == "unicode":
                 type_unicode("@")
@@ -1437,6 +1533,7 @@ class WeComDriver:
                 return popup
             if way != ways[-1]:
                 # 没弹出：删掉刚打的 @（确实打进去了才删），换一种按键再试
+                self._check_focus()
                 if self._input_now().endswith("@"):
                     self._keys("backspace")
         return None
@@ -1469,13 +1566,16 @@ class WeComDriver:
         query = mentions.query_of(m.name)
         pane = self._pane_box(rect)
         pane_before = self._grab(pane)[0]  # 打 @ 之前聊天区的样子：认不出成员列表窗口时，靠画面变化找它
+        self._check_focus()
         popup = self._type_at()
         if popup is None:
             self._debug_shot("mention-nopopup")
+            self._check_focus()
             type_unicode(m.name)  # 名字按普通文字补上
             return "企业微信没有弹出成员列表"
         hwnds, cls = popup
         before = self._grab(pane)[0]
+        self._check_focus()
         type_unicode(query)
         self._wait_filtered(pane, before)
         whole = self._results_box(rect)
@@ -1501,9 +1601,11 @@ class WeComDriver:
                  "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines) or "没有识别到文字")
         self._debug_shot("mention-list")
         if index is None:
+            self._check_focus()  # 成员列表一闪就没、什么都没认出来：多半是键盘被抢走了
             self._close_popup(hwnds)
             type_unicode(m.name[len(query):])
             return why
+        self._check_focus()
         self.gui.click(*lines[index].center)
         deadline = time.monotonic() + AT_CLOSE_WAIT
         while popup_box(hwnds) is not None and time.monotonic() < deadline:
