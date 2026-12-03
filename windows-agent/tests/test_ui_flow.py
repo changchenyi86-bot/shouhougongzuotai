@@ -62,9 +62,11 @@ class FakeChat:
         # 引用：各群输入框上引用着的消息；点「引用」没反应；去掉引用要按的键；发出的引用回复
         self.quoted: dict[str, dict] = {}
         self.quote_broken = False
-        self.drop_by = "backspace"
+        self.drop_by = "delete"  # 真机：全选、删除会把引用条一起删掉
         self.quote_sent: list[tuple[str, str, str]] = []
         self.menu_quote = True  # 右键菜单里有没有「引用」
+        self.quote_delay = 0  # 点「引用」后输入框要看几次才出现引用条（真机要一秒多）
+        self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
 
     # 鼠标键盘
     def refocus(self):
@@ -84,8 +86,11 @@ class FakeChat:
                         self.recall_order.append(message["value"])
                         message.update(kind="系统", value="你撤回了一条消息")
                     if line.text == "引用" and not self.quote_broken:
-                        self.quoted[self.current] = self.recall_menu
+                        message = self.recall_menu
+                        self.quoted[self.current] = message
                         self.focus = "input"
+                        if not message.get("own", True):  # 引用别人的消息：企业微信自动在输入框里 @ 他
+                            self.inputs[self.current] = "@" + message.get("sender", "") + self.at_space
                     self.recall_menu = None
                     return
         if self.at_query is not None:
@@ -129,6 +134,8 @@ class FakeChat:
             self.inputs[self.current] = "" if self.selected else text[:-1]
         if key == "delete" and self.selected:
             self._set("")
+            if self.focus == "input" and self.drop_by == "delete":
+                self.quoted.pop(self.current, None)
         if key == "enter" and self.focus == "input" and not self.send_broken:
             if self.switch_before_send:
                 self.current = self.switch_before_send
@@ -247,10 +254,11 @@ class FakeChat:
         return (770, 890) if own else (350, 470)
 
     def right_click(self, x, y):
-        for index, message in enumerate(self.messages.get(self.current, [])):
+        messages = self.messages.get(self.current, [])
+        for index, message in enumerate(messages):
             x0, x1 = self.span(message)
             if x0 <= x <= x1 and 150 + index * 70 <= y <= 200 + index * 70:
-                self.recall_menu = message
+                self.recall_menu = messages[index - 1] if self.wrong_neighbor and index else message
                 return
 
     def locate_image(self, box, frame, path):
@@ -272,9 +280,18 @@ class FakeChat:
             self.header_reads += 1
             count = self.groups.get(self.current)
             return [OcrLine(self.current + (f"({count})" if count else ""), 400, 20, 600, 40)]
-        if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：引用条
+        if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：引用条（只有原话）和自动加的「@名字」
             q = self.quoted.get(self.current)
-            return [OcrLine(f"{q.get('sender', '我')}：{q['value']}", 320, 640, 600, 660)] if q else []
+            if not q:
+                return []
+            if self.quote_delay:
+                self.quote_delay -= 1
+                return []
+            lines = [OcrLine(q["value"], 320, 640, 600, 660)]
+            text = self.inputs.get(self.current, "")
+            if isinstance(text, str) and text.startswith("@"):
+                lines.append(OcrLine(text.split(self.at_space)[0], 320, 680, 400, 700))
+            return lines
         if self.recall_menu is not None and box[0] >= 100 and box[1] != 80:
             return self.menu_lines()
         if box[0] == 300 and box[1] >= 80 and box[2] == 1000:
@@ -1201,119 +1218,167 @@ def quote_of(value, sender="张三", kind="text", own=False, **kw):
                  prefix=f"「{sender}：{value}」\n- - -\n", from_self=own, **kw)
 
 
+G2 = "某客户-有数项目群"
 CUSTOMER = {"kind": "文字", "value": "报表导出一直转圈", "own": False, "sender": "张三"}
+AT = "@张三 "  # 引用别人的消息时企业微信自动在输入框里加的 @
 
 
 def test_quote_native(chat):
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER), {"kind": "文字", "value": "我们看一下"}]
-    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
-    assert r.ok and r.quote_mode == "native" and not r.warning
-    assert chat.quote_sent == [("某客户-有数项目群", "请清理缓存后重试", "报表导出一直转圈")]
+    chat.messages[G2] = [dict(CUSTOMER), {"kind": "文字", "value": "我们看一下"}]
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "请清理缓存后重试", "报表导出一直转圈")]
     assert chat.recall_clicks == ["引用"] and not chat.quoted
 
 
-def test_quote_with_mentions(chat):
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+def test_quote_does_not_repeat_auto_at(chat):
+    # 回复开头本来就 @ 提问的客户：企业微信引用时已经 @ 了他，不再打一遍
+    chat.messages[G2] = [dict(CUSTOMER)]
     chat.members = ["张三@微信"]
     from wecom_agent.mention import Mention
-    r = chat.driver.send("某客户-有数项目群", "@张三 请清理缓存", mentions=[Mention("张三", "wechat")],
-                         quote=quote_of("报表导出一直转圈"))
-    assert r.ok and r.quote_mode == "native" and not r.warning, r.warning
-    assert chat.quote_sent and chat.picked == ["张三"]
+    r = chat.driver.send(G2, "@张三 请清理缓存", mentions=[Mention("张三", "wechat")], quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "请清理缓存", "报表导出一直转圈")] and chat.picked == []
+
+
+def test_quote_with_other_mention(chat):
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.members = ["张三@微信", "李四@微信"]
+    from wecom_agent.mention import Mention
+    r = chat.driver.send(G2, "@李四 帮忙看下", mentions=[Mention("李四", "wechat")], quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "@李四 帮忙看下", "报表导出一直转圈")] and chat.picked == ["李四"]
 
 
 def test_quote_own_message_picks_own_side(chat):
-    chat.messages["某客户-有数项目群"] = [{"kind": "文字", "value": "相同的话"},
-                                       {"kind": "文字", "value": "相同的话", "own": False, "sender": "张三"}]
-    r = chat.driver.send("某客户-有数项目群", "补充一下", quote=quote_of("相同的话", sender="我", own=True))
+    chat.messages[G2] = [{"kind": "文字", "value": "相同的话"},
+                         {"kind": "文字", "value": "相同的话", "own": False, "sender": "张三"}]
+    r = chat.driver.send(G2, "补充一下", quote=quote_of("相同的话", sender="我", own=True))
     assert r.ok and r.quote_mode == "native"
-    assert chat.quoted == {} and chat.quote_sent == [("某客户-有数项目群", "补充一下", "相同的话")]
-    assert chat.messages["某客户-有数项目群"][0].get("own", True)  # 引用的是右边自己发的那条
+    assert chat.quoted == {} and chat.quote_sent == [(G2, "补充一下", "相同的话")]  # 引用自己的不会自动 @
+
+
+def test_quote_strip_appears_late(chat):
+    # 真机 12-03：点「引用」后要一秒多引用条才出来
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.quote_delay = 3
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "请清理缓存后重试", "报表导出一直转圈")]
+
+
+def test_quote_wrong_message_is_dropped(chat):
+    # 右键点中了上面那一条：引用条上的原话对不上，去掉引用、改成在开头写明引用的话，绝不带着错的引用发出
+    chat.messages[G2] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
+                         {"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三"}]
+    chat.wrong_neighbor = True
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning
+    assert not chat.quote_sent and not chat.quoted
+    assert chat.sent == [(G2, "「张三：条形图怎么做」\n- - -\n选条形图组件即可")]
+
+
+def test_quote_short_text_must_match_exactly(chat):
+    # 聊天里只有差一个字的另一条：不当成要引用的那条
+    chat.messages[G2] = [{"kind": "文字", "value": "柱形图怎么做", "own": False, "sender": "张三"}]
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.ok and r.quote_mode == "text" and "没找到" in r.warning and chat.recall_clicks == []
+
+
+def test_quote_chat_moves_before_right_click(chat, monkeypatch):
+    # 找到以后、右键之前来了新消息（或还在滚动）：画面动了就停稳重新找，右键点的还是要引用的那条
+    chat.messages[G2] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
+                         {"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三"}]
+    def found_then_move(tag):
+        if tag == "quote-found":  # 刚找到，还没右键：上面多出一条，画面往下挪了一条
+            chat.messages[G2].insert(0, {"kind": "文字", "value": "早一点的消息", "own": False, "sender": "李四"})
+
+    monkeypatch.setattr(chat.driver, "_quote_shot", found_then_move)
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "选条形图组件即可", "条形图怎么做")]
 
 
 @pytest.mark.parametrize("setup,why", [
-    (lambda c: c.messages.__setitem__("某客户-有数项目群", []), "没找到"),
+    (lambda c: c.messages.__setitem__(G2, []), "没找到"),
     (lambda c: setattr(c, "menu_quote", False), "没认出「引用」"),
-    (lambda c: setattr(c, "quote_broken", True), "没有出现引用"),
+    (lambda c: setattr(c, "quote_broken", True), "没出现这条消息的引用"),
 ])
 def test_quote_falls_back_to_text(chat, setup, why):
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.messages[G2] = [dict(CUSTOMER)]
     setup(chat)
-    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
-    assert r.ok and r.quote_mode == "text" and why in r.warning
-    assert chat.sent == [("某客户-有数项目群", "「张三：报表导出一直转圈」\n- - -\n请清理缓存后重试")]
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "text" and why in r.warning, (r.error, r.warning)
+    assert chat.sent == [(G2, "「张三：报表导出一直转圈」\n- - -\n请清理缓存后重试")]
     assert not chat.quote_sent and not chat.quoted and chat.recall_menu is None
 
 
 def test_quote_not_sent_drops_quote(chat):
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.messages[G2] = [dict(CUSTOMER)]
     chat.input_broken = True
-    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
     assert not r.ok and r.nothing_sent and "没能把回复填进" in r.error
     assert not chat.quoted and not chat.sent  # 引用已去掉，不会带到下一条回复上
 
 
 def test_quote_left_behind_is_reported(chat):
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.messages[G2] = [dict(CUSTOMER)]
     chat.input_broken = True
     chat.drop_by = "nothing"
-    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
     assert not r.ok and "可能还留着引用" in r.error
 
 
+def test_quote_wrong_and_cannot_drop_sends_nothing(chat):
+    chat.messages[G2] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
+                         {"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三"}]
+    chat.wrong_neighbor = True
+    chat.drop_by = "nothing"
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert not r.ok and r.nothing_sent and "把引用点掉" in r.error and not chat.sent
+
+
 def test_quote_does_not_click_quote_text_outside_menu(chat, monkeypatch):
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.messages[G2] = [dict(CUSTOMER)]
     real = chat.menu_lines
     monkeypatch.setattr(chat, "menu_lines", lambda: [ln for ln in real() if ln.text != "引用"]
                         + [OcrLine("引用", 100, 700, 140, 720)])
-    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
     assert r.ok and r.quote_mode == "text" and not chat.quote_sent and "引用" not in chat.recall_clicks
 
 
 def test_quote_group_changed_before_click(chat, monkeypatch):
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.messages[G2] = [dict(CUSTOMER)]
     real = chat.driver.gui.rightClick
+
     def switched(x, y):
         real(x, y)
         chat.current = "某客户-有数项目群二期"
+
     monkeypatch.setattr(chat.driver.gui, "rightClick", switched)
-    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
     assert not r.ok and "当前打开的聊天不是" in r.error and not chat.sent and "引用" not in chat.recall_clicks
 
 
 def test_quote_image_without_download_falls_back(chat):
-    r = chat.driver.send("某客户-有数项目群", "收到", quote=quote_of("[图片]", kind="image"))
+    r = chat.driver.send(G2, "收到", quote=quote_of("[图片]", kind="image"))
     assert r.ok and r.quote_mode == "text" and "图片没下载下来" in r.warning
 
 
-def test_quote_focus_stolen_refills_with_quote(chat):
-    # 引用上了、@ 时键盘被抢走：切回来清空文字重填，引用还在就照样真引用发出，别的程序里一个键都没按
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
-    chat.members = ["张三@微信"]
+@pytest.mark.parametrize("survives", [False, True])
+def test_quote_focus_stolen_refill(chat, survives):
+    # @ 时键盘被抢走、切回来清空重填：真机上全选删除会把引用一起删掉，就改成在开头写明引用；
+    # 引用还在的话照样真引用（企业微信自动加的 @ 被清掉了，按原来的回复重填）。别的程序里一个键都没按
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.members = ["张三@微信", "李四@微信"]
     chat.steal_on_at = 1
+    if survives:
+        chat.drop_by = "backspace"
     from wecom_agent.mention import Mention
-    r = chat.driver.send("某客户-有数项目群", "@张三 请清理缓存", mentions=[Mention("张三", "wechat")],
-                         quote=quote_of("报表导出一直转圈"))
-    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
-    assert chat.quote_sent and chat.leaked == []
-
-
-def test_quote_cleared_on_refill_falls_back(chat, monkeypatch):
-    # 清空输入框时引用也跟着没了：改成在开头写明引用的话再填，不会当成真引用报回去
-    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
-    chat.members = ["张三@微信"]
-    chat.steal_on_at = 1
-    real = chat.driver._refocus_and_clear
-
-    def clear_quote_too(ix, iy):
-        ok = real(ix, iy)
-        chat.quoted.pop(chat.current, None)
-        return ok
-
-    monkeypatch.setattr(chat.driver, "_refocus_and_clear", clear_quote_too)
-    from wecom_agent.mention import Mention
-    r = chat.driver.send("某客户-有数项目群", "@张三 请清理缓存", mentions=[Mention("张三", "wechat")],
-                         quote=quote_of("报表导出一直转圈"))
-    assert r.ok and r.quote_mode == "text" and "重填时引用被清掉了" in r.warning
-    assert not chat.quote_sent and chat.sent[-1][1].startswith("「张三：报表导出一直转圈」")
-    assert chat.leaked == []
+    r = chat.driver.send(G2, "@李四 帮忙看下", mentions=[Mention("李四", "wechat")], quote=quote_of("报表导出一直转圈"))
+    assert r.ok and chat.leaked == [], (r.error, r.warning)
+    if survives:
+        assert r.quote_mode == "native" and chat.quote_sent == [(G2, "@李四 帮忙看下", "报表导出一直转圈")]
+    else:
+        assert r.quote_mode == "text" and "重填时引用被清掉了" in r.warning and not chat.quote_sent
+        assert chat.sent[-1][1].startswith("「张三：报表导出一直转圈」")
