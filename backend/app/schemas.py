@@ -1104,7 +1104,7 @@ class CustomerNoteEdit(BaseModel):
 
 
 class ColleagueAccountOut(BaseModel):
-    """同事的个人微信：名单上的账号按我方处理。"""
+    """同事的个人微信：名单上的账号按我方处理；is_colleague=False 是管理员认定不是同事的。"""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -1113,6 +1113,9 @@ class ColleagueAccountOut(BaseModel):
     name: str
     added_by: str | None
     created_at: datetime
+    is_colleague: bool = True
+    source: str = Field(default="manual", description="manual 人工标的 / auto 自动认出的")
+    reason: str | None = Field(default=None, description="自动认出的依据")
 
 
 class ColleagueAccountIn(BaseModel):
@@ -1133,6 +1136,7 @@ class ColleagueCandidate(BaseModel):
     sender_id: str
     name: str
     groups: int = Field(description="在几个客户群里说过话")
+    customers: int = Field(default=0, description="这些群是几家客户的")
     messages: int
     last_at: datetime | None
     reason: str

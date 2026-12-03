@@ -754,6 +754,12 @@ export interface ColleagueAccount {
   name: string;
   added_by: string | null;
   created_at: string;
+  /** false：管理员认定不是同事，按客户处理 */
+  is_colleague: boolean;
+  /** manual 人工标的 / auto 自动认出的 */
+  source: "manual" | "auto";
+  /** 自动认出的依据 */
+  reason: string | null;
 }
 
 export interface ColleagueCandidate {
@@ -762,6 +768,8 @@ export interface ColleagueCandidate {
   name: string;
   /** 在几个客户群里说过话 */
   groups: number;
+  /** 这些群是几家客户的 */
+  customers: number;
   messages: number;
   last_at: string | null;
   reason: string;
@@ -771,6 +779,8 @@ export const fetchColleagues = () => call<ColleagueAccount[]>("/api/colleague-ac
 export const fetchColleagueCandidates = () => call<ColleagueCandidate[]>("/api/colleague-accounts/candidates");
 export const addColleague = (channel: Channel, sender_id: string, name = "") =>
   post<{ account: ColleagueAccount; closed: number }>("/api/colleague-accounts", { channel, sender_id, name });
+export const markNotColleague = (channel: Channel, sender_id: string, name = "") =>
+  post<ColleagueAccount>("/api/colleague-accounts/not-colleague", { channel, sender_id, name });
 export const removeColleague = (channel: Channel, sender_id: string) =>
   call<void>(`/api/colleague-accounts/${channel}/${encodeURIComponent(sender_id)}`, { method: "DELETE" });
 

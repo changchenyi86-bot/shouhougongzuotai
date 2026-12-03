@@ -202,6 +202,7 @@ class Settings(BaseSettings):
     login_days: int = 30  # 登录一次保持多少天
     cookie_secure: bool = False  # 部署到 https 后设为 true，Cookie 只走加密连接
     staff_online_seconds: int = 120  # 超过这个时间没打开工作台，视为不在线
+    colleague_auto_minutes: int = 5  # 多久自动认一次同事的个人微信（名字带「网易」、在好几家客户群里说过话的）；0 关闭
     waiting_assign_seconds: int = 60  # 多久把还没分出去的会话按分流规则再分一次（如没负责人的群来消息时没人在线）
 
     # ---- 公司单点登录（网易 OpenID Connect）----

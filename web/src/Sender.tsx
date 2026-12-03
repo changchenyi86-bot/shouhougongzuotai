@@ -33,16 +33,30 @@ export function Avatar({ name, customer }: { name: string | null; customer: bool
   );
 }
 
-/** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信）、时间。 */
-export function SenderLine({ name, kind, time, children }: { name: string; kind: SenderKind; time: string; children?: ReactNode }) {
-  const src = SOURCE[kind];
+/** 外部账号但按我方处理：同事用个人微信（或别的企业的号）在群里说话 */
+export const isColleague = (m: Pick<Message, "from_customer" | "sender_kind">) => !m.from_customer && m.sender_kind !== "internal";
+
+const COLLEAGUE = { label: "同事", title: "同事的个人微信等外部账号，按我方处理：不生成 AI 建议，说的话算作回复" };
+
+/** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信 / 同事）、时间。给了 onTag 时来源标签可以点（管理员标同事用）。 */
+export function SenderLine({
+  name, kind, time, colleague, onTag, tagHint, children,
+}: { name: string; kind: SenderKind; time: string; colleague?: boolean; onTag?: () => void; tagHint?: string; children?: ReactNode }) {
+  const src = colleague ? COLLEAGUE : SOURCE[kind];
+  const cls = `src-tag ${colleague ? "colleague" : kind}`;
   return (
     <div className="who">
       <span className="who-name">
         <span className="nm">{name}</span>
-        <span className={`src-tag ${kind}`} title={src.title}>
-          {src.label}
-        </span>
+        {onTag ? (
+          <button type="button" className={`${cls} as-btn`} title={tagHint ? `${src.title}。${tagHint}` : src.title} onClick={onTag}>
+            {src.label}
+          </button>
+        ) : (
+          <span className={cls} title={src.title}>
+            {src.label}
+          </span>
+        )}
       </span>
       <time>{time}</time>
       {children}

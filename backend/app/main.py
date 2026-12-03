@@ -190,9 +190,27 @@ async def _route_waiting() -> None:
         await asyncio.sleep(max(settings.waiting_assign_seconds, 10))
 
 
+def _auto_colleagues_once() -> int:
+    from app import colleagues
+
+    with db.SessionLocal() as session:
+        return len(colleagues.auto_mark(session))
+
+
+async def _auto_colleagues() -> None:
+    """定时自动认出用个人微信在客户群里说话的同事（启动 20 秒后先跑一次）。"""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            await asyncio.to_thread(_auto_colleagues_once)
+        except Exception:  # noqa: BLE001  数据库连不上等，下一轮再试
+            log.exception("自动识别同事的个人微信出错")
+        await asyncio.sleep(max(settings.colleague_auto_minutes, 1) * 60)
+
+
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
-    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main"):
+    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -253,6 +271,8 @@ async def lifespan(_: FastAPI):
     if settings.ops_repurchase_db_config_file:
         tasks.append(asyncio.create_task(repurchase_scheduler.run_interval_loop()))
     tasks.append(asyncio.create_task(_route_waiting()))
+    if settings.colleague_auto_minutes > 0:
+        tasks.append(asyncio.create_task(_auto_colleagues()))
     yield
     for task in tasks:
         task.cancel()

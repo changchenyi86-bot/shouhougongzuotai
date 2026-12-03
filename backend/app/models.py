@@ -838,7 +838,10 @@ class ModelPrice(Base):
 
 
 class ColleagueAccount(Base):
-    """用个人微信（或别的外部账号）在客户群里回复的同事。名单上的人按我方处理：不生成建议，说的话算作回复。"""
+    """用个人微信（或别的外部账号）在客户群里回复的同事。名单上的人按我方处理：不生成建议，说的话算作回复。
+
+    也记管理员认定「不是同事」的外部账号（is_colleague=False）：自动识别和候选都不再算它。
+    """
 
     __tablename__ = "colleague_accounts"
 
@@ -847,6 +850,9 @@ class ColleagueAccount(Base):
     name: Mapped[str] = mapped_column(String(128), default="", comment="群里显示的名字，加入名单时记下")
     added_by: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    is_colleague: Mapped[bool] = mapped_column(Boolean, default=True, comment="False：管理员认定是客户，不自动认作同事")
+    source: Mapped[str] = mapped_column(String(16), default="manual", comment="manual 人工 / auto 自动识别")
+    reason: Mapped[str | None] = mapped_column(String(128), comment="自动识别的依据，如「名字里有「网易」」")
 
 
 class Ticket(Base):
