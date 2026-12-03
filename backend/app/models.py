@@ -225,6 +225,11 @@ class SendTask(Base):
     recall_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recall_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recall_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 引用回复：回复的是群里哪条消息。quote_mode 是实际怎么发出的：native 渠道里的真引用 /
+    # text 真引用做不到，在回复开头写明引用了谁的哪句话
+    quote_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"), comment="引用回复的是哪条群消息")
+    quote_mode: Mapped[str | None] = mapped_column(String(16))
 
 
 class FeishuChat(Base):

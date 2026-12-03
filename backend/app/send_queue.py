@@ -337,16 +337,21 @@ def _sync(session: Session, task: SendTask) -> None:
 
 def enqueue(session: Session, channel: Channel, group_id: str, content: str, attachment_ids: list[uuid.UUID],
             operator: str | None, sug: Suggestion | None = None, mentions: list[dict] | None = None,
-            *, staff: Staff | None = None, agent_id: str | None = None) -> SendTask:
+            *, staff: Staff | None = None, agent_id: str | None = None, quote: Message | None = None) -> SendTask:
     """建发送任务（调用方负责 commit）。不能自动发送时抛 SendRejected。
 
     mentions：文字里要真正 @ 的群成员（mentions.check 核对过的），发送程序在企业微信里逐个 @。
+    quote：引用回复的那条群消息（quotes.check 核对过的）。
     """
     if channel == Channel.DINGTALK:
         from app.channels.dingtalk.sending import enqueue as enqueue_dingtalk
-        return enqueue_dingtalk(session, group_id, content, attachment_ids, operator, sug, mentions)
+        task = enqueue_dingtalk(session, group_id, content, attachment_ids, operator, sug, mentions)
+        task.quote_message_id = quote.id if quote else None
+        return task
     if channel == Channel.FEISHU:
-        return _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, mentions)
+        task = _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, mentions)
+        task.quote_message_id = quote.id if quote else None
+        return task
     if channel not in SUPPORTED_CHANNELS:
         raise SendRejected("这个渠道暂不支持自动发送，请复制后手动发送")
     if not enabled():
@@ -364,7 +369,7 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
     task = SendTask(suggestion_id=sug.id if sug else None, channel=channel, group_id=group_id, group_name=name,
                     content=content, attachment_ids=[str(a) for a in attachment_ids] or None,
                     mentions=mentions or None, created_by=operator, created_at=_now(),
-                    assigned_agent=selected.agent.agent_id, team_id=team_id)
+                    assigned_agent=selected.agent.agent_id, team_id=team_id, quote_message_id=quote.id if quote else None)
     session.add(task)
     session.flush()
     _sync(session, task)
@@ -422,6 +427,7 @@ def has_queued(session: Session, agent_id: str) -> bool:
 
 
 OLD_AGENT_MENTION = "发送电脑上的发送程序是旧版本，{names}没 @ 上，按普通文字发出，对方收不到 @ 提醒。请更新发送程序"
+OLD_AGENT_QUOTE = "发送电脑上的发送程序是旧版本，不会在企业微信里点「引用」，改成在回复开头写明引用的话。请更新发送程序"
 
 
 def claim(session: Session, agent_id: str, features: list[str] | None = None) -> tuple[SendTask | None, float]:
@@ -460,6 +466,10 @@ def claim(session: Session, agent_id: str, features: list[str] | None = None) ->
     if task.mentions and "mentions" not in (features or []):
         names = "、".join(f"「{m.get('name')}」" for m in task.mentions)
         task.warning = OLD_AGENT_MENTION.format(names=names)
+    if task.quote_message_id and "quote" not in (features or []):
+        # 旧版发送程序不会在企业微信里点「引用」：在回复开头写明引用的话发出
+        task.quote_mode = "text"
+        task.warning = "；".join(filter(None, (task.warning, OLD_AGENT_QUOTE)))
     _sync(session, task)
     session.commit()
     return task, 0
@@ -470,8 +480,10 @@ class ReportConflict(Exception):
 
 
 def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error: str | None,
-           warning: str | None = None, nothing_sent: bool = False, reason: str | None = None) -> SendTask | None:
-    """发送程序回报结果。重复回报同一结果是幂等的。warning：发出去了、但有没做到的（如有人没 @ 上）。"""
+           warning: str | None = None, nothing_sent: bool = False, reason: str | None = None,
+           quote_mode: str | None = None) -> SendTask | None:
+    """发送程序回报结果。重复回报同一结果是幂等的。warning：发出去了、但有没做到的（如有人没 @ 上）。
+    quote_mode：引用回复实际怎么发的（native 在企业微信里点了「引用」/ text 在开头写明引用的话）。"""
     task = session.get(SendTask, task_id, with_for_update=True)
     if task is None:
         return None
@@ -510,7 +522,9 @@ def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error:
         task.status, task.finished_at, task.timed_out = new_status, _now(), False
         task.error = None if ok else (error or "发送失败")
         if warning:
-            task.warning = warning
+            task.warning = "；".join(dict.fromkeys(filter(None, (task.warning, warning))))
+        if task.quote_message_id and quote_mode in ("native", "text") and task.quote_mode != "text":
+            task.quote_mode = quote_mode
         _sync(session, task)
         session.commit()
     elif task.status != new_status:
@@ -560,8 +574,10 @@ def resend_task(session: Session, task: SendTask, operator: str | None, staff: S
     if task.replaced_by is not None:
         raise ReportConflict("已经重新发送过了")
     sug = session.get(Suggestion, task.suggestion_id) if task.suggestion_id else None
+    quote = session.get(Message, task.quote_message_id) if task.quote_message_id else None
     new = enqueue(session, task.channel, task.group_id, task.content,
-                  [uuid.UUID(a) for a in task.attachment_ids or []], operator, sug, task.mentions, staff=staff, agent_id=agent_id)
+                  [uuid.UUID(a) for a in task.attachment_ids or []], operator, sug, task.mentions, staff=staff, agent_id=agent_id,
+                  quote=quote)
     task.replaced_by = new.id  # 原任务由新任务接替，不再算待处理
     return new
 
@@ -859,7 +875,7 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
             complete = True
             parts: list[tuple[str, object]] = [("att", atts.get(uuid.UUID(a))) for a in t.attachment_ids or []]
             if t.content.strip():
-                parts.append(("text", _squash(t.content)))
+                parts.append(("quote" if t.quote_message_id else "text", _squash(sent_text(session, t))))
             for kind, value in parts:
                 hit = _pick(pool, kind, value, found)
                 if hit is None:
@@ -873,10 +889,22 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
     return out
 
 
+def sent_text(session: Session, task: SendTask) -> str:
+    """实际发到群里的文字：引用做不到、在开头写明引用的话时带上那几行。"""
+    if task.quote_mode == "text" and task.quote_message_id:
+        from app import quotes
+        return quotes.with_prefix(session.get(Message, task.quote_message_id), task.content)
+    return task.content
+
+
 def _pick(pool: list[Message], kind: str, value, taken: list[Message]) -> Message | None:
     free = [m for m in pool if m not in taken]
     if kind == "text":
         return next((m for m in free if m.msg_type == MessageType.TEXT and _squash(m.content) == value), None)
+    if kind == "quote":
+        # 引用回复在会话存档里可能把被引用的话也带在文字里：文字一样，或以回复结尾都算
+        return (next((m for m in free if m.msg_type == MessageType.TEXT and _squash(m.content) == value), None)
+                or next((m for m in free if m.msg_type == MessageType.TEXT and value and _squash(m.content).endswith(value)), None))
     att: Attachment | None = value  # type: ignore[assignment]
     if att is None:
         return None
@@ -1032,6 +1060,7 @@ def _send_feishu(task_id):
                         text = text.replace('@' + name, f'<at user_id="{escape(user_id, quote=True)}">{escape(name)}</at>', 1)
                 task.warning = '；'.join(warnings) or None
                 parts.append(('text', {'text': text}, MessageType.TEXT, task.content, None, '文字'))
+            quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
             for i, aid in enumerate(task.attachment_ids or [], 1):
                 att = session.get(Attachment, uuid.UUID(aid))
                 parts.append(('attachment', None, None, None, att, f'第 {i} 个附件'))
@@ -1045,7 +1074,10 @@ def _send_feishu(task_id):
                             kind, body, typ, content, label = 'image', {'image_key': client.upload_image(data, att.filename)}, MessageType.IMAGE, '[图片]', f'第 {index} 段图片'
                         else:
                             kind, body, typ, content, label = 'file', {'file_key': client.upload_file(data, att.filename)}, MessageType.FILE, '[文件] ' + att.filename, f'第 {index} 段文件'
-                    external_id = client.send(task.group_id, kind, body, f'{task.id}-{index}')
+                    if kind == 'text' and quoted is not None:
+                        external_id, body, content = _reply_feishu(client, task, quoted, body, f'{task.id}-{index}')
+                    else:
+                        external_id = client.send(task.group_id, kind, body, f'{task.id}-{index}')
                     task.external_ids = (task.external_ids or []) + [external_id]
                     existing = session.scalar(select(Message).where(Message.channel == Channel.FEISHU,
                                                                       Message.external_id == external_id))
@@ -1079,6 +1111,26 @@ def _send_feishu(task_id):
             task.status, task.finished_at, task.error = S.FAILED, _now(), str(exc)
         _sync(session, task)
         session.commit()
+
+
+def _reply_feishu(client, task, quoted, body, uuid_key):
+    """飞书引用回复（回复接口，群里显示成引用）；回复不了（原消息删了、机器人看不到）就在开头写明引用的话发出。"""
+    from app import quotes
+    from app.channels.feishu.client import FeishuError
+    if quoted.external_id and not quoted.external_id.startswith('local:'):
+        try:
+            external_id = client.reply(quoted.external_id, 'text', body, uuid_key)
+            task.quote_mode = 'native'
+            return external_id, body, task.content
+        except FeishuError as exc:
+            reason = exc.hint
+    else:
+        reason = '找不到原消息'
+    text = quotes.prefix(quoted) + body['text']
+    external_id = client.send(task.group_id, 'text', {'text': text}, uuid_key + '-q')
+    task.quote_mode = 'text'
+    task.warning = '；'.join(filter(None, (task.warning, f'飞书没能引用原消息（{reason}），改成在开头写明引用的话')))
+    return external_id, {'text': text}, quotes.with_prefix(quoted, task.content)
 
 
 def update_feishu_recall(session, task):

@@ -94,6 +94,15 @@ def find_text_block(lines, content: str):
     return max(candidates, key=lambda box: (box[3], box[1])) if candidates else None
 
 
+QUOTE_HEAD = 60  # 找要引用的长消息时只比开头这么多字（太长的消息一屏放不下）
+
+
+def quote_target(content: str) -> str:
+    """找要引用的消息时拿来比对的那段：短消息整条，长消息只取开头（按 _message_text 的口径数字数）。"""
+    text = _message_text(content)
+    return text[:QUOTE_HEAD] if len(text) > QUOTE_HEAD else content
+
+
 def find_file_name(lines, name: str):
     """文件名可完整显示，也可在中间用省略号截断；取最下面的匹配。"""
     target = normalize(name)

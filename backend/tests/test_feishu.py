@@ -592,3 +592,32 @@ def test_listener_starts_only_for_live_bot(two_bots, monkeypatch):
     listener.start()
     listener._thread.join(timeout=5)
     assert started == [('cli_zt', 's2')]
+
+
+def test_quote_reply_and_fallback(feishu, monkeypatch):
+    from app.channels.feishu.client import FeishuError
+    replies = []
+
+    def reply(message_id, kind, body, uuid):
+        if message_id == 'om_gone':
+            raise FeishuError(230011, '消息已撤回')
+        replies.append((message_id, kind, body, uuid))
+        return 'om_reply' + str(len(replies))
+    monkeypatch.setattr(feishu, 'reply', reply, raising=False)
+    with db.SessionLocal() as s:
+        sync.receive(s, event('om_q'))
+        sync.receive(s, event('om_gone'))
+        q = s.scalar(select(Message).where(Message.external_id == 'om_q'))
+        gone = s.scalar(select(Message).where(Message.external_id == 'om_gone'))
+        ok = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '您好', [], '李四', quote=q).id
+        fb = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '您好', [], '李四', quote=gone).id
+        s.commit()
+    send_queue._send_feishu(ok)
+    send_queue._send_feishu(fb)
+    assert replies == [('om_q', 'text', {'text': '您好'}, f'{ok}-1')]
+    assert feishu.sent[-1][1]['text'].startswith('「王工：如何处理？」\n- - -') and feishu.sent[-1][1]['text'].endswith('\n您好')
+    with db.SessionLocal() as s:
+        a, b = s.get(SendTask, ok), s.get(SendTask, fb)
+        assert a.status == SendStatus.SENT and a.quote_mode == 'native' and a.external_ids == ['om_reply1']
+        assert b.status == SendStatus.SENT and b.quote_mode == 'text' and '没能引用' in b.warning
+        assert send_queue.landed(s, [a, b])[b.id].messages[0].content.startswith('「王工：')

@@ -289,6 +289,19 @@ class AgentClaimIn(BaseModel):
                                 description="发送程序会做的事。mentions：能在企业微信里真正 @ 人（旧版本没有）")
 
 
+class AgentQuote(BaseModel):
+    """引用回复：发送程序在聊天里找到这条消息，右键「引用」，再填回复发出。找不到就在回复开头加上 prefix 发出。"""
+
+    sender_name: str
+    msg_type: str = Field(description="text / image / file / video / other")
+    content: str = Field(description="原消息的文字（文字消息用来认出是哪条）")
+    filename: str | None = Field(default=None, description="文件消息的文件名")
+    attachment: AttachmentOut | None = Field(default=None, description="图片消息的图片（下载下来比对画面）")
+    sent_at: datetime
+    from_self: bool = Field(default=False, description="引用的是这个号自己发的消息（在聊天右边）")
+    prefix: str = Field(description="真引用做不到时加在回复开头的几行")
+
+
 class AgentTask(BaseModel):
     id: uuid.UUID
     channel: Channel
@@ -297,6 +310,7 @@ class AgentTask(BaseModel):
     content: str
     attachments: list[AttachmentOut] = Field(description="先逐个发出附件，再发文字")
     mentions: list[MentionIn] = Field(default=[], description="文字里要真正 @ 的人，按出现的先后")
+    quote: AgentQuote | None = Field(default=None, description="文字要引用的群消息（只给会引用的新版发送程序）")
     created_at: datetime
 
 
@@ -333,6 +347,8 @@ class AgentResultIn(BaseModel):
     reason: str | None = Field(default=None, max_length=32)
     error: str | None = Field(default=None, max_length=2000)
     warning: str | None = Field(default=None, max_length=2000, description="发出去了，但有没做到的（如有人没 @ 上）")
+    quote_mode: Literal["native", "text"] | None = Field(
+        default=None, description="引用回复实际怎么发的：native 在企业微信里点了「引用」/ text 在开头写明引用的话")
 
 
 # ---------- 群聊记录 ----------
@@ -361,6 +377,15 @@ class GroupOut(BaseModel):
     conversation_open: bool = Field(default=False, description="有进行中的会话")
 
 
+class QuoteOut(BaseModel):
+    """引用回复引用的那条群消息。"""
+
+    message_id: uuid.UUID
+    sender_name: str
+    summary: str
+    msg_type: str
+
+
 class SendTaskOut(BaseModel):
     agent_id: str | None = None
     assigned_agent: str | None = None
@@ -385,6 +410,8 @@ class SendTaskOut(BaseModel):
     # 已发出的这条在聊天记录（会话存档）里对应的消息；landed=文字和每张图、每个文件都对上了
     message_ids: list[uuid.UUID] = []
     landed: bool = False
+    quote: QuoteOut | None = Field(default=None, description="引用回复的那条群消息")
+    quote_mode: str | None = Field(default=None, description="native 渠道里的真引用 / text 在开头写明引用的话；还没发出时为空")
 
 
 class ConversationEndOut(BaseModel):
@@ -495,6 +522,7 @@ class SendIn(BaseModel):
     via_chat: bool = Field(default=False, description="回复是从和 AI 的对话里填入的")
     mentions: list[MentionIn] = Field(default=[], max_length=20,
                                       description="文字里要真正 @ 的群成员，按在文字里出现的先后（文字里写「@名字」）")
+    quote_message_id: uuid.UUID | None = Field(default=None, description="引用回复：引用这个群里的哪条消息")
 
 
 # ---------- 登录、成员 ----------

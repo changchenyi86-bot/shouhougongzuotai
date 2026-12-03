@@ -27,6 +27,8 @@ class SendResult:
     # 失败的种类。group_not_found：这个号的企业微信里搜不到这个群；
     # wecom_unavailable：企业微信现在操作不了（被别的窗口挡住、搜索没反应），和在不在群里无关
     reason: str | None = None
+    # 引用回复实际怎么发的：native 在企业微信里点了「引用」/ text 在回复开头写明引用的话
+    quote_mode: str | None = None
 
 
 @dataclass
@@ -42,9 +44,9 @@ class Driver(Protocol):
         """(企业微信是否可用, 说明)。"""
 
     def send(self, group_name: str, content: str, files: list[Path] | None = None,
-             mentions: list | None = None) -> SendResult:
+             mentions: list | None = None, quote=None) -> SendResult:
         """打开群、核对群名、先发图片和文件再发文字（文字里要 @ 的人在企业微信里真正 @）。
-        任何一步不确定都要返回失败，不能发错群。"""
+        quote：文字要引用的群消息，引用不上就在开头写明引用的话。任何一步不确定都要返回失败，不能发错群。"""
 
     def recall(self, group_name: str, content: str, files: list[Path] | None = None,
                mentions: list | None = None, sent_at: str | None = None) -> RecallResult:
@@ -91,7 +93,8 @@ class Runner:
                     self.server.report_recall(task_id, result.ok, result.error, result.recalled, result.reason)
                 else:
                     self.server.report(task_id, result.ok, result.error, result.warning,
-                                       nothing_sent=result.nothing_sent, reason=result.reason)
+                                       nothing_sent=result.nothing_sent, reason=result.reason,
+                                       quote_mode=result.quote_mode)
             except ServerError as exc:
                 log.warning("回报结果失败，稍后重试：%s", exc)
                 return self.cfg.poll_seconds
@@ -162,9 +165,16 @@ class Runner:
             except Exception as exc:  # noqa: BLE001
                 log.warning("下载附件失败：%s", exc)
                 return SendResult(False, f"发送电脑下载图片或文件失败，未发送：{exc}", nothing_sent=True)
+            quote = task.quote
+            if quote is not None and quote.attachment is not None:
+                try:
+                    quote.image = self.server.download(quote.attachment, Path(tmp))  # 比对画面认出是哪张图
+                except Exception as exc:  # noqa: BLE001  下载不到就认不出图，改成在开头写明引用的话
+                    log.warning("下载要引用的图片失败：%s", exc)
             with self.ui_lock:
                 try:
-                    result = self.driver.send(task.group_name, task.content, files, task.mentions)
+                    result = (self.driver.send(task.group_name, task.content, files, task.mentions, quote) if quote
+                              else self.driver.send(task.group_name, task.content, files, task.mentions))
                 except Exception as exc:  # noqa: BLE001
                     log.exception("发送出错")
                     result = SendResult(False, f"发送程序出错，未确认是否发出，请到群里确认：{exc}")

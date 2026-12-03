@@ -11,8 +11,9 @@ from wecom_agent.config import ServerConfig
 from wecom_agent.mention import Mention
 
 # 告诉工作台这个版本会做的事：mentions = 能在企业微信里真正 @ 人（旧版本只会把「@名字」当普通文字发）；
-# recall = 能把已发出的消息在企业微信里撤回（旧版本领不到撤回任务）
-FEATURES = ["mentions", "recall"]
+# recall = 能把已发出的消息在企业微信里撤回（旧版本领不到撤回任务）；
+# quote = 能在企业微信里右键「引用」群消息再回复（旧版本领到的引用回复，工作台会改成在开头写明引用的话）
+FEATURES = ["mentions", "recall", "quote"]
 
 
 class ServerError(Exception):
@@ -30,6 +31,20 @@ class Attachment:
 
 
 @dataclass
+class Quote:
+    """文字要引用的群消息。"""
+
+    sender_name: str
+    msg_type: str  # text / image / file / video / other
+    content: str  # 文字消息的原话（用来在聊天里认出是哪条）
+    prefix: str  # 引用不上时加在回复开头的几行
+    filename: str | None = None  # 文件消息的文件名
+    attachment: Attachment | None = None  # 图片消息的图片（下载下来比对画面）
+    from_self: bool = False  # 引用的是这个号自己发的（在聊天右边）
+    image: Path | None = None  # 图片下载到本机的位置
+
+
+@dataclass
 class Task:
     id: str
     group_name: str
@@ -40,6 +55,16 @@ class Task:
     kind: str = "send"
     sent_at: str | None = None  # recall：当初发出的时间（ISO 格式）
     deadline: str | None = None  # recall：企业微信最晚能撤回到什么时候（ISO 格式，工作台估的，可能为空）
+    quote: Quote | None = None  # send：文字要引用的群消息
+
+
+def _quote(q: dict | None) -> Quote | None:
+    if not q:
+        return None
+    att = q.get("attachment")
+    return Quote(sender_name=q.get("sender_name") or "", msg_type=q.get("msg_type") or "text",
+                 content=q.get("content") or "", prefix=q.get("prefix") or "", filename=q.get("filename"),
+                 attachment=Attachment(att["id"], att["filename"]) if att else None, from_self=bool(q.get("from_self")))
 
 
 class Server:
@@ -87,16 +112,20 @@ class Server:
                     attachments=[Attachment(a["id"], a["filename"]) for a in t.get("attachments") or []],
                     mentions=[Mention(m["name"], m.get("kind") or "", m.get("user_id") or "")
                               for m in t.get("mentions") or [] if m.get("name")],
-                    kind=kind, sent_at=t.get("sent_at"), deadline=t.get("deadline")) if t else None
+                    kind=kind, sent_at=t.get("sent_at"), deadline=t.get("deadline"),
+                    quote=_quote(t.get("quote"))) if t else None
         return task, float(data.get("retry_after") or 0)
 
     def report(self, task_id: str, ok: bool, error: str | None, warning: str | None = None,
-               nothing_sent: bool = False, reason: str | None = None) -> None:
-        """nothing_sent：失败且确定什么都没发出，工作台可以换别的号再发。reason：失败的种类（如 group_not_found）。"""
-        self._post(f"/api/agent/tasks/{task_id}/result",
-                   {"agent_id": self.cfg.agent_id, "ok": ok, "error": (error or "")[:2000] or None,
-                    "warning": (warning or "")[:2000] or None, "nothing_sent": bool(nothing_sent and not ok),
-                    "reason": reason if not ok else None})
+               nothing_sent: bool = False, reason: str | None = None, quote_mode: str | None = None) -> None:
+        """nothing_sent：失败且确定什么都没发出，工作台可以换别的号再发。reason：失败的种类（如 group_not_found）。
+        quote_mode：引用回复实际怎么发的（native 点了「引用」/ text 在开头写明引用的话）。"""
+        body = {"agent_id": self.cfg.agent_id, "ok": ok, "error": (error or "")[:2000] or None,
+                "warning": (warning or "")[:2000] or None, "nothing_sent": bool(nothing_sent and not ok),
+                "reason": reason if not ok else None}
+        if quote_mode and ok:
+            body["quote_mode"] = quote_mode
+        self._post(f"/api/agent/tasks/{task_id}/result", body)
 
     def report_recall(self, task_id: str, ok: bool, error: str | None, recalled: list[str] | None = None,
                       reason: str | None = None) -> None:

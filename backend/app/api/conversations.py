@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from datetime import datetime, timedelta, timezone
 
-from app import knowledge_owners, mentions, routing, send_queue
+from app import knowledge_owners, mentions, quotes, routing, send_queue
 from app.ai import products, reflow, worker
 from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
@@ -376,7 +376,8 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"附件不存在：{missing[0]}")
     try:
         at = mentions.check(body.channel, content, body.mentions)
-    except mentions.MentionError as exc:
+        quote = quotes.check(session, body.channel, body.group_id, body.quote_message_id, content)
+    except (mentions.MentionError, quotes.QuoteError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     # 填建议时自动加上的「@客户」不算改动
     plain = mentions.without_mentions(content, [m.name for m in body.mentions])
@@ -395,7 +396,7 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
         reflow.record(session, sug, plain, body.via_chat)
     try:
         task = send_queue.enqueue(session, body.channel, body.group_id, content, body.attachment_ids,
-                                  staff.name, sug, at, staff=staff, agent_id=body.agent_id)
+                                  staff.name, sug, at, staff=staff, agent_id=body.agent_id, quote=quote)
     except send_queue.SendRejected as exc:
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc

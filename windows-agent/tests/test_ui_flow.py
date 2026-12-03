@@ -55,6 +55,12 @@ class FakeChat:
         self.recall_order = []
         self.cover = None  # 盖在企业微信上面的别的程序（如 "POPO"）；None = 没有被挡住
         self.search_dead = False  # 搜索框点了没反应（如弹了提示框、卡住）
+        # 引用：各群输入框上引用着的消息；点「引用」没反应；去掉引用要按的键；发出的引用回复
+        self.quoted: dict[str, dict] = {}
+        self.quote_broken = False
+        self.drop_by = "backspace"
+        self.quote_sent: list[tuple[str, str, str]] = []
+        self.menu_quote = True  # 右键菜单里有没有「引用」
 
     # 鼠标键盘
     def click(self, x, y):
@@ -66,6 +72,9 @@ class FakeChat:
                         message = self.recall_menu
                         self.recall_order.append(message["value"])
                         message.update(kind="系统", value="你撤回了一条消息")
+                    if line.text == "引用" and not self.quote_broken:
+                        self.quoted[self.current] = self.recall_menu
+                        self.focus = "input"
                     self.recall_menu = None
                     return
         if self.at_query is not None:
@@ -101,6 +110,8 @@ class FakeChat:
             return
         if key == "backspace" and self.focus == "input":
             text = self.inputs.get(self.current, "")
+            if not text and not self.selected and self.drop_by == "backspace":
+                self.quoted.pop(self.current, None)
             self.inputs[self.current] = "" if self.selected else text[:-1]
         if key == "delete" and self.selected:
             self._set("")
@@ -111,8 +122,12 @@ class FakeChat:
             if text:
                 self.sent.append((self.current, text))
                 self.inputs[self.current] = ""
+                if self.current in self.quoted:
+                    self.quote_sent.append((self.current, text, self.quoted.pop(self.current)["value"]))
         if key == "esc":
             self.search = ""
+            if self.drop_by == "esc":
+                self.quoted.pop(self.current, None)
         self.selected = False
 
     def type(self, text, way="unicode"):
@@ -178,7 +193,8 @@ class FakeChat:
             return ("成员列表", self.at_query, tuple(line.text for line in self.at_lines()))
         if box == HEADER:
             return ("标题", self.current)
-        return (box, self.search, self.current, repr(self.inputs), len(self.sent), repr(self.messages.get(self.current)))
+        return (box, self.search, self.current, repr(self.inputs), len(self.sent), repr(self.messages.get(self.current)),
+                repr(self.quoted.get(self.current)))
 
     def message_lines(self, box):
         rows = []
@@ -194,7 +210,8 @@ class FakeChat:
         return rows
 
     def menu_lines(self):
-        labels = ["复制", "转发", "多选"] + ([] if self.recall_menu.get("expired") else ["撤回"])
+        labels = (["复制", "转发"] + (["引用"] if self.menu_quote else []) + ["多选"]
+                  + ([] if self.recall_menu.get("expired") or not self.recall_menu.get("own", True) else ["撤回"]))
         return [OcrLine(label, 600, 300 + i * 30, 660, 320 + i * 30) for i, label in enumerate(labels)]
 
     def right_click(self, x, y):
@@ -223,7 +240,10 @@ class FakeChat:
             self.header_reads += 1
             count = self.groups.get(self.current)
             return [OcrLine(self.current + (f"({count})" if count else ""), 400, 20, 600, 40)]
-        if self.recall_menu is not None and box[0] >= 300 and box[1] != 80:
+        if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：引用条
+            q = self.quoted.get(self.current)
+            return [OcrLine(f"{q.get('sender', '我')}：{q['value']}", 320, 640, 600, 660)] if q else []
+        if self.recall_menu is not None and box[0] >= 100 and box[1] != 80:
             return self.menu_lines()
         if box[0] == 300 and box[1] >= 80 and box[2] == 1000:
             return self.message_lines(box)
@@ -1061,3 +1081,98 @@ def test_member_list_found_by_screen_change_when_window_box_has_no_text(chat, mo
     assert r.ok and r.warning is None, r.warning
     assert chat.picked == ["sln"]
     assert chat.sent == [(G, "@sln\u2005你好")]  # 名字后面多打的空格也不重复
+
+
+
+# ---------- 引用回复 ----------
+
+
+def quote_of(value, sender="张三", kind="text", own=False, **kw):
+    from wecom_agent.server import Quote
+    return Quote(sender_name=sender, msg_type=kind, content=value if kind == "text" else "",
+                 prefix=f"「{sender}：{value}」\n- - -\n", from_self=own, **kw)
+
+
+CUSTOMER = {"kind": "文字", "value": "报表导出一直转圈", "own": False, "sender": "张三"}
+
+
+def test_quote_native(chat):
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER), {"kind": "文字", "value": "我们看一下"}]
+    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning
+    assert chat.quote_sent == [("某客户-有数项目群", "请清理缓存后重试", "报表导出一直转圈")]
+    assert chat.recall_clicks == ["引用"] and not chat.quoted
+
+
+def test_quote_with_mentions(chat):
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.members = ["张三@微信"]
+    from wecom_agent.mention import Mention
+    r = chat.driver.send("某客户-有数项目群", "@张三 请清理缓存", mentions=[Mention("张三", "wechat")],
+                         quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, r.warning
+    assert chat.quote_sent and chat.picked == ["张三"]
+
+
+def test_quote_own_message_picks_own_side(chat):
+    chat.messages["某客户-有数项目群"] = [{"kind": "文字", "value": "相同的话"},
+                                       {"kind": "文字", "value": "相同的话", "own": False, "sender": "张三"}]
+    r = chat.driver.send("某客户-有数项目群", "补充一下", quote=quote_of("相同的话", sender="我", own=True))
+    assert r.ok and r.quote_mode == "native"
+    assert chat.quoted == {} and chat.quote_sent == [("某客户-有数项目群", "补充一下", "相同的话")]
+    assert chat.messages["某客户-有数项目群"][0].get("own", True)  # 引用的是右边自己发的那条
+
+
+@pytest.mark.parametrize("setup,why", [
+    (lambda c: c.messages.__setitem__("某客户-有数项目群", []), "没找到"),
+    (lambda c: setattr(c, "menu_quote", False), "没认出「引用」"),
+    (lambda c: setattr(c, "quote_broken", True), "没有出现引用"),
+])
+def test_quote_falls_back_to_text(chat, setup, why):
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    setup(chat)
+    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "text" and why in r.warning
+    assert chat.sent == [("某客户-有数项目群", "「张三：报表导出一直转圈」\n- - -\n请清理缓存后重试")]
+    assert not chat.quote_sent and not chat.quoted and chat.recall_menu is None
+
+
+def test_quote_not_sent_drops_quote(chat):
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.input_broken = True
+    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert not r.ok and r.nothing_sent and "没能把回复填进" in r.error
+    assert not chat.quoted and not chat.sent  # 引用已去掉，不会带到下一条回复上
+
+
+def test_quote_left_behind_is_reported(chat):
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.input_broken = True
+    chat.drop_by = "nothing"
+    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert not r.ok and "可能还留着引用" in r.error
+
+
+def test_quote_does_not_click_quote_text_outside_menu(chat, monkeypatch):
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    real = chat.menu_lines
+    monkeypatch.setattr(chat, "menu_lines", lambda: [ln for ln in real() if ln.text != "引用"]
+                        + [OcrLine("引用", 100, 700, 140, 720)])
+    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "text" and not chat.quote_sent and "引用" not in chat.recall_clicks
+
+
+def test_quote_group_changed_before_click(chat, monkeypatch):
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    real = chat.driver.gui.rightClick
+    def switched(x, y):
+        real(x, y)
+        chat.current = "某客户-有数项目群二期"
+    monkeypatch.setattr(chat.driver.gui, "rightClick", switched)
+    r = chat.driver.send("某客户-有数项目群", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert not r.ok and "当前打开的聊天不是" in r.error and not chat.sent and "引用" not in chat.recall_clicks
+
+
+def test_quote_image_without_download_falls_back(chat):
+    r = chat.driver.send("某客户-有数项目群", "收到", quote=quote_of("[图片]", kind="image"))
+    assert r.ok and r.quote_mode == "text" and "图片没下载下来" in r.warning

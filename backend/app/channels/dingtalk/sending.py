@@ -130,14 +130,17 @@ def send(task_id):
                         text = text.replace('@' + name, f'<@{user_id}>', 1)
                         at_ids.append(user_id)
                 task.warning = '；'.join(warnings) or None
-                parts.append(('文字', text.replace('\n', '  \n'), at_ids, None))
+                parts.append(('文字', text, at_ids, None))
+            quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
             for i, aid in enumerate(task.attachment_ids or [], 1):
                 parts.append((f'第 {i} 个附件', None, None, session.get(Attachment, uuid.UUID(aid))))
             for index, (label, text, ids, att) in enumerate(parts, 1):
                 try:
                     if label == '文字':
-                        open_task = client.send_text(task.group_id, text, ids, f'{task.id}-{index}')
-                        typ, content = MessageType.TEXT, task.content
+                        key = f'{task.id}-{index}'
+                        open_task, external_id = (_reply(task, quoted, text, ids, key) if quoted is not None else
+                                                  (client.send_text(task.group_id, _markdown(text), ids, key), None))
+                        typ, content = MessageType.TEXT, send_queue.sent_text(session, task)
                     else:
                         if not att:
                             raise ValueError('附件不存在')
@@ -147,7 +150,8 @@ def send(task_id):
                             open_task = client.send_file(task.group_id, path, f'{task.id}-{index}')
                         typ = MessageType.IMAGE if att.is_image else MessageType.FILE
                         content = '[图片]' if att.is_image else '[文件] ' + att.filename
-                    external_id = _result(open_task)
+                    if label != '文字' or not external_id:
+                        external_id = _result(open_task)
                     task.external_ids = (task.external_ids or []) + [external_id or 'task:' + open_task]
                     if external_id:
                         _record(session, task, chat, me, external_id, typ, content, att)
@@ -163,6 +167,31 @@ def send(task_id):
             task.status, task.finished_at, task.error = SendStatus.FAILED, send_queue._now(), str(exc)
         send_queue._sync(session, task)
         session.commit()
+
+
+def _markdown(text):
+    # 普通发送按 Markdown 显示，换行要写成两个空格加换行
+    return text.replace('\n', '  \n')
+
+
+def _reply(task, quoted, text, at_ids, key):
+    """钉钉引用回复；引用不了（原消息没有编号、命令报错）就在开头写明引用的话、按普通消息发出。"""
+    from app import quotes
+    reason = None
+    if quoted.external_id and quoted.sender_id:
+        try:
+            open_task, message_id = client.reply_text(task.group_id, quoted.external_id, quoted.sender_id, text, at_ids, key)
+            if open_task or message_id:
+                task.quote_mode = 'native'
+                return open_task, message_id
+            reason = '钉钉没有返回发送编号'
+        except DwsError as exc:
+            reason = exc.message
+    else:
+        reason = '找不到原消息'
+    task.quote_mode = 'text'
+    task.warning = '；'.join(filter(None, (task.warning, f'钉钉没能引用原消息（{reason[:80]}），改成在开头写明引用的话')))
+    return client.send_text(task.group_id, _markdown(quotes.prefix(quoted) + text), at_ids, key + '-q'), None
 
 
 def update_recall(session, task):
