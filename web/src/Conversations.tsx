@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  handledBy,
   CHANNEL_LABEL,
   MISSED_LABEL,
   SENDER_OF,
@@ -90,19 +91,23 @@ const VIEWS: { key: GroupView; label: string; mine?: string; admin?: boolean }[]
 interface Who {
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
+  /** 两组一起处理时另一组的人 */
+  coAssignee: StaffBrief | null;
   open: boolean;
   /** 进行中的会话是谁主动发起的 */
   startedBy: string | null;
 }
-const NOBODY: Who = { owner: null, assignee: null, open: false, startedBy: null };
+const NOBODY: Who = { owner: null, assignee: null, coAssignee: null, open: false, startedBy: null };
 const whoOf = (c: {
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
+  co_assignee?: StaffBrief | null;
   conversation_open: boolean;
   started_by?: string | null;
 }): Who => ({
   owner: c.owner,
   assignee: c.assignee,
+  coAssignee: c.co_assignee ?? null,
   open: c.conversation_open,
   startedBy: c.conversation_open ? (c.started_by ?? null) : null,
 });
@@ -250,6 +255,13 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
   const { owner, assignee } = who;
   const ownerText = owner ? `负责人 ${owner.id === me.id ? "是我" : owner.name}` : "这个群还没有负责人";
   if (who.open && !assignee) return <span className="owner-chip warn" title={ownerText}>待分配</span>;
+  if (who.open && assignee && who.coAssignee) {
+    const co = who.coAssignee;
+    const tip = `${ownerText}。群里两个组的发送号都在，两组各一人处理，各自用本组的号回复；一人点结束只是他那边结束`;
+    const text =
+      assignee.id === me.id ? `我和${co.name}一起处理` : co.id === me.id ? `我和${assignee.name}一起处理` : `${assignee.name}、${co.name} 处理中`;
+    return <span className="owner-chip" title={tip}>{text}</span>;
+  }
   if (who.open && assignee) {
     const text =
       assignee.id === me.id
@@ -863,7 +875,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     try {
       const r = await endConversation(g.channel, g.group_id);
       notify(
-        r.closed_count
+        !r.ended_at
+          ? `你这边结束了${r.handed_to ? `，${r.handed_to} 接着处理他那组的问题` : ""}`
+          : r.closed_count
           ? `会话已结束，${r.closed_count} 条没回复的消息不再提醒。没解决的可以在会话顶部点「转工单」`
           : "会话已结束",
       );
@@ -925,7 +939,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   useEffect(() => {
     if (me.status !== "online") return;
     fetchGroups("todo")
-      .then((g) => setRemind(g.filter((x) => x.assignee?.id === me.id && x.pending_count > 0).length || null))
+      .then((g) => setRemind(g.filter((x) => handledBy(x, me.id) && x.pending_count > 0).length || null))
       .catch(() => {});
   }, [me.status, me.id]);
 
@@ -1108,9 +1122,10 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   // 还没处理完的：没回复的客户消息、没发出去的回复。群列表里的数是全群的，聊天里只算已加载的
   const unsent = outbox.filter((t) => t.status === "failed" || t.status === "cancelled").length;
   const openCount = Math.max(current ? current.pending_count : 0, open.length + unsent);
-  const canTransfer = who.open && (admin || who.assignee?.id === me.id || who.owner?.id === me.id);
+  const canTransfer =
+    who.open && (admin || who.assignee?.id === me.id || who.coAssignee?.id === me.id || who.owner?.id === me.id);
   const ranked = colleagues
-    .filter((s) => s.active && s.id !== who.assignee?.id)
+    .filter((s) => s.active && s.id !== who.assignee?.id && s.id !== who.coAssignee?.id)
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
 
   // 会话结束的分隔线放在结束前的最后一条消息后面；落在已加载范围之外的不显示
@@ -1194,9 +1209,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             const chip = admin
               ? g.conversation_open
                 ? g.assignee
-                  ? <span className="who-chip" title={g.started_by ? `${g.started_by} 主动发起的会话` : undefined}>{g.assignee.name}</span>
+                  ? <span className="who-chip" title={g.started_by ? `${g.started_by} 主动发起的会话` : undefined}>{g.assignee.name}{g.co_assignee ? `、${g.co_assignee.name}` : ""}</span>
                   : <span className="who-chip warn">待分配</span>
                 : endedChip
+              : g.conversation_open && g.co_assignee && handledBy(g, me.id)
+                ? <span className="who-chip" title="群里两个组的发送号都在，两组各一人处理">和{(g.assignee?.id === me.id ? g.co_assignee : g.assignee)?.name}一起</span>
               : g.conversation_open && g.assignee?.id === me.id && g.started_by === me.name
                 ? <span className="who-chip started" title="你主动发起的会话，客户回复也先到你这里">我发起</span>
                 : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id

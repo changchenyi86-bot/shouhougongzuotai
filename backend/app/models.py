@@ -431,7 +431,13 @@ class Conversation(Base):
     ended_by: Mapped[str | None] = mapped_column(String(64), comment="谁结束的")
     closed_count: Mapped[int] = mapped_column(default=0, comment="随会话结束的未回复客户消息数")
     started_by: Mapped[str | None] = mapped_column(String(64), comment="技术支持主动发起的：谁发起的；客户先发的为空")
-    assignee: Mapped["Staff | None"] = relationship(lazy="selectin")
+    # 两个组的发送号都在的群（如数帆小易和平台-小数），两组各分一个人：assignee 是一组的，co_assignee 是另一组的。
+    # 一人结束只是他那边结束，另一人还在就不算会话结束；客户再发消息，结束了的那组再分一个人
+    co_assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("staff.id", ondelete="SET NULL"), index=True, comment="另一组一起处理的人")
+    co_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[assignee_id])
+    co_assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[co_assignee_id])
 
 
 class GroupOwner(Base):
@@ -441,6 +447,23 @@ class GroupOwner(Base):
 
     channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), primary_key=True)
     group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    owner: Mapped["Staff"] = relationship(lazy="selectin")
+
+
+class GroupTeamOwner(Base):
+    """某个组在这个群的负责人，如中台运维按任务表的运维负责人。
+
+    群按号分到这个组（群里有勾了「所在群归本组」的号）时，会话先给他：他在线给他，不在线给同组在线、手上最少的人，
+    同组都不在线还是给他。他也能在群列表里看到这个群。"""
+
+    __tablename__ = "group_team_owners"
+
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
     updated_by: Mapped[str | None] = mapped_column(String(64))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

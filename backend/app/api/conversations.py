@@ -121,6 +121,7 @@ def list_groups(
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
         g.assignee = _brief(conv.assignee) if conv else None
+        g.co_assignee = _brief(conv.co_assignee) if conv else None
         g.started_by = conv.started_by if conv else None
         if conv is None and key in ended:
             g.ended_at, g.ended_by = ended[key].ended_at, ended[key].ended_by
@@ -132,7 +133,7 @@ def list_groups(
         admin = staff.role == Role.ADMIN
 
         def todo(g: GroupOut) -> bool:
-            if g.conversation_open and g.assignee is not None and g.assignee.id == staff.id:
+            if g.conversation_open and staff.id in {x.id for x in (g.assignee, g.co_assignee) if x is not None}:
                 return True
             # 别人正在处理的群不算我的待处理；没有会话却还有待处理消息的（早期遗留）照样算
             return bool(g.pending_count) and (admin or not g.conversation_open)
@@ -201,6 +202,7 @@ def group_directory(
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
         g.assignee = _brief(conv.assignee) if conv else None
+        g.co_assignee = _brief(conv.co_assignee) if conv else None
         if conv is None and key in ended:
             g.ended_at, g.ended_by = ended[key].ended_at, ended[key].ended_by
     return result
@@ -287,6 +289,13 @@ def reassign(body: AssignIn, staff: Staff = Depends(current_staff), session: Ses
     target = session.get(Staff, body.staff_id)
     if target is None or not target.active:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在或已停用")
+    if staff.id == conv.co_assignee_id and staff.role != Role.ADMIN:
+        # 两组一起处理时，另一组的人转给同事：转的是他自己那一份
+        if target.id == conv.assignee_id:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} 已经在处理这个会话了")
+        routing.assign_co(conv, target)
+        session.commit()
+        return target
     if conv.assignee_id not in (None, target.id) and target.id != staff.id:
         # 转给同事求助：还没回复的几轮记为 AI 没答上（分给还没人处理的会话、自己接手的不算）
         for sug in session.scalars(
@@ -388,7 +397,8 @@ def conversation(
     conv = routing.current(session, channel, group_id)
     extra = dict(outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
                  owner=_brief(routing.owner_of(session, channel, group_id)),
-                 assignee=_brief(conv.assignee) if conv else None, conversation_open=conv is not None,
+                 assignee=_brief(conv.assignee) if conv else None,
+                 co_assignee=_brief(conv.co_assignee) if conv else None, conversation_open=conv is not None,
                  started_by=conv.started_by if conv else None)
 
     if anchor:
@@ -537,6 +547,11 @@ def end_conversation(body: EndIn, staff: Staff = Depends(current_staff),
     conv = routing.current(session, body.channel, body.group_id, lock=True)
     if conv is None and not open_sugs and not unsent:
         raise HTTPException(status.HTTP_409_CONFLICT, "这个群现在没有进行中的会话")
+    if conv is not None and routing.leave(conv, staff):
+        # 两组一起处理：只是他这边结束，另一组的人接着处理，客户消息不随之结束
+        session.commit()
+        other = session.get(Staff, conv.assignee_id) if conv.assignee_id else None
+        return ConversationEndOut(id=conv.id, ended_by=None, ended_at=None, handed_to=other.name if other else None)
     for sug in open_sugs:
         sug.status, sug.handled_by, sug.handled_at = S.CLOSED, staff.name, now
     for task in unsent:

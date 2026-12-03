@@ -158,7 +158,17 @@ def _fill_owners_once() -> int:
         return data["assignments"], groups
 
     with db.SessionLocal() as session:
-        return knowledge_owners.autofill(session, fetch)
+        filled = knowledge_owners.autofill(session, fetch)
+    try:
+        with db.SessionLocal() as session:
+            bound = knowledge_owners.team_autofill(
+                session, lambda: assignments.fetch_ops(settings.ops_task_db_config_file),
+                lambda: assignments.fetch_group_customers(settings.ops_task_db_config_file))
+        if bound:
+            log.info("按任务表给 %d 个群绑了%s负责人", bound, settings.ops_team_name)
+    except assignments.AssignmentError:
+        log.warning("按任务表绑%s负责人：任务表读不了，下一轮再试", settings.ops_team_name)
+    return filled
 
 
 def _assign_waiting_once() -> int:

@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     ops_support_db_config_file: str = ""
     ops_task_db_config_file: str = ""
     # 多久按任务表给新进来的群补一次群负责人；0 表示不自动补（要配了 ops_task_db_config_file）
+    ops_team_name: str = "中台运维"  # 按任务表里中台运维任务给群绑运维负责人时，绑到工作台的这个组
     owner_autofill_minutes: int = 5
     ops_data_dir: str = "/data/ops"
     ops_support_check_seconds: int = 600

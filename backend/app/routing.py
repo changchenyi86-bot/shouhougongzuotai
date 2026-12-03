@@ -25,8 +25,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, send_queue
-from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, Message, Role, SendAgent,
-                        SendTask, Staff, Suggestion, Team)
+from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, GroupTeamOwner, Message, Role,
+                        SendAgent, SendTask, Staff, Suggestion, Team)
 
 GroupKey = tuple[Channel, str]
 
@@ -50,13 +50,15 @@ def owner_of(session: Session, channel: Channel, group_id: str) -> Staff | None:
 
 
 def open_counts(session: Session) -> dict[uuid.UUID, int]:
-    """每人手上进行中的会话数。"""
-    rows = session.execute(
-        select(Conversation.assignee_id, func.count(Conversation.id))
-        .where(Conversation.ended_at.is_(None), Conversation.assignee_id.is_not(None))
-        .group_by(Conversation.assignee_id)
-    )
-    return dict(rows.all())
+    """每人手上进行中的会话数（两组一起处理的会话，两个人各算一个）。"""
+    counts: dict[uuid.UUID, int] = {}
+    for col in (Conversation.assignee_id, Conversation.co_assignee_id):
+        for sid, n in session.execute(
+            select(col, func.count(Conversation.id))
+            .where(Conversation.ended_at.is_(None), col.is_not(None)).group_by(col)
+        ).all():
+            counts[sid] = counts.get(sid, 0) + n
+    return counts
 
 
 def _least_busy(session: Session, pool: list[Staff]) -> Staff:
@@ -100,27 +102,29 @@ def _pick_without_owner(session: Session, channel: Channel, group_id: str) -> St
     return _least_busy(session, online) if online else None
 
 
-def account_team(session: Session, channel: Channel, group_id: str) -> Team | None:
-    """按群里的发送号定这个群的新会话归哪个组：勾了「所在群归本组」的号在群里，就归它所属的组；没有返回 None。
+def account_teams(session: Session, channel: Channel, group_id: str) -> list[Team]:
+    """按群里的发送号定这个群归哪些组：勾了「所在群归本组」的号在群里，就归它所属的组。没有返回空。
 
-    几个组的号都在同一个群（如 BI 的数帆小易和中台运维的平台-小数）时，按群名先写的产品线：
-    数据中台在前的归不是 BI 的那个组，BI 在前或看不出的归 BI 组。
+    几个组的号都在同一个群（如 BI 的数帆小易和中台运维的平台-小数）时都算，按群名先写的产品线排先后：
+    数据中台在前的不是 BI 的组在前，BI 在前或看不出的 BI 组在前。排第一的组接会话，其余的组各分一个人一起处理。
     """
     from app import knowledge_owners
 
     agents = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
                                                           SendAgent.team_id.is_not(None))))
-    teams = {a.team_id for a in agents
-             if send_queue.membership(session, channel, group_id, a, fresh=False) is True}
-    if not teams:
-        return None
-    candidates = [t for t in (session.get(Team, tid) for tid in teams) if t is not None]
-    if len(candidates) == 1:
-        return candidates[0]
-    line = _line_team(session, channel, group_id)
-    want_bi = line is None or knowledge_owners.line_of_team(line) != "ed"
-    candidates.sort(key=lambda t: (want_bi != (knowledge_owners.line_of_team(t) == "bi"), t.sort, t.name))
-    return candidates[0]
+    ids = {a.team_id for a in agents if send_queue.membership(session, channel, group_id, a, fresh=False) is True}
+    teams = [t for t in (session.get(Team, tid) for tid in ids) if t is not None]
+    if len(teams) > 1:
+        line = _line_team(session, channel, group_id)
+        want_bi = line is None or knowledge_owners.line_of_team(line) != "ed"
+        teams.sort(key=lambda t: (want_bi != (knowledge_owners.line_of_team(t) == "bi"), t.sort, t.name))
+    return teams
+
+
+def account_team(session: Session, channel: Channel, group_id: str) -> Team | None:
+    """这个群的新会话归哪个组（见 account_teams）；群里没有勾了「所在群归本组」的号时返回 None。"""
+    teams = account_teams(session, channel, group_id)
+    return teams[0] if teams else None
 
 
 def _pick_in_team(session: Session, team: Team) -> Staff | None:
@@ -131,14 +135,36 @@ def _pick_in_team(session: Session, team: Team) -> Staff | None:
     return _least_busy(session, online) if online else None
 
 
+def team_owner(session: Session, channel: Channel, group_id: str, team: Team) -> Staff | None:
+    """这个组在这个群的负责人：单独绑的（如按任务表绑的中台运维）；没有就看群负责人、
+    混合群这个组那条产品线的负责人，是这个组的人才算。"""
+    from app import knowledge_owners
+
+    row = session.get(GroupTeamOwner, (channel, group_id, team.id))
+    if row is not None and row.owner.active:
+        return row.owner
+    candidates = [owner_of(session, channel, group_id)]
+    line = knowledge_owners.line_of_team(team)
+    if line:
+        line_row = session.get(GroupLineOwner, (channel, group_id, line))
+        candidates.append(line_row.owner if line_row else None)
+    return next((s for s in candidates if s is not None and s.active and s.team_id == team.id), None)
+
+
 def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
     """按规则选人。返回 None 表示先等着（等有人上线或管理员分配）。自动分流永远不分给管理员。"""
-    owner = owner_of(session, channel, group_id)
     team = account_team(session, channel, group_id)
-    if team is not None and (owner is None or owner.team_id != team.id):
-        return _pick_in_team(session, team)
+    if team is not None:
+        owner = team_owner(session, channel, group_id, team)
+        return _pick_for_owner(session, owner) if owner is not None else _pick_in_team(session, team)
+    owner = owner_of(session, channel, group_id)
     if owner is None:
         return _pick_without_owner(session, channel, group_id)
+    return _pick_for_owner(session, owner)
+
+
+def _pick_for_owner(session: Session, owner: Staff) -> Staff | None:
+    """有负责人：他在线给他；不在线给同组在线、手上最少的人；同组都不在线还是给他（管理员除外）。"""
     owner_takes = owner.role != Role.ADMIN
     if owner_takes and auth.is_online(owner):
         return owner
@@ -160,13 +186,76 @@ def assign(conv: Conversation, staff: Staff | None) -> None:
     conv.assigned_at = _now() if staff else None
 
 
+def assign_co(conv: Conversation, staff: Staff | None) -> None:
+    conv.co_assignee_id = staff.id if staff else None
+    conv.co_assigned_at = _now() if staff else None
+
+
+def _team_of(session: Session, staff_id: uuid.UUID | None) -> uuid.UUID | None:
+    staff = session.get(Staff, staff_id) if staff_id else None
+    return staff.team_id if staff else None
+
+
+def missing_teams(session: Session, conv: Conversation) -> list[Team]:
+    """几个组的号都在的群：还没有人在处理的组（按 account_teams 的先后）。都有人、或不是这种群返回空。"""
+    teams = account_teams(session, conv.channel, conv.group_id)
+    if len(teams) < 2:
+        return []
+    covered = {_team_of(session, conv.assignee_id), _team_of(session, conv.co_assignee_id)}
+    return [t for t in teams if t.id not in covered]
+
+
+def fill_co(session: Session, conv: Conversation) -> bool:
+    """几个组的号都在的群：还没人的那个组，给它在线、手上最少的人（这个组在群里的负责人在线就给负责人）。
+    排第一的组没人在线、会话还没分出去时，先给后面那组的人。都没人在线先空着，有人上线后 assign_waiting 再分。
+    返回这次有没有分出去。"""
+    if conv.co_assignee_id is not None:
+        return False
+    for team in missing_teams(session, conv):
+        owner = team_owner(session, conv.channel, conv.group_id, team)
+        staff = _pick_for_owner(session, owner) if owner is not None else _pick_in_team(session, team)
+        if staff is None or staff.id in handlers(conv):
+            continue
+        if conv.assignee_id is None:
+            assign(conv, staff)
+        else:
+            assign_co(conv, staff)
+        return True
+    return False
+
+
+def handlers(conv: Conversation | None) -> set[uuid.UUID]:
+    """正在处理这个会话的人（两组一起处理时是两个人）。"""
+    if conv is None:
+        return set()
+    return {i for i in (conv.assignee_id, conv.co_assignee_id) if i is not None}
+
+
+def leave(conv: Conversation, staff: Staff) -> bool:
+    """两组一起处理的会话，一个人点了结束：只是他这边结束，另一个人接着处理。返回 False 表示他是最后一个，要真的结束会话。"""
+    if conv.co_assignee_id is None:
+        return False
+    if conv.co_assignee_id == staff.id:
+        assign_co(conv, None)
+        return True
+    if conv.assignee_id == staff.id:
+        conv.assignee_id, conv.assigned_at = conv.co_assignee_id, conv.co_assigned_at
+        assign_co(conv, None)
+        return True
+    return False
+
+
 def open_conversation(session: Session, channel: Channel, group_id: str, at: datetime | None = None) -> Conversation:
     """客户发来要处理的消息时调用：群里没有进行中的会话就开一个，并按规则分配。"""
     conv = current(session, channel, group_id)
     if conv is not None:
+        # 两组一起处理的群：之前有一组结束了，客户又发消息，那一组再分一个人
+        if fill_co(session, conv):
+            session.commit()
         return conv
     conv = Conversation(channel=channel, group_id=group_id, opened_at=at or _now())
     assign(conv, pick(session, channel, group_id))
+    fill_co(session, conv)  # 两组一起处理的群：另一组也分一个人（第一组没人在线时先给另一组）
     session.add(conv)
     try:
         session.commit()
@@ -201,8 +290,11 @@ def start(session: Session, staff: Staff, channel: Channel, group_id: str) -> Co
             conv = current(session, channel, group_id, lock=True)
     if conv.assignee_id is None:
         assign(conv, staff)
-    elif conv.assignee_id != staff.id:
-        raise Busy(conv.assignee)
+    elif staff.id not in handlers(conv):
+        if conv.co_assignee_id is None and staff.team_id in {t.id for t in missing_teams(session, conv)}:
+            assign_co(conv, staff)  # 两组一起处理的群，另一组还没人：发起的人接这一组
+        else:
+            raise Busy(conv.assignee)
     return conv
 
 
@@ -214,7 +306,27 @@ def assign_waiting(session: Session) -> int:
         staff = pick(session, conv.channel, conv.group_id)
         if staff is not None:
             assign(conv, staff)
+        if staff is not None or fill_co(session, conv):  # 两组一起处理的群：第一组没人在线先给另一组
             session.flush()  # 会话不自动 flush：先写进去，下一个挑「手上最少」时才算上刚分的
+            moved += 1
+    session.commit()
+    # 两组一起处理的群：另一组当时没人在线的，现在有人上线了就补上。
+    # 先不加锁挑出缺一组的会话（判断群里有哪些号可能要查企业微信成员名单），再只锁这几个
+    takers = session.scalar(select(func.count()).select_from(SendAgent).where(
+        SendAgent.takes_groups.is_(True), SendAgent.team_id.is_not(None))) or 0
+    if takers < 2:
+        return moved
+    ids = [c.id for c in session.scalars(select(Conversation).where(
+        Conversation.ended_at.is_(None), Conversation.assignee_id.is_not(None), Conversation.co_assignee_id.is_(None)))
+        if missing_teams(session, c)]
+    session.commit()
+    if not ids:
+        return moved
+    for conv in session.scalars(select(Conversation).where(
+            Conversation.id.in_(ids), Conversation.ended_at.is_(None), Conversation.co_assignee_id.is_(None))
+            .with_for_update().execution_options(populate_existing=True)):
+        if fill_co(session, conv):
+            session.flush()
             moved += 1
     session.commit()
     return moved
@@ -250,9 +362,13 @@ def visible(session: Session, staff: Staff) -> set[GroupKey] | None:
     # 混合群里某条产品线的负责人（审核那条线的知识时要能回到会话看上下文）
     owned += list(session.execute(
         select(GroupLineOwner.channel, GroupLineOwner.group_id).where(GroupLineOwner.owner_id == staff.id)))
+    # 某个组在群里的负责人（如按任务表绑的中台运维）
+    owned += list(session.execute(
+        select(GroupTeamOwner.channel, GroupTeamOwner.group_id).where(GroupTeamOwner.owner_id == staff.id)))
     handling = session.execute(
         select(Conversation.channel, Conversation.group_id)
-        .where(Conversation.assignee_id == staff.id, Conversation.ended_at.is_(None))
+        .where(or_(Conversation.assignee_id == staff.id, Conversation.co_assignee_id == staff.id),
+               Conversation.ended_at.is_(None))
     )
     return {(c, g) for c, g in owned} | {(c, g) for c, g in handling}
 
@@ -264,8 +380,8 @@ def ensure_access(session: Session, staff: Staff, channel: Channel, group_id: st
 
 
 def can_reassign(session: Session, staff: Staff, channel: Channel, group_id: str, conv: Conversation) -> bool:
-    """管理员、群负责人、正在处理的人可以把会话转给别人。"""
-    if staff.role == Role.ADMIN or conv.assignee_id == staff.id:
+    """管理员、群负责人、正在处理的人（含两组一起处理时的另一人）可以把会话转给别人。"""
+    if staff.role == Role.ADMIN or staff.id in handlers(conv):
         return True
     owner = owner_of(session, channel, group_id)
     return owner is not None and owner.id == staff.id
@@ -275,9 +391,19 @@ def release(session: Session, staff: Staff) -> int:
     """成员被停用或改成管理员：手上进行中的会话按规则重新分配（调用方先把改动写进库，再负责 commit）。"""
     moved = 0
     for conv in session.scalars(
+        select(Conversation).where(Conversation.co_assignee_id == staff.id, Conversation.ended_at.is_(None))
+    ).all():
+        assign_co(conv, None)
+        fill_co(session, conv)
+        session.flush()
+        moved += 1
+    for conv in session.scalars(
         select(Conversation).where(Conversation.assignee_id == staff.id, Conversation.ended_at.is_(None))
     ).all():
-        assign(conv, pick(session, conv.channel, conv.group_id))
+        if leave(conv, staff):  # 两组一起处理：另一人接过来，他那组再分一个
+            fill_co(session, conv)
+        else:
+            assign(conv, pick(session, conv.channel, conv.group_id))
         session.flush()  # 同上：一次交出好几个时，按刚分完的人数挑下一个
         moved += 1
     from app.tickets.service import release_assigned

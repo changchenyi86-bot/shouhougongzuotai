@@ -51,6 +51,18 @@ def fetch(connection_path):
     assignments,invalid=normalize(rows)
     return {'queriedAt':dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds'),'assignments':assignments,'invalidRows':invalid}
 
+OPS_PRODUCTS={'数开平台':'platform','NDH':'platform'}
+
+def fetch_ops(connection_path):
+    """进行中的中台运维任务：[{'owner': 运维, 'customer': 客户}]。"""
+    rows=_read(connection_path,"SELECT customer_name,assignee,product_type FROM ops_tasks WHERE status=%s AND category=%s AND customer_stage=%s AND task_role=%s AND product_type IN (%s,%s)",('in_progress','customer_service','非售前','运维',*OPS_PRODUCTS))
+    out=set()
+    for row in rows:
+        name=str(row.get('customer_name') or '').strip(); owner=str(row.get('assignee') or '').strip()
+        if name and owner and name not in NON_CUSTOMERS and row.get('product_type') in OPS_PRODUCTS:
+            out.add((owner,name))
+    return [{'owner':o,'customer':c} for o,c in sorted(out)]
+
 def fetch_group_customers(connection_path):
     """任务表的群对照：企业微信群 id → 客户名（和任务里的客户名同一套叫法）。"""
     rows=_read(connection_path,"SELECT chat_id,customer_name FROM wecom_customer_groups")

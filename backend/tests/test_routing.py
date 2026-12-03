@@ -418,3 +418,104 @@ def test_ops_team_has_no_product_line(client):
     from app.models import Team
     assert knowledge_owners.line_of_team(Team(name="中台运维组")) is None
     assert knowledge_owners.line_of_team(Team(name="中台组")) == "ed"
+
+
+def _end_by(c, group):
+    r = _end(c, group)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_both_accounts_in_group_two_teams_handle_it(client, monkeypatch):
+    """两个组的号都在的群：两组各分一个人，都能看到；一人结束只是他那边，客户再发消息那组再分一个人。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrMix": {"pingtai", "xiaoyi"}})
+    _, jy_c = _member(client, "姜瑜", "BI 组")
+    _, ops_c = _member(client, "李凌威", "中台运维组")
+    _named_msg(client, "wrMix", "某集团-网易-BI&BD-支持")
+    g = _group(client, "wrMix")
+    assert g["assignee"]["name"] == "姜瑜" and g["co_assignee"]["name"] == "李凌威"
+    assert _group(jy_c, "wrMix") and _group(ops_c, "wrMix")  # 两个人都看得到
+    assert [x["group_id"] for x in ops_c.get("/api/groups", params={"view": "todo"}).json()] == ["wrMix"]
+    # 运维这边先结束：会话还在，姜瑜接着处理
+    r = _end_by(ops_c, "wrMix")
+    assert r["ended_at"] is None and r["handed_to"] == "姜瑜"
+    g = _group(client, "wrMix")
+    assert g["conversation_open"] and g["assignee"]["name"] == "姜瑜" and g["co_assignee"] is None
+    # 客户又发消息：运维那组再分一个人
+    _named_msg(client, "wrMix", "某集团-网易-BI&BD-支持")
+    assert _group(client, "wrMix")["co_assignee"]["name"] == "李凌威"
+    # BI 先结束：运维接过来；运维再结束，会话才真的结束
+    assert _end_by(jy_c, "wrMix")["handed_to"] == "李凌威"
+    assert _group(client, "wrMix")["assignee"]["name"] == "李凌威"
+    r = _end_by(ops_c, "wrMix")
+    assert r["ended_at"] is not None and not _group(client, "wrMix")["conversation_open"]
+
+
+def test_both_accounts_other_team_offline_filled_later(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrMix": {"pingtai", "xiaoyi"}})
+    _member(client, "姜瑜", "BI 组")
+    _named_msg(client, "wrMix", "某集团-网易-BD&BI-支持")  # BD 在前：运维接，但运维没人在线
+    g = _group(client, "wrMix")
+    assert g["assignee"]["name"] == "姜瑜" and g["co_assignee"] is None  # 运维没人在线：先给 BI 的人
+    _member(client, "郭文彬", "中台运维组")
+    with db.SessionLocal() as s:
+        routing.assign_waiting(s)
+    g = _group(client, "wrMix")
+    assert {g["assignee"]["name"], g["co_assignee"]["name"]} == {"姜瑜", "郭文彬"}
+
+
+def test_team_owner_from_tasks_gets_ops_groups(client, monkeypatch):
+    """按任务表给群绑中台运维负责人：会话先给他；不是工作台成员的不绑。"""
+    from app import knowledge_owners
+    from app.models import Team
+
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    monkeypatch.setattr(settings, "ops_team_name", "中台运维组")
+    _ops_setup(client, monkeypatch, {"wrO1": {"pingtai"}, "wrO2": {"pingtai"}, "wrB1": {"xiaoyi"}})
+    _member(client, "李凌威", "中台运维组")
+    zhy, _ = _member(client, "张鸿运", "中台运维组", online=False)
+    _named_msg(client, "wrO1", "甲客户-网易-BD-支持")
+    _end(client, "wrO1")
+    _named_msg(client, "wrO2", "乙客户-网易-BD-支持")
+    _end(client, "wrO2")
+    _named_msg(client, "wrB1", "甲客户-网易-BI-支持")  # 同一家客户的 BI 群：小数不在里面，不绑运维
+    ops = [{"owner": "张鸿运", "customer": "甲客户"}, {"owner": "史建安", "customer": "乙客户"}]
+    groups = {"wrO1": {"甲客户"}, "wrO2": {"乙客户"}, "wrB1": {"甲客户"}}
+    with db.SessionLocal() as s:
+        n = knowledge_owners.team_autofill(s, lambda: ops, lambda: groups)
+    assert n == 1
+    with db.SessionLocal() as s:
+        team = s.scalar(__import__("sqlalchemy").select(Team).where(Team.name == "中台运维组"))
+        rows = knowledge_owners.team_owners_from_tasks(s, ops, groups, team)
+    notes = {r["group_id"]: (r["owner"], r["note"]) for r in rows}
+    assert "wrB1" not in notes
+    assert notes["wrO1"] == ("张鸿运", None) and notes["wrO2"][0] is None and "史建安" in notes["wrO2"][1]
+    # 张鸿运不在线：给同组在线的李凌威；他上线后新会话给他
+    _named_msg(client, "wrO1", "甲客户-网易-BD-支持")
+    assert _assignee(client, "wrO1") == "李凌威"
+    _end(client, "wrO1")
+    c = TestClient(app)
+    with db.SessionLocal() as s:
+        username = s.get(__import__("app.models", fromlist=["Staff"]).Staff, __import__("uuid").UUID(zhy)).username
+    assert c.post("/api/auth/login", json={"username": username, "password": "secret-123"}).status_code == 200
+    _named_msg(client, "wrO1", "甲客户-网易-BD-支持")
+    assert _assignee(client, "wrO1") == "张鸿运"
+    assert _group(c, "wrO2") is None and _group(c, "wrO1") is not None  # 绑了的群他看得到
+
+
+def test_both_accounts_other_team_uses_its_line_owner(client, monkeypatch):
+    """BD 在前的混合群：运维接；BI 那组给这个群 BI 线的负责人，不是 BI 组里手上最少的人。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrMix": {"pingtai", "xiaoyi"}})
+    _member(client, "李凌威", "中台运维组")
+    _member(client, "姜瑜", "BI 组")
+    lt, _ = _member(client, "林涛", "BI 组")
+    _named_msg(client, "wrMix", "某集团-网易-BD&BI-支持")
+    _end(client, "wrMix")
+    r = client.put("/api/groups/line-owner", json={"channel": "wecom", "group_id": "wrMix", "line": "bi", "owner_id": lt})
+    assert r.status_code == 204, r.text
+    _named_msg(client, "wrMix", "某集团-网易-BD&BI-支持")
+    g = _group(client, "wrMix")
+    assert g["assignee"]["name"] == "李凌威" and g["co_assignee"]["name"] == "林涛"
