@@ -376,6 +376,7 @@ class GroupOut(BaseModel):
     mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
     line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
     assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
+    co_assignee: StaffBrief | None = Field(default=None, description="两组一起处理时，另一组处理的人")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
     ended_at: datetime | None = Field(default=None, description="没有进行中的会话时：最近一次会话什么时候结束的")
     ended_by: str | None = Field(default=None, description="没有进行中的会话时：最近一次会话谁结束的")
@@ -392,6 +393,7 @@ class DirectoryGroupOut(BaseModel):
     last_message_at: datetime
     owner: StaffBrief | None = None
     assignee: StaffBrief | None = None
+    co_assignee: StaffBrief | None = None
     conversation_open: bool = False
     ended_at: datetime | None = None
     ended_by: str | None = None
@@ -449,8 +451,9 @@ class ConversationEndOut(BaseModel):
 
     id: uuid.UUID
     ended_by: str | None
-    ended_at: datetime
-    closed_count: int = Field(description="随会话结束的未回复客户消息数")
+    ended_at: datetime | None = Field(default=None, description="为空：两组一起处理时只是自己这边结束，另一人还在处理")
+    closed_count: int = Field(default=0, description="随会话结束的未回复客户消息数")
+    handed_to: str | None = Field(default=None, description="自己这边结束后，接着处理的另一组的人")
 
 
 class ConversationOut(BaseModel):
@@ -464,6 +467,7 @@ class ConversationOut(BaseModel):
     mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
     line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
     assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
+    co_assignee: StaffBrief | None = Field(default=None, description="两组一起处理时，另一组处理的人")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
     started_by: str | None = Field(default=None, description="进行中的会话是技术支持主动发起的：谁发起的")
 

@@ -57,7 +57,7 @@ _NEW_COLUMNS = {
     "messages": {"attachment_id": "UUID REFERENCES attachments(id) ON DELETE SET NULL", "media_error": "TEXT",
                  "recalled_at": "TIMESTAMP WITH TIME ZONE"},
     "feishu_chats": {"app_id": "VARCHAR(64)"},
-    "conversations": {"started_by": "VARCHAR(64)"},
+    "conversations": {"started_by": "VARCHAR(64)", "co_assignee_id": "UUID", "co_assigned_at": "TIMESTAMP WITH TIME ZONE"},
     "colleague_accounts": {"is_colleague": "BOOLEAN NOT NULL DEFAULT TRUE", "source": "VARCHAR(16) NOT NULL DEFAULT 'manual'",
                            "reason": "VARCHAR(128)"},
     "send_tasks": {"external_ids": "JSON", "attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT", "assigned_agent": "VARCHAR(64)",
@@ -98,6 +98,7 @@ def _add_missing_columns() -> None:
             for name, ddl in columns.items():
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {ddl}"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_eval_cases_source_ref ON eval_cases (source_ref)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversations_co_assignee_id ON conversations (co_assignee_id)"))
         for table, columns in _DROP_NOT_NULL.items():
             for name in columns:
                 conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {name} DROP NOT NULL"))

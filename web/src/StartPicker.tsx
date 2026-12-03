@@ -21,11 +21,15 @@ function shortDay(iso: string) {
 function actionOf(g: DirectoryGroup, me: Staff): { label: string; start: boolean } | null {
   if (!g.conversation_open) return { label: "发起", start: true };
   if (!g.assignee) return { label: "接手并发起", start: true };
-  if (g.assignee.id === me.id || me.role === "admin") return { label: "打开", start: false };
+  if (g.assignee.id === me.id || g.co_assignee?.id === me.id || me.role === "admin") return { label: "打开", start: false };
   return null;
 }
 
 function statusOf(g: DirectoryGroup, me: Staff): { text: string; tone?: "busy" | "warn" } {
+  if (g.conversation_open && g.assignee && g.co_assignee)
+    return g.assignee.id === me.id || g.co_assignee.id === me.id
+      ? { text: "我在处理（两组一起）" }
+      : { text: `${g.assignee.name}、${g.co_assignee.name} 处理中`, tone: "busy" };
   if (g.conversation_open && g.assignee)
     return g.assignee.id === me.id
       ? { text: "我在处理" }

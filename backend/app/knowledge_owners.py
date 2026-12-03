@@ -267,6 +267,74 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
     return out
 
 
+def team_owners_from_tasks(session: Session, ops: list[dict], group_customers: dict[str, set[str]], team: Team,
+                           apply: bool = False) -> list[dict]:
+    """按任务表的中台运维任务（客户 → 运维）给群绑这个组的负责人（GroupTeamOwner）。
+
+    只绑这个组的发送号（勾了「所在群归本组」的）在里面的群。群对哪家客户和 from_tasks 一样（客户档案 + 任务表群对照）。
+    这家客户只有一位运维、而且是工作台成员时才绑；几位都是成员的不绑、列出来。
+    管理员手动设的不动；之前按任务表绑的，任务表换了人就跟着换。"""
+    from app import send_queue
+    from app.models import CustomerGroupLink, GroupTeamOwner, SendAgent
+
+    takers = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
+                                                           SendAgent.team_id == team.id)))
+
+    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True)))}
+    by_customer: dict[str, set[str]] = {}
+    for a in ops:
+        by_customer.setdefault(a["customer"], set()).add(a["owner"])
+    keys = session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
+                           .group_by(Message.channel, Message.group_id)).all()
+    out = []
+    for channel, group_id in keys:
+        link = session.get(CustomerGroupLink, (channel, group_id))
+        customers = ({link.customer} if link is not None and link.customer else set()) | group_customers.get(group_id, set())
+        names = set().union(*(by_customer.get(c, set()) for c in customers)) if customers else set()
+        if not names or not any(send_queue.membership(session, channel, group_id, a, fresh=False) is True
+                                for a in takers):
+            continue
+        members = sorted(n for n in names if n in staff_by_name)
+        row = {"channel": channel.value, "group_id": group_id, "group_name": _group_name(session, channel, group_id),
+               "customers": sorted(customers), "ops": sorted(names), "owner": None, "note": None}
+        current = session.get(GroupTeamOwner, (channel, group_id, team.id))
+        if current is not None and current.updated_by != TASK_BASIS:
+            row["owner"], row["note"] = current.owner.name, "管理员设的，不动"
+        elif len(members) == 1:
+            pick = staff_by_name[members[0]]
+            row["owner"] = pick.name
+            if apply and (current is None or current.owner_id != pick.id):
+                if current is None:
+                    session.add(GroupTeamOwner(channel=channel, group_id=group_id, team_id=team.id,
+                                               owner_id=pick.id, updated_by=TASK_BASIS))
+                else:
+                    current.owner_id = pick.id
+        elif members:
+            row["note"] = f"有几位：{'、'.join(members)}"
+        else:
+            row["note"] = f"{'、'.join(sorted(names))} 不是工作台成员"
+        out.append(row)
+    if apply:
+        session.commit()
+    return out
+
+
+def team_autofill(session: Session, fetch_ops, fetch_groups) -> int:
+    """定时跑：按任务表给群绑中台运维负责人（settings.ops_team_name 这个组）。返回这次新绑或换了人的群数。"""
+    from app.config import settings
+    from app.models import GroupTeamOwner
+
+    team = session.scalar(select(Team).where(Team.name == settings.ops_team_name))
+    if team is None:
+        return 0
+    before = {(r.channel, r.group_id): r.owner_id for r in session.scalars(
+        select(GroupTeamOwner).where(GroupTeamOwner.team_id == team.id))}
+    team_owners_from_tasks(session, fetch_ops(), fetch_groups(), team, apply=True)
+    after = {(r.channel, r.group_id): r.owner_id for r in session.scalars(
+        select(GroupTeamOwner).where(GroupTeamOwner.team_id == team.id))}
+    return sum(1 for k, v in after.items() if before.get(k) != v)
+
+
 def needs_owner(session: Session) -> bool:
     """有没有外部群还没设群负责人（演示、联调用的假群不算）。"""
     owned = {(c, g) for c, g in session.execute(select(GroupOwner.channel, GroupOwner.group_id))}
@@ -329,7 +397,8 @@ def _print_tasks(rows: list[dict], applied: bool) -> None:
 def main() -> None:
     """容器内运行：
     python -m app.knowledge_owners [--apply]               按回复记录推断混合群的 BI / 中台负责人
-    python -m app.knowledge_owners --from-tasks [--apply]  按运维任务表补群负责人和混合群的 BI / 中台负责人"""
+    python -m app.knowledge_owners --from-tasks [--apply]  按运维任务表补群负责人和混合群的 BI / 中台负责人
+    python -m app.knowledge_owners --ops-from-tasks [--apply]  按任务表的中台运维任务给群绑中台运维负责人"""
     import argparse
 
     from app import db
@@ -338,9 +407,25 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="补群负责人和混合群的 BI / 中台负责人")
     parser.add_argument("--apply", action="store_true", help="写进库（已手动设置的不动）")
     parser.add_argument("--from-tasks", action="store_true", help="按运维任务表里进行中的技术支持任务")
+    parser.add_argument("--ops-from-tasks", action="store_true", help="按任务表里进行中的中台运维任务绑运维负责人")
     args = parser.parse_args()
     with db.SessionLocal() as session:
-        if args.from_tasks:
+        if args.ops_from_tasks:
+            from app.ops_support import assignments
+
+            team = session.scalar(select(Team).where(Team.name == settings.ops_team_name))
+            if team is None:
+                print(f"工作台里没有「{settings.ops_team_name}」这个组")
+                return
+            ops = assignments.fetch_ops(settings.ops_task_db_config_file)
+            groups = assignments.fetch_group_customers(settings.ops_task_db_config_file)
+            rows = team_owners_from_tasks(session, ops, groups, team, apply=args.apply)
+            for r in rows:
+                print(f"{r['group_name'] or r['group_id']}｜客户 {'、'.join(r['customers'])}｜运维 {'、'.join(r['ops'])}"
+                      f"｜{'绑 ' + r['owner'] if r['owner'] else '不绑'}{'（' + r['note'] + '）' if r['note'] else ''}")
+            print(f"任务表中台运维任务 {len(ops)} 条；对上运维的群 {len(rows)} 个，"
+                  f"{'已绑' if args.apply else '能绑'} {sum(1 for r in rows if r['owner'])} 个")
+        elif args.from_tasks:
             from app.ops_support import assignments
 
             data = assignments.fetch(settings.ops_task_db_config_file)

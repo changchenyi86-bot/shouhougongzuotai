@@ -430,6 +430,8 @@ export interface Group {
   line_owners?: Partial<Record<"bi" | "ed", StaffBrief | null>>;
   /** 进行中的会话分给了谁 */
   assignee: StaffBrief | null;
+  /** 两组一起处理时（两个组的发送号都在群里），另一组处理的人 */
+  co_assignee?: StaffBrief | null;
   /** 有进行中的会话 */
   conversation_open: boolean;
   /** 没有进行中的会话时：最近一次会话什么时候、谁结束的 */
@@ -537,6 +539,7 @@ export interface Conversation {
   starts?: ConversationStart[];
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
+  co_assignee?: StaffBrief | null;
   conversation_open: boolean;
   /** 进行中的会话是谁主动发起的 */
   started_by?: string | null;
@@ -560,10 +563,15 @@ export interface DirectoryGroup {
   last_message_at: string;
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
+  co_assignee?: StaffBrief | null;
   conversation_open: boolean;
   ended_at?: string | null;
   ended_by?: string | null;
 }
+
+/** 正在处理这个群的人里有没有我（两组一起处理时有两个人） */
+export const handledBy = (g: { assignee?: StaffBrief | null; co_assignee?: StaffBrief | null }, id: string) =>
+  g.assignee?.id === id || g.co_assignee?.id === id;
 
 export function fetchGroupDirectory(q: string): Promise<DirectoryGroup[]> {
   return call(`/api/groups/directory?${new URLSearchParams({ q })}`);
@@ -637,7 +645,10 @@ export const fetchSendAccounts = () =>
 
 /** 结束会话：没回复的客户消息不再算待处理，客户再发消息时重新回到待处理 */
 export const endConversation = (channel: Channel, group_id: string) =>
-  post<ConversationEnd>("/api/conversations/end", { channel, group_id });
+  post<Omit<ConversationEnd, "ended_at"> & { ended_at: string | null; handed_to?: string | null }>(
+    "/api/conversations/end",
+    { channel, group_id },
+  );
 
 export const resendTask = (id: string, agentId?: string) =>
   post<SendTask>(`/api/send-tasks/${id}/resend`, agentId ? { agent_id: agentId } : {});
