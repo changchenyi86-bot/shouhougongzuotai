@@ -144,12 +144,12 @@ def learn_accounts(session: Session, min_interval: float = 0) -> None:
     session.flush()
 
 
-def _directory_member_ids(channel: Channel, group_id: str) -> set[str]:
+def _directory_member_ids(channel: Channel, group_id: str, fresh: bool = False) -> set[str]:
     if channel != Channel.WECOM:
         return set()
     from app.channels.wecom.archive import get_syncer
     syncer = get_syncer()
-    return syncer.directory.member_ids(group_id) if syncer and syncer.directory else set()
+    return syncer.directory.member_ids(group_id, fresh=fresh) if syncer and syncer.directory else set()
 
 
 def membership(session: Session, channel: Channel, group_id: str, agent: SendAgent) -> bool | None:
@@ -172,6 +172,9 @@ def membership(session: Session, channel: Channel, group_id: str, agent: SendAge
     if session.scalar(spoke.limit(1)):
         return True
     ids = _directory_member_ids(channel, group_id)
+    if ids and agent.account_id not in ids:
+        # 缓存的名单可能是这个号进群前查的（12-03 新群「科博达」里有数帆小易，却被判成不在群里）：再查一次最新的
+        ids = _directory_member_ids(channel, group_id, fresh=True) or ids
     if ids and agent.account_id in ids:
         return True
     if recorded is not None and not stale:
@@ -237,7 +240,7 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
     known = [a for a, member in states if member is True]
     pool = known or [a for a, member in states if member is None]
     if not pool:
-        return Route(None, team_id, message="发送电脑登录的企业微信号都不在这个群里")
+        return Route(None, team_id, message="发送电脑登录的企业微信号都不在这个群里（刚拉进群的话，过 1 分钟再发）")
     same = [a for a in pool if team_id and a.team_id == team_id]
     if same:
         ready = [a for a in same if is_ready(a)]
@@ -253,8 +256,16 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
                 other_primaries.append(choice)
         return Route(None, team_id, primary(session, other_primaries, channel, group_id, None), message)
     ready = [a for a in pool if is_ready(a)]
-    return Route(primary(session, ready, channel, group_id, team_id), team_id,
-                 message=None if ready else f"{'群里的' if known else ''}发送号 {'、'.join(label(a) for a in pool)} 都不在线")
+    if ready:
+        return Route(primary(session, ready, channel, group_id, team_id), team_id)
+    if known:
+        return Route(None, team_id, message=f"群里的发送号 {'、'.join(label(a) for a in pool)} 都不在线")
+    # 剩下的号只是「不知道在不在群里」，又不在线：把在线但不在群里的号也说出来，免得以为是号掉线了
+    outside = [a for a, member in states if member is False]
+    message = f"还没确认在这个群里的发送号 {'、'.join(label(a) for a in pool)} 不在线"
+    if outside:
+        message += f"；{'、'.join(label(a) for a in outside)} 不在这个群的成员名单里（刚拉进群的话，过 1 分钟再发）"
+    return Route(None, team_id, message=message)
 
 
 def _reroute(session: Session, task: SendTask, exclude: Collection[str]) -> Route:
