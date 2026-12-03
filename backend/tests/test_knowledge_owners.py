@@ -146,3 +146,38 @@ def test_ticket_knowledge_goes_to_ticket_group_owner(client, fake_llm):
         cid = str(cand.id)
     items = {x["id"]: x["assignee"] for x in owner.get("/api/candidates", params={"view": "pending"}).json()}
     assert items == {cid: "孙八"}
+
+
+def test_autofill_new_group_owner_and_assign(client):
+    """新群第一次进来没有负责人、会话没人接：定时按任务表补上负责人，并把等着的会话分出去。"""
+    from app.models import Channel, CustomerGroupLink
+
+    _member(client, "王五", "ww", "BI 组")
+    _msg(client, "报表打不开", group="wrNew", name="某银行-网易-BI-支持")
+    _msg(client, "你好", group="wrNobody", name="某基金-网易-BI-支持")
+    groups = {g["group_id"]: g for g in client.get("/api/groups").json()}
+    assert groups["wrNew"]["owner"] is None and groups["wrNew"]["assignee"] is None  # 等管理员分配
+    with db.SessionLocal() as session:
+        session.add(CustomerGroupLink(channel=Channel.WECOM, group_id="wrNew", customer="某银行", source="bind"))
+        session.commit()
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return [{"team": "bi", "owner": "王五", "customer": "某银行"}], {}
+
+    with db.SessionLocal() as session:
+        assert knowledge_owners.autofill(session, fetch) == (1, 1)
+    groups = {g["group_id"]: g for g in client.get("/api/groups").json()}
+    assert groups["wrNew"]["owner"]["name"] == "王五" and groups["wrNew"]["assignee"]["name"] == "王五"
+    # 任务表定不了的群照旧等管理员分配
+    assert groups["wrNobody"]["owner"] is None and groups["wrNobody"]["assignee"] is None
+    # 管理员手动设的负责人不动；所有群都有负责人时不再查任务表
+    with db.SessionLocal() as session:
+        assert knowledge_owners.autofill(session, fetch) == (0, 0)
+    assert client.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrNobody",
+                                                 "owner_id": groups["wrNew"]["owner"]["id"]}).status_code == 204
+    n = len(calls)
+    with db.SessionLocal() as session:
+        assert knowledge_owners.autofill(session, fetch) == (0, 0)
+    assert len(calls) == n

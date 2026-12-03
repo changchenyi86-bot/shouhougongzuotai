@@ -145,9 +145,37 @@ async def _sync_customers() -> None:
         await asyncio.sleep(max(settings.customer_sync_minutes, 5) * 60)
 
 
+def _owner_autofill_once() -> tuple[int, int]:
+    from app import knowledge_owners
+    from app.ops_support import assignments
+
+    def fetch():
+        data = assignments.fetch(settings.ops_task_db_config_file)
+        try:
+            groups = assignments.fetch_group_customers(settings.ops_task_db_config_file)
+        except assignments.AssignmentError:
+            groups = {}  # 群对照读不了时只按客户档案对上的客户
+        return data["assignments"], groups
+
+    with db.SessionLocal() as session:
+        return knowledge_owners.autofill(session, fetch)
+
+
+async def _owner_autofill() -> None:
+    """新群第一次进工作台时还没有群负责人，会话没人接：定时按任务表补上负责人，再按分流规则分出去。"""
+    while True:
+        try:
+            filled, assigned = await asyncio.to_thread(_owner_autofill_once)
+            if filled or assigned:
+                log.info("按任务表给 %d 个新群补了群负责人，分出去 %d 个等着的会话", filled, assigned)
+        except Exception:  # noqa: BLE001  任务表连不上等，下一轮再试
+            log.exception("按任务表补群负责人出错")
+        await asyncio.sleep(max(settings.owner_autofill_minutes, 1) * 60)
+
+
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
-    for name in ("app.ops_support", "app.ops_repurchase", "app.ep"):
+    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -207,6 +235,8 @@ async def lifespan(_: FastAPI):
         tasks.append(asyncio.create_task(ops_scheduler.run_interval_loop()))
     if settings.ops_repurchase_db_config_file:
         tasks.append(asyncio.create_task(repurchase_scheduler.run_interval_loop()))
+    if settings.ops_task_db_config_file and settings.owner_autofill_minutes > 0:
+        tasks.append(asyncio.create_task(_owner_autofill()))
     yield
     for task in tasks:
         task.cancel()

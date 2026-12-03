@@ -264,6 +264,43 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
     return out
 
 
+def needs_owner(session: Session) -> bool:
+    """有没有外部群还没设群负责人（演示、联调用的假群不算）。"""
+    owned = {(c, g) for c, g in session.execute(select(GroupOwner.channel, GroupOwner.group_id))}
+    for channel, group_id in session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
+                                             .group_by(Message.channel, Message.group_id)):
+        if (channel, group_id) in owned:
+            continue
+        name = _group_name(session, channel, group_id)
+        if not (name and ("非真实群" in name or name.startswith("【模拟】"))):
+            return True
+    return False
+
+
+def autofill(session: Session, fetch) -> tuple[int, int]:
+    """定时跑：新进工作台的群按任务表补群负责人，再把这些群里等着分配的会话按分流规则分出去。
+
+    fetch() 返回 (任务表里进行中的技术支持任务, 任务表群对照)。已经有人设好的不动；任务表定不了的群照旧等管理员分配。
+    返回 (补上负责人的群数, 分出去的会话数)。"""
+    from app import routing
+    from app.models import Conversation
+
+    if not needs_owner(session):
+        return 0, 0
+    assignments, group_customers = fetch()
+    rows = from_tasks(session, assignments, group_customers, apply=True)
+    filled = sum(1 for r in rows if r.get("new_owner"))
+    assigned = 0
+    for conv in session.scalars(select(Conversation).where(Conversation.ended_at.is_(None),
+                                                           Conversation.assignee_id.is_(None)).with_for_update()):
+        staff = routing.pick(session, conv.channel, conv.group_id)
+        if staff is not None:
+            routing.assign(conv, staff)
+            assigned += 1
+    session.commit()
+    return filled, assigned
+
+
 def _print_infer(rows: list[dict], applied: bool) -> None:
     todo = 0
     for r in rows:

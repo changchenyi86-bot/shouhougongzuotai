@@ -167,6 +167,8 @@ class Settings(BaseSettings):
     # ---- 智能客服运营看板（留空时关闭对应数据源） ----
     ops_support_db_config_file: str = ""
     ops_task_db_config_file: str = ""
+    # 多久按任务表给新进来的群补一次群负责人（并把这些群里等着分配的会话分出去）；0 表示不自动补
+    owner_autofill_minutes: int = 5
     ops_data_dir: str = "/data/ops"
     ops_support_check_seconds: int = 600
     ops_repurchase_db_config_file: str = ""
