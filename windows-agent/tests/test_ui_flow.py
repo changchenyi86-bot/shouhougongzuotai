@@ -990,6 +990,7 @@ def test_match_truncated():
     head = "测试1群-外部客户两个员工"
     assert match_truncated("测试1群-外部客户两个员工台（9）外部", name) == head  # 省略号认成了「台」
     assert match_truncated("测试1群-外部客户两个员工…(9)外部", name) == head
+    assert match_truncated("测试1群-外部客户两个员工…(9)外", name) == head  # 标签只认出一个字
     assert match_truncated("测试1群-外部客户两个员工...", name) == head
     assert match_truncated(name + "(9)", name) is None  # 完整的群名走逐字核对
     assert match_truncated("测试1群-外部客户两个员工", name) is None  # 看不出截断：可能是名字更短的另一个群
