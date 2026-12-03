@@ -277,28 +277,15 @@ def needs_owner(session: Session) -> bool:
     return False
 
 
-def autofill(session: Session, fetch) -> tuple[int, int]:
-    """定时跑：新进工作台的群按任务表补群负责人，再把这些群里等着分配的会话按分流规则分出去。
+def autofill(session: Session, fetch) -> int:
+    """定时跑：新进工作台的群还没负责人时按任务表补上（已经有人设好的不动，任务表定不了的不设）。
 
-    fetch() 返回 (任务表里进行中的技术支持任务, 任务表群对照)。已经有人设好的不动；任务表定不了的群照旧等管理员分配。
-    返回 (补上负责人的群数, 分出去的会话数)。"""
-    from app import routing
-    from app.models import Conversation
-
+    fetch() 返回 (任务表里进行中的技术支持任务, 任务表群对照)。所有群都有负责人时不调 fetch。返回补上负责人的群数。
+    等着分配的会话由 routing.assign_waiting 再分。"""
     if not needs_owner(session):
-        return 0, 0
+        return 0
     assignments, group_customers = fetch()
-    rows = from_tasks(session, assignments, group_customers, apply=True)
-    filled = sum(1 for r in rows if r.get("new_owner"))
-    assigned = 0
-    for conv in session.scalars(select(Conversation).where(Conversation.ended_at.is_(None),
-                                                           Conversation.assignee_id.is_(None)).with_for_update()):
-        staff = routing.pick(session, conv.channel, conv.group_id)
-        if staff is not None:
-            routing.assign(conv, staff)
-            assigned += 1
-    session.commit()
-    return filled, assigned
+    return sum(1 for r in from_tasks(session, assignments, group_customers, apply=True) if r.get("new_owner"))
 
 
 def _print_infer(rows: list[dict], applied: bool) -> None:

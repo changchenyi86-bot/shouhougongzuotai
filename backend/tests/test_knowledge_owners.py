@@ -149,14 +149,16 @@ def test_ticket_knowledge_goes_to_ticket_group_owner(client, fake_llm):
 
 
 def test_autofill_new_group_owner_and_assign(client):
-    """新群第一次进来没有负责人、会话没人接：定时按任务表补上负责人，并把等着的会话分出去。"""
+    """新群第一次进来没有负责人：定时按任务表补上负责人，等着的会话再按规则分出去。"""
+    from app import routing
     from app.models import Channel, CustomerGroupLink
 
-    _member(client, "王五", "ww", "BI 组")
+    ww = _member(client, "王五", "ww", "BI 组")
+    ww.put("/api/auth/me/status", json={"status": "away"})  # 没人在线：会话先等着
     _msg(client, "报表打不开", group="wrNew", name="某银行-网易-BI-支持")
     _msg(client, "你好", group="wrNobody", name="某基金-网易-BI-支持")
     groups = {g["group_id"]: g for g in client.get("/api/groups").json()}
-    assert groups["wrNew"]["owner"] is None and groups["wrNew"]["assignee"] is None  # 等管理员分配
+    assert groups["wrNew"]["owner"] is None and groups["wrNew"]["assignee"] is None
     with db.SessionLocal() as session:
         session.add(CustomerGroupLink(channel=Channel.WECOM, group_id="wrNew", customer="某银行", source="bind"))
         session.commit()
@@ -167,17 +169,21 @@ def test_autofill_new_group_owner_and_assign(client):
         return [{"team": "bi", "owner": "王五", "customer": "某银行"}], {}
 
     with db.SessionLocal() as session:
-        assert knowledge_owners.autofill(session, fetch) == (1, 1)
+        assert knowledge_owners.autofill(session, fetch) == 1
+        assert routing.assign_waiting(session) == 1  # 有负责人了：全组不在线也给负责人
     groups = {g["group_id"]: g for g in client.get("/api/groups").json()}
     assert groups["wrNew"]["owner"]["name"] == "王五" and groups["wrNew"]["assignee"]["name"] == "王五"
-    # 任务表定不了的群照旧等管理员分配
+    # 任务表定不了的群不设负责人，等有人在线再分
     assert groups["wrNobody"]["owner"] is None and groups["wrNobody"]["assignee"] is None
-    # 管理员手动设的负责人不动；所有群都有负责人时不再查任务表
+    ww.put("/api/auth/me/status", json={"status": "online"})
     with db.SessionLocal() as session:
-        assert knowledge_owners.autofill(session, fetch) == (0, 0)
+        assert knowledge_owners.autofill(session, fetch) == 0
+        assert routing.assign_waiting(session) == 1
+    assert next(g for g in client.get("/api/groups").json() if g["group_id"] == "wrNobody")["owner"] is None
+    # 所有群都有负责人时不再查任务表
     assert client.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrNobody",
-                                                 "owner_id": groups["wrNew"]["owner"]["id"]}).status_code == 204
+                                                 "owner_id": ww.staff_id}).status_code == 204
     n = len(calls)
     with db.SessionLocal() as session:
-        assert knowledge_owners.autofill(session, fetch) == (0, 0)
+        assert knowledge_owners.autofill(session, fetch) == 0
     assert len(calls) == n
