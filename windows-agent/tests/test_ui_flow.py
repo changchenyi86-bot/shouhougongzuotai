@@ -396,6 +396,7 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "changed_box", lambda a, b: fake.changed)
     fake.changed = None  # 打 @ 前后聊天区画面变了的范围（相对聊天区）
     monkeypatch.setattr(ui, "find_search_popup", lambda pid: fake.popup if fake.search else None)
+    monkeypatch.setattr(ui, "describe_windows", lambda pid: "MainWnd@0,0,1280x752")
     monkeypatch.setattr(ui, "window_alive", lambda win: True)
     monkeypatch.setattr(ui, "prepare_window", lambda win, cfg: RECT)
     monkeypatch.setattr(ui, "save_screen", lambda tag: None)
@@ -1304,6 +1305,8 @@ def test_timing_notes_when_popup_not_found(chat, caplog):
         assert chat.driver.send("某客户-有数项目群", "再回复").ok
     first, second = [r.getMessage() for r in caplog.records if r.getMessage().startswith("用时")]
     assert "没找到搜索面板" in first and "没找到搜索面板" not in second
+    windows = [r.getMessage() for r in caplog.records if "看得见的窗口" in r.getMessage()]
+    assert windows == ["没找到搜索面板，企业微信现在看得见的窗口：MainWnd@0,0,1280x752"]  # 只在没找到时记一次
 
 
 # ---------- @ 群成员 ----------
