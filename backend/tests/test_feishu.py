@@ -5,7 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app import attachments, channels, db, send_queue
+from app import attachments, channels, db, quotes, send_queue
 from app.channels.feishu import events, listener, sync
 from app.channels.feishu.client import FeishuClient
 from app.channels.feishu.directory import Directory
@@ -60,6 +60,22 @@ def test_customer_ingest_dedupe_and_recall(client, monkeypatch):
         assert len(session.scalars(select(Suggestion)).all()) == 1
         sync.recall_event(session, 'om_1')
         assert session.scalar(select(Message).where(Message.external_id == 'om_1')).recalled_at
+
+
+
+def test_customer_quote_reply_shows_quoted_message(client, monkeypatch):
+    monkeypatch.setattr(sync, 'directory', DirectoryFake())
+    with db.SessionLocal() as session:
+        assert sync.receive(session, event('om_q1', body={'text': '报表打不开'}))
+        reply = event('om_q2', body={'text': '还是不行'})
+        reply['event']['message']['parent_id'] = 'om_q1'
+        assert sync.receive(session, reply)
+        old = event('om_q3', body={'text': '早先那条'})
+        old['event']['message']['parent_id'] = 'om_never_seen'
+        assert sync.receive(session, old)
+        got = {m.external_id: m.content for m in session.scalars(select(Message))}
+    assert quotes.split_quote(got['om_q2']) == ('王工', '报表打不开', '还是不行')
+    assert got['om_q3'] == '早先那条'
 
 
 def test_token_refresh_and_pagination():
