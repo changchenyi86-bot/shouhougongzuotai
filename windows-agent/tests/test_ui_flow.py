@@ -71,6 +71,9 @@ class FakeChat:
         self.offset = 0  # 现在往上翻了几格
         self.notch_px = 200  # 滚轮一格滚多少像素（真机 12-03 约 200）
         self.chat_height = 832  # 聊天区多高（真机 12-03）
+        # 右键过的那条聊天消息一直选中着：输入框空的时候按 ctrl+c 复制的是它（真机 12-03）
+        self.chat_selected = None
+        self.copies_chat_selection = True
 
     def scroll(self, amount):
         self.offset = self.offset + 1 if amount > 0 else max(0, self.offset - 1)
@@ -127,6 +130,7 @@ class FakeChat:
             for line in self.result_lines():
                 if line.center == (x, y):
                     self.current, self.focus = line.text.split("(")[0], None
+                    self.chat_selected = None
         self.selected = False
 
     def press(self, key):
@@ -211,6 +215,8 @@ class FakeChat:
                 self._set((kind, value))
         elif keys == ("ctrl", "c") and self.selected and self.focus == "input":
             value = self.inputs.get(self.current, "")
+            if not value and self.chat_selected and self.copies_chat_selection:
+                value = self.chat_selected
             if isinstance(value, tuple):
                 self.clipboard = value
             elif value:
@@ -237,6 +243,8 @@ class FakeChat:
             return ("成员列表", self.at_query, tuple(line.text for line in self.at_lines()))
         if box == HEADER:
             return ("标题", self.current)
+        if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：只看输入框里的字和引用条
+            return ("输入框", self.current, repr(self.inputs.get(self.current) or ""), repr(self.quoted.get(self.current)))
         return (box, self.search, self.current, repr(self.inputs), len(self.sent), repr(self.messages.get(self.current)),
                 repr(self.quoted.get(self.current)), self.offset)
 
@@ -272,6 +280,7 @@ class FakeChat:
             x0, x1 = self.span(message)
             if x0 <= x <= x1 and 150 + index * 70 <= y <= 200 + index * 70 and self.visible(message):
                 self.recall_menu = messages[index - 1] if self.wrong_neighbor and index else message
+                self.chat_selected = self.recall_menu["value"]
                 return
 
     def locate_image(self, box, frame, path):
@@ -1326,6 +1335,27 @@ def test_quote_wrong_message_is_dropped(chat):
     assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning
     assert not chat.quote_sent and not chat.quoted
     assert chat.sent == [(G2, "「张三：条形图怎么做」\n- - -\n选条形图组件即可")]
+
+
+def test_quote_sent_not_mistaken_for_leftover(chat):
+    # 真机 12-03 13:18：引用回复已经发出，输入框空了；核对时 ctrl+c 复制出的是聊天里还选中着的原消息，
+    # 不能因此报「输入框没有清空」
+    chat.messages[G2] = [dict(CUSTOMER)]
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.chat_selected == "报表导出一直转圈" and chat.inputs[G2] == ""
+    # 同一个群接着再发一条（不引用）：原消息还选中着，也照样认得出已发出
+    r = chat.driver.send(G2, "还有问题随时找我")
+    assert r.ok, r.error
+    assert chat.sent[-1] == (G2, "还有问题随时找我")
+
+
+def test_text_left_in_input_still_reported(chat):
+    # 真的没发出去（发送键没反应）：输入框里还是回复，照样报没清空、不算发出
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.send_broken = True
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert not r.ok and "输入框没有清空" in r.error
 
 
 def test_quote_short_text_must_match_exactly(chat):

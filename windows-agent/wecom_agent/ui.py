@@ -833,17 +833,26 @@ class WeComDriver:
         return (self._quote_area is not None and bool(tail)
                 and got.replace("\r\n", "\n").replace("\r", "\n").strip().endswith(tail))
 
-    def _wait_sent(self, x: int | None, y: int | None, pane, before) -> bool:
+    def _wait_sent(self, x: int | None, y: int | None, pane, before, empty=None) -> bool:
         """按发送键后核对输入框清空了（说明消息发出去了）。
 
         先等聊天区的画面有变化——企业微信对发送键有反应了（最多等 1 秒），再读输入框；
         还没清空就隔一会儿再读，总共最多约 3 秒。
+
+        empty：(输入框那块, 填回复前空输入框的截图)。输入框是空的时候按 ctrl+c，企业微信会复制聊天里选中的字
+        （真机 12-03：右键「引用」过的那条消息一直选中着），复制出了字也不一定是输入框里的；
+        这时输入框那块和空的时候一模一样，就算已经清空了。
         """
         self._wait_changed(pane, before, 1.0)
         time.sleep(0.1)
         deadline = time.monotonic() + 2.0
         while True:
-            if self._read_input(x, y) == "":
+            text = self._read_input(x, y)
+            if text == "":
+                return True
+            if empty is not None and not differs(self._grab(empty[0])[0], empty[1]):
+                log.info("发送后复制出的字不是输入框里的（%s），输入框已和填回复前一样是空的，算已发出",
+                         (text or "非文字")[:12])
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -888,6 +897,13 @@ class WeComDriver:
     def _results_box(self, rect: Rect) -> tuple[int, int, int, int]:
         c = self.cfg
         return rect.box(c.results_left, c.results_top, c.results_right, c.results_bottom)
+
+    def _compose_box(self, rect: Rect) -> tuple[int, int, int, int]:
+        """输入框（含上面的工具栏），从聊天区下沿到窗口底部。引用条和引用时自动加的「@名字」都出现在这里面；
+        和聊天区不重叠，聊天里被右键选中的那条变色不算这里的变化。"""
+        c = self.cfg
+        box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
+        return (box[0], box[3], box[2], rect.box(0, 0, 1, 1)[3])
 
     def _pane_box(self, rect: Rect) -> tuple[int, int, int, int]:
         """聊天区：标题下面的消息和输入框。"""
@@ -1359,8 +1375,7 @@ class WeComDriver:
             return "图片没下载下来，认不出是哪张" if kind == "image" else "原消息没有内容可以比对"
         self._quote_at = None
         box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
-        # 输入框（含工具栏）：引用条和自动加的「@名字」都出现在这里面。和聊天区不重叠，聊天里被右键选中的那条变色不算变化
-        compose = (box[0], box[3], box[2], rect.box(0, 0, 1, 1)[3])
+        compose = self._compose_box(rect)
         locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
         location, frame = self._find_up(box, locate, shot=lambda n: self._quote_shot(f"quote-page{n}"))
         self._mark("查找引用的消息")
@@ -1673,6 +1688,10 @@ class WeComDriver:
 
         if not content:
             return
+        # 填回复前空输入框的样子：发出后核对输入框清空时用（见 _wait_sent）
+        compose = self._compose_box(rect)
+        time.sleep(0.1)  # 刚清空的输入框稍等它画完
+        empty = (compose, self._grab(compose)[0])
         full_content, full_at = content, at
         if quote is not None:
             why = self._quote(rect, name, quote)
@@ -1710,7 +1729,7 @@ class WeComDriver:
             before = self._press_send(rect, name, ix, iy)
             self._mark("核对群名并按发送")
             # 核对 3：输入框清空了，说明消息发出去了
-            if not self._wait_sent(ix, iy, pane, before):
+            if not self._wait_sent(ix, iy, pane, before, empty):
                 self._clear_input(ix, iy)
                 raise UIError("按了发送键，但输入框没有清空。请到群里确认消息有没有发出，再检查企业微信的发送快捷键设置")
             self._mark("确认已发出")
