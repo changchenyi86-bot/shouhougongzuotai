@@ -154,7 +154,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
     try {
       const { reply } = await replyDraft(t.id);
       onOpenChat(channel, groupId, reply);
-      notify("AI 写好的回复已放进输入框，确认后再发；发完回来点「结案」");
+      notify("AI 写好的回复已放进输入框，看过按发送就发出；发完回来点「结案」");
     } catch (e) {
       notify(`AI 没写成回复（${(e as Error).message}），先打开聊天`);
       onOpenChat(channel, groupId);
