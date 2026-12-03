@@ -89,7 +89,10 @@ def test_discover_recall(ding):
         assert not s.get(DingTalkChat, 'c1').in_group and s.get(DingTalkChat, 'c2').name == '改名'
         ding.history['c2'] = [event('m2', conversation_id='c2', recalled=True), event('never', conversation_id='c2', recalled=True)]
         sync.sync_chat(s, 'c2')
-        assert s.scalar(select(Message).where(Message.external_id == 'm2')).recalled_at
+        m2 = s.scalar(select(Message).where(Message.external_id == 'm2'))
+        assert m2.recalled_at
+        sug = s.scalar(select(Suggestion).where(Suggestion.message_id == m2.id))
+        assert sug.status == SuggestionStatus.DISMISSED and sug.auto_dismissed  # 客户撤回了：不留在待回复
         assert not s.scalar(select(Message).where(Message.external_id == 'never'))
 
 

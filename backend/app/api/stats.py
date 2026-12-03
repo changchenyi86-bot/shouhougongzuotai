@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.ai import worker
 from app.auth import current_staff
 from app.db import get_session
 from app.models import CandidateStatus, KnowledgeCandidate, Suggestion, SuggestionStatus
@@ -46,6 +47,8 @@ def adoption(weeks: int = Query(8, ge=1, le=52), session: Session = Depends(get_
         Suggestion.status.in_([S.ADOPTED, S.EDITED, S.DISMISSED]),
     ))
     for s in sugs:
+        if s.auto_dismissed and s.reason == worker.RECALLED_REASON:
+            continue  # 客户自己撤回的，不算 AI 判的无需回复
         row = counts[_week(s.handled_at)]["AI" if s.auto_dismissed else _who(s.handled_by)]
         if s.status in (S.ADOPTED, S.EDITED):
             row["replied"] += 1
