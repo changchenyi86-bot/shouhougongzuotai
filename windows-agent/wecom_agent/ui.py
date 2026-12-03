@@ -482,9 +482,9 @@ def disable_quick_edit() -> None:
     kernel32.GetStdHandle.restype = wintypes.HANDLE
     handle = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
     mode = wintypes.DWORD()
-    if handle and kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+    if handle and kernel32.GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode)):
         # 去掉 ENABLE_QUICK_EDIT_MODE；要带上 ENABLE_EXTENDED_FLAGS 这个改动才生效
-        kernel32.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)
+        kernel32.SetConsoleMode(wintypes.HANDLE(handle), wintypes.DWORD((mode.value & ~0x0040) | 0x0080))
 
 
 def console_front(title: str) -> bool:
