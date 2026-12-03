@@ -303,3 +303,19 @@ def test_release_script_moves_admin_conversations(client, monkeypatch):
     assert script.run(apply=False) >= 1 and _assignee(client, "wrAdm4") == "管理员丙"  # 预览不改
     script.run(apply=True)
     assert _assignee(client, "wrAdm4") == "何焕鑫"
+
+
+def test_assign_waiting_spreads_a_batch(client):
+    """一轮要分好几个时（如上线时攒下的、都不在线后有人上线），按刚分完的人数挑下一个，不全给同一个人。"""
+    a, a_c = _member(client, "姜瑜", "BI 组")
+    b, b_c = _member(client, "宋奔", "BI 组")
+    for c in (a_c, b_c):
+        c.put("/api/auth/me/status", json={"status": "away"})
+    for g in ("wrS1", "wrS2", "wrS3", "wrS4"):
+        _named_msg(client, g, f"{g}-网易-BI-支持")
+    for c in (a_c, b_c):
+        c.put("/api/auth/me/status", json={"status": "online"})
+    with db.SessionLocal(autoflush=False) as s:  # 和正式环境一样不自动 flush
+        assert routing.assign_waiting(s) == 4
+    who = [_assignee(client, g) for g in ("wrS1", "wrS2", "wrS3", "wrS4")]
+    assert sorted(who) == ["姜瑜", "姜瑜", "宋奔", "宋奔"]
