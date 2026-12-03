@@ -264,6 +264,30 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
     return out
 
 
+def needs_owner(session: Session) -> bool:
+    """有没有外部群还没设群负责人（演示、联调用的假群不算）。"""
+    owned = {(c, g) for c, g in session.execute(select(GroupOwner.channel, GroupOwner.group_id))}
+    for channel, group_id in session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
+                                             .group_by(Message.channel, Message.group_id)):
+        if (channel, group_id) in owned:
+            continue
+        name = _group_name(session, channel, group_id)
+        if not (name and ("非真实群" in name or name.startswith("【模拟】"))):
+            return True
+    return False
+
+
+def autofill(session: Session, fetch) -> int:
+    """定时跑：新进工作台的群还没负责人时按任务表补上（已经有人设好的不动，任务表定不了的不设）。
+
+    fetch() 返回 (任务表里进行中的技术支持任务, 任务表群对照)。所有群都有负责人时不调 fetch。返回补上负责人的群数。
+    等着分配的会话由 routing.assign_waiting 再分。"""
+    if not needs_owner(session):
+        return 0
+    assignments, group_customers = fetch()
+    return sum(1 for r in from_tasks(session, assignments, group_customers, apply=True) if r.get("new_owner"))
+
+
 def _print_infer(rows: list[dict], applied: bool) -> None:
     todo = 0
     for r in rows:

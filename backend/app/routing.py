@@ -1,7 +1,10 @@
 """会话分流和可见范围。
 
 - 新会话先给群负责人；负责人不在线，给同组在线、手上会话最少的人；同组都不在线，还是给负责人，
-  负责人上线时在工作台里提醒。没指定负责人的群等管理员分配。
+  负责人上线时在工作台里提醒。
+- 没有负责人的群（任务表定不了、新群还没补上）：给在线、手上会话最少的技术支持——群名看得出产品线的
+  只给那条线的组（有数/知数 → BI 组，数据中台 → 中台组），看不出的给各组在线的人。都不在线就先等着，
+  有人上线后由定时任务分出去（assign_waiting）；管理员也可以手动分。
 - 管理员不接会话（只分配）：负责人是管理员的群，按同组技术支持分——先挑在线的，都不在线就给手上最少的；
   组里没有技术支持就等管理员分配。管理员手动把会话转给自己不受影响。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
@@ -17,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app import auth, send_queue
 from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, Message, Role, SendTask, Staff,
-                        Suggestion)
+                        Suggestion, Team)
 
 GroupKey = tuple[Channel, str]
 
@@ -50,11 +53,46 @@ def open_counts(session: Session) -> dict[uuid.UUID, int]:
     return dict(rows.all())
 
 
+def _least_busy(session: Session, pool: list[Staff]) -> Staff:
+    """手上进行中的会话最少的；一样多时给最近一天接得少的。"""
+    counts = open_counts(session)
+    since = _now() - timedelta(hours=24)
+    recent = dict(session.execute(
+        select(Conversation.assignee_id, func.count(Conversation.id))
+        .where(Conversation.opened_at >= since).group_by(Conversation.assignee_id)
+    ).all())
+    return min(pool, key=lambda s: (counts.get(s.id, 0), recent.get(s.id, 0), s.name))
+
+
+def _line_team(session: Session, channel: Channel, group_id: str) -> Team | None:
+    """群属于哪条产品线的组（按管理员指定的产品或群名；混合群看群名里先写的那条线）。看不出时返回 None。"""
+    from app import knowledge_owners
+
+    name = knowledge_owners._group_name(session, channel, group_id)
+    codes = knowledge_owners.group_codes(session, channel, group_id, name)
+    line = knowledge_owners.line_of_products(codes)
+    if line is None and knowledge_owners.is_mixed(codes):
+        line = knowledge_owners._first_line(name)
+    if line is None:
+        return None
+    return next((t for t in session.scalars(select(Team)) if knowledge_owners.line_of_team(t) == line), None)
+
+
+def _pick_without_owner(session: Session, channel: Channel, group_id: str) -> Staff | None:
+    """没有负责人的群：给在线、手上最少的技术支持（有产品线的只在那条线的组里挑）。都不在线返回 None。"""
+    stmt = select(Staff).where(Staff.active.is_(True), Staff.role != Role.ADMIN, Staff.team_id.is_not(None))
+    team = _line_team(session, channel, group_id)
+    if team is not None:
+        stmt = stmt.where(Staff.team_id == team.id)
+    online = [s for s in session.scalars(stmt) if auth.is_online(s)]
+    return _least_busy(session, online) if online else None
+
+
 def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
-    """按规则选人。没有负责人时返回 None（等管理员分配）。自动分流永远不分给管理员。"""
+    """按规则选人。返回 None 表示先等着（等有人上线或管理员分配）。自动分流永远不分给管理员。"""
     owner = owner_of(session, channel, group_id)
     if owner is None:
-        return None
+        return _pick_without_owner(session, channel, group_id)
     owner_takes = owner.role != Role.ADMIN
     if owner_takes and auth.is_online(owner):
         return owner
@@ -67,14 +105,7 @@ def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
         # 负责人是管理员时，同组都不在线也照样给同组的人（上线时提醒），不留给管理员
         pool = online or ([] if owner_takes else mates)
         if pool:
-            counts = open_counts(session)
-            since = _now() - timedelta(hours=24)
-            recent = dict(session.execute(
-                select(Conversation.assignee_id, func.count(Conversation.id))
-                .where(Conversation.opened_at >= since).group_by(Conversation.assignee_id)
-            ).all())
-            # 手上会话最少的；一样多时给最近一天接得少的
-            return min(pool, key=lambda s: (counts.get(s.id, 0), recent.get(s.id, 0), s.name))
+            return _least_busy(session, pool)
     return owner if owner_takes else None
 
 
@@ -98,6 +129,19 @@ def open_conversation(session: Session, channel: Channel, group_id: str, at: dat
         session.rollback()
         conv = current(session, channel, group_id)
     return conv
+
+
+def assign_waiting(session: Session) -> int:
+    """还没分出去的进行中会话（没负责人的群当时没人在线、刚补上负责人等）按规则再分一次，返回分出去几个。"""
+    moved = 0
+    for conv in session.scalars(select(Conversation).where(Conversation.ended_at.is_(None),
+                                                           Conversation.assignee_id.is_(None)).with_for_update()):
+        staff = pick(session, conv.channel, conv.group_id)
+        if staff is not None:
+            assign(conv, staff)
+            moved += 1
+    session.commit()
+    return moved
 
 
 def backfill(session: Session) -> int:

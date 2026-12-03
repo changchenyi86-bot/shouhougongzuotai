@@ -145,9 +145,54 @@ async def _sync_customers() -> None:
         await asyncio.sleep(max(settings.customer_sync_minutes, 5) * 60)
 
 
+def _fill_owners_once() -> int:
+    from app import knowledge_owners
+    from app.ops_support import assignments
+
+    def fetch():
+        data = assignments.fetch(settings.ops_task_db_config_file)
+        try:
+            groups = assignments.fetch_group_customers(settings.ops_task_db_config_file)
+        except assignments.AssignmentError:
+            groups = {}  # 群对照读不了时只按客户档案对上的客户
+        return data["assignments"], groups
+
+    with db.SessionLocal() as session:
+        return knowledge_owners.autofill(session, fetch)
+
+
+def _assign_waiting_once() -> int:
+    with db.SessionLocal() as session:
+        return routing.assign_waiting(session)
+
+
+async def _route_waiting() -> None:
+    """会话没人接的两种情况定时补：新群还没负责人（按任务表补，几分钟一次）；
+    没负责人的群来消息时没人在线、或刚补上负责人（每分钟按分流规则再分一次）。"""
+    last_fill = None
+    while True:
+        fill_every = settings.owner_autofill_minutes * 60
+        if settings.ops_task_db_config_file and fill_every > 0 and (
+                last_fill is None or asyncio.get_running_loop().time() - last_fill >= fill_every):
+            last_fill = asyncio.get_running_loop().time()
+            try:
+                filled = await asyncio.to_thread(_fill_owners_once)
+                if filled:
+                    log.info("按任务表给 %d 个新群补了群负责人", filled)
+            except Exception:  # noqa: BLE001  任务表连不上等，下一轮再试
+                log.exception("按任务表补群负责人出错")
+        try:
+            moved = await asyncio.to_thread(_assign_waiting_once)
+            if moved:
+                log.info("分出去 %d 个等着的会话", moved)
+        except Exception:  # noqa: BLE001
+            log.exception("分配等着的会话出错")
+        await asyncio.sleep(max(settings.waiting_assign_seconds, 10))
+
+
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
-    for name in ("app.ops_support", "app.ops_repurchase", "app.ep"):
+    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -207,6 +252,7 @@ async def lifespan(_: FastAPI):
         tasks.append(asyncio.create_task(ops_scheduler.run_interval_loop()))
     if settings.ops_repurchase_db_config_file:
         tasks.append(asyncio.create_task(repurchase_scheduler.run_interval_loop()))
+    tasks.append(asyncio.create_task(_route_waiting()))
     yield
     for task in tasks:
         task.cancel()

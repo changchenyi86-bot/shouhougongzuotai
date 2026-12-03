@@ -112,22 +112,66 @@ def test_away_counts_as_offline_and_nobody_online_falls_back_to_owner(client):
     assert _group(owner_c, "wrB")["pending_count"] == 1
 
 
-def test_no_owner_waits_for_admin(client):
+def _named_msg(client, group, name):
+    n = next(_n)
+    r = client.post("/api/messages", json={
+        "channel": "wecom", "external_id": f"{group}-{n}", "group_id": group, "group_name": name,
+        "is_external_group": True, "sender_id": CUSTOMER, "content": f"问题{n}",
+        "sent_at": (T0 + timedelta(seconds=n)).isoformat(),
+    })
+    assert r.status_code == 201, r.text
+
+
+def test_no_owner_goes_to_online_support(client):
     jy, jy_c = _member(client, "姜瑜", "BI 组")
-    _msg(client, "wrA")
+    _msg(client, "wrA")  # 群名看不出产品线：给各组在线的人
     g = _group(client, "wrA")
-    assert g["conversation_open"] and g["assignee"] is None and g["owner"] is None
-    assert [x["group_id"] for x in client.get("/api/groups", params={"view": "unassigned"}).json()] == ["wrA"]
-    assert _group(jy_c, "wrA") is None
+    assert g["conversation_open"] and g["owner"] is None and g["assignee"]["name"] == "姜瑜"
+    assert client.get("/api/groups", params={"view": "unassigned"}).json() == []
+    assert _group(jy_c, "wrA") is not None  # 替这个群处理时看得到
     # 技术支持不能指定负责人
     assert jy_c.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrA", "owner_id": jy}).status_code == 403
-    # 管理员指定负责人后，正在等的会话直接分过去
+    # 结束后群又回到没人负责：技术支持看不到了
+    assert _end(jy_c, "wrA").status_code == 201
+    assert _group(jy_c, "wrA") is None
+
+
+def test_no_owner_by_product_line_and_waits_until_someone_online(client):
+    _member(client, "姜瑜", "BI 组")
+    busy, _ = _member(client, "宋奔", "BI 组")
+    _owner(client, "wrX", busy)
+    _msg(client, "wrX")  # 宋奔手上已经有一个
+    _named_msg(client, "wrBI", "某银行-网易-BI-支持")
+    assert _assignee(client, "wrBI") == "姜瑜"  # BI 组在线、手上最少的
+    # 中台的群：中台组没人在线，不分给 BI 组的人，先等着
+    _named_msg(client, "wrBD", "某证券-网易-BD-支持")
+    assert _assignee(client, "wrBD") is None
+    assert [x["group_id"] for x in client.get("/api/groups", params={"view": "unassigned"}).json()] == ["wrBD"]
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 0
+    _member(client, "唐已杰", "中台组")  # 中台组有人上线了
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 1
+    assert _assignee(client, "wrBD") == "唐已杰"
+    # 管理员指定负责人后，以后的新会话按负责人走
+    other, _ = _member(client, "华柄印", "中台组")
+    _owner(client, "wrBD", other)
+    _end(client, "wrBD")
+    _named_msg(client, "wrBD", "某证券-网易-BD-支持")
+    assert _assignee(client, "wrBD") == "华柄印"
+    # 取消负责人：群还在，以后的新会话又按在线的人分
+    client.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrBD", "owner_id": None})
+    assert _group(client, "wrBD")["owner"] is None
+
+
+def test_no_owner_nobody_online_waits_for_admin(client):
+    jy, _ = _member(client, "姜瑜", "BI 组", online=False)
+    _msg(client, "wrA")
+    g = _group(client, "wrA")
+    assert g["conversation_open"] and g["assignee"] is None
+    # 管理员指定负责人后，正在等的会话直接分过去（负责人不在线、同组也没人在线，还是给负责人）
     _owner(client, "wrA", jy)
     assert _assignee(client, "wrA") == "姜瑜"
-    assert client.get("/api/groups", params={"view": "unassigned"}).json() == []
-    # 取消负责人：群还在，但以后的新会话又要等管理员
-    client.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrA", "owner_id": None})
-    assert _group(client, "wrA")["owner"] is None
 
 
 def test_transfer(client):
