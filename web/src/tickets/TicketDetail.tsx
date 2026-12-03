@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { attachmentUrl, CHANNEL_LABEL, type Channel, type Staff } from "../api";
 import CopyButton from "../CopyButton";
+import { useImageViewer } from "../ImageViewer";
 import {
   acceptTicket,
   addCollaborator,
@@ -56,6 +57,11 @@ const CANDIDATE_LABEL: Record<string, string> = {
 
 export default function TicketDetailView({ t, me, notify, onBack, onChanged, onOpenChat, onOpenTicket }: Props) {
   const [busy, setBusy] = useState(false);
+  // 工单里的截图：点开在当前页面的浮窗里看，可以左右切换
+  const viewImage = useImageViewer();
+  const ticketImages = t.attachments
+    .filter((a) => a.mime.startsWith("image/"))
+    .map((a) => ({ id: a.id, filename: a.file_name }));
   const [ask, setAsk] = useState<Ask>(null);
   const [note, setNote] = useState("");
   const [cancelReason, setCancelReason] = useState<"duplicate" | "mistake">("duplicate");
@@ -443,13 +449,12 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
             </h4>
             {t.attachments.some((a) => a.mime.startsWith("image/")) && (
               <div className="tk-atts">
-                {t.attachments
-                  .filter((a) => a.mime.startsWith("image/"))
-                  .map((a) => (
-                    <a key={a.id} href={attachmentUrl(a.id)} target="_blank" rel="noreferrer" title={a.file_name}>
-                      <img src={attachmentUrl(a.id)} alt={a.file_name} />
-                    </a>
-                  ))}
+                {ticketImages.map((a) => (
+                  <button key={a.id} type="button" className="tk-att-view" title={`${a.filename}（点击查看大图）`}
+                    onClick={() => viewImage(a, ticketImages)}>
+                    <img src={attachmentUrl(a.id)} alt={a.filename} />
+                  </button>
+                ))}
               </div>
             )}
             <FileChips
