@@ -153,16 +153,30 @@ def _directory_member_ids(channel: Channel, group_id: str) -> set[str]:
 
 
 def membership(session: Session, channel: Channel, group_id: str, agent: SendAgent) -> bool | None:
+    """这台发送电脑登录的号在不在这个群里。True 在，False 不在，None 不知道。
+
+    发送程序回报过「搜不到群」只说明那一次没搜到：企业微信的成员名单里有这个号、或者之后会话存档里
+    这个号在群里说过话，就仍然算在群里（12-03 真机上 POPO 挡住了企业微信，没搜到群，被误记成不在群里）。
+    """
     recorded = session.get(SendMembership, (channel, group_id, agent.agent_id))
-    if recorded is not None and recorded.account_id == agent.account_id:
-        return recorded.member
+    if recorded is not None and recorded.account_id == agent.account_id and recorded.member:
+        return True
     if not agent.account_id:
-        return None
-    if session.scalar(select(Message.id).where(Message.channel == channel, Message.group_id == group_id,
-                                              Message.sender_id == agent.account_id).limit(1)):
+        return recorded.member if recorded is not None and recorded.account_id is None else None
+    spoke = select(Message.id).where(Message.channel == channel, Message.group_id == group_id,
+                                     Message.sender_id == agent.account_id)
+    stale = recorded is not None and recorded.account_id != agent.account_id
+    if recorded is not None and not stale:
+        # 记过「搜不到」：只认那之后的发言
+        spoke = spoke.where(Message.sent_at > recorded.updated_at)
+    if session.scalar(spoke.limit(1)):
         return True
     ids = _directory_member_ids(channel, group_id)
-    return agent.account_id in ids if ids else None
+    if ids and agent.account_id in ids:
+        return True
+    if recorded is not None and not stale:
+        return False
+    return False if ids else None
 
 
 def handling_team(session: Session, staff: Staff | None, channel: Channel, group_id: str) -> uuid.UUID | None:
@@ -220,7 +234,8 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
     if not agents:
         return Route(None, team_id, message="电脑端发送程序不在线或企业微信未登录")
     states = [(a, membership(session, channel, group_id, a)) for a in agents]
-    pool = [a for a, member in states if member is True] or [a for a, member in states if member is None]
+    known = [a for a, member in states if member is True]
+    pool = known or [a for a, member in states if member is None]
     if not pool:
         return Route(None, team_id, message="发送电脑登录的企业微信号都不在这个群里")
     same = [a for a in pool if team_id and a.team_id == team_id]
@@ -239,7 +254,7 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
         return Route(None, team_id, primary(session, other_primaries, channel, group_id, None), message)
     ready = [a for a in pool if is_ready(a)]
     return Route(primary(session, ready, channel, group_id, team_id), team_id,
-                 message=None if ready else f"群里的发送号 {'、'.join(label(a) for a in pool)} 都不在线")
+                 message=None if ready else f"{'群里的' if known else ''}发送号 {'、'.join(label(a) for a in pool)} 都不在线")
 
 
 def _reroute(session: Session, task: SendTask, exclude: Collection[str]) -> Route:
@@ -471,6 +486,9 @@ def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error:
             _record_membership(session, task, agent_id, True, "sent")
         elif reason == "group_not_found":
             _record_membership(session, task, agent_id, False, "not_found")
+        elif reason == "wecom_unavailable":
+            # 企业微信被挡住、没反应：和在不在群里无关，这台先算不可用，等下一次心跳报好了再派给它
+            _mark_unready(session, agent_id, error)
         if not ok and nothing_sent and task.status == S.SENDING:
             tried = list(task.tried_agents or [])
             if agent_id not in tried:
@@ -498,6 +516,17 @@ def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error:
     elif task.status != new_status:
         raise ReportConflict(f"任务当前状态为 {task.status.value}，不能改为 {new_status.value}")
     return task
+
+
+def _mark_unready(session: Session, agent_id: str, detail: str | None) -> None:
+    agent = session.get(SendAgent, agent_id)
+    if agent is None:
+        return
+    if agent.wecom_ready or not agent.unready_since:
+        agent.unready_since = _now()
+    agent.wecom_ready = False
+    agent.detail = (detail or "企业微信现在操作不了")[:500]
+    session.flush()
 
 
 _last_learning: dict[str, float] = {}
