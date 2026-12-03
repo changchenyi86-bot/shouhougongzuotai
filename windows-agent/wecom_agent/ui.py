@@ -222,9 +222,12 @@ def fit_window_size(scale: float, work_width: int, work_height: int, x: int, y: 
     work_width/work_height 是窗口左上角 (x, y) 所在屏幕可用区域的宽高，x、y 是窗口左上角相对可用区域的位置。
     """
     margin_x, margin_y = max(x, 0), max(y, 0)
-    width = min(round(AUTO_WIDTH * scale), work_width - 2 * margin_x)
-    height = min(round(AUTO_HEIGHT * scale), work_height - 2 * margin_y)
-    return max(width, DEFAULT_WINDOW_SIZE[0]), max(height, DEFAULT_WINDOW_SIZE[1])
+    room_w, room_h = work_width - 2 * margin_x, work_height - 2 * margin_y
+    width = min(round(AUTO_WIDTH * scale), room_w)
+    height = min(round(AUTO_HEIGHT * scale), room_h)
+    # 一般不比原来的默认大小更小；但屏幕本身放不下时以屏幕为准（真机 12-03：虚拟机 1280×800、任务栏占 48，
+    # 窗口被放成 1280×860，下半截超出屏幕、输入框被任务栏盖住，校准做不下去）
+    return min(max(width, DEFAULT_WINDOW_SIZE[0]), room_w), min(max(height, DEFAULT_WINDOW_SIZE[1]), room_h)
 
 
 def auto_window_size(cfg: UIConfig) -> tuple[int, int] | None:
@@ -897,10 +900,11 @@ class WeComDriver:
         return rect
 
     def _key_points(self, rect: Rect) -> list[tuple[int, int]]:
-        """要点、要打字的几个位置：搜索框、输入框、聊天标题。"""
+        """要点、要打字的几个位置：搜索框、输入框、聊天标题。校准时还没记下的位置（都是 0）不算。"""
         c = self.cfg
-        return [rect.point(c.search_x, c.search_y), rect.point(c.input_x, c.input_y),
-                rect.point((c.header_left + c.header_right) / 2, (c.header_top + c.header_bottom) / 2)]
+        spots = [(c.search_x, c.search_y), (c.input_x, c.input_y),
+                 ((c.header_left + c.header_right) / 2, (c.header_top + c.header_bottom) / 2)]
+        return [rect.point(fx, fy) for fx, fy in spots if fx or fy]
 
     def _ensure_front(self, rect: Rect, points: list[tuple[int, int]] | None = None) -> None:
         """点击、粘贴之前确认这些位置上露出来的是企业微信，不是别的程序（不然字会打进别的程序里）。"""

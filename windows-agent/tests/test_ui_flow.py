@@ -942,10 +942,22 @@ def test_truncated_name_only_matches_real_prefix():
     (1.0, (1920, 1040), (1600, 900)),
     (2.0, (2880, 1704), (2800, 1624)),  # 真机：2880×1800、缩放 200%，原来的 1280 太窄
     (1.5, (1920, 1040), (1840, 960)),
-    (1.0, (1280, 720), (1280, 860)),  # 屏幕太小时不比原来的默认值更小
+    (1.0, (1920, 1080), (1600, 900)),
+    (1.0, (1440, 1000), (1360, 900)),
+    (1.0, (1600, 940), (1520, 860)),  # 一般不比原来的默认值（1280×860）更小
+    (1.0, (1280, 752), (1200, 672)),  # 真机 12-03 虚拟机：屏幕放不下默认大小时以屏幕为准，不超出屏幕
 ])
 def test_fit_window_size(scale, work, expected):
     assert ui.fit_window_size(scale, *work, 40, 40) == expected
+
+
+def test_key_points_skip_positions_not_calibrated_yet():
+    # 校准时还没指过的位置都是 0：不拿窗口左上角当成要点的地方去查有没有被挡住
+    driver = WeComDriver.__new__(WeComDriver)
+    driver.cfg = UIConfig()
+    assert driver._key_points(RECT) == []
+    driver.cfg = UIConfig(search_x=0.15, search_y=0.05)
+    assert driver._key_points(RECT) == [RECT.point(0.15, 0.05)]
 
 
 @pytest.mark.parametrize("text", ["1233321", "666", "测试 123", "", " 42 ", "１２３"])

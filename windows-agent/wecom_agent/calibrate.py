@@ -15,7 +15,11 @@ from wecom_agent.ui import (DEFAULT_WINDOW_SIZE, OcrLine, Rect, UIError, WeComDr
 
 
 def _ask_position(driver: WeComDriver, what: str, seconds: int = 5) -> tuple[int, int]:
-    input(f"\n准备好后按回车，然后在 {seconds} 秒内把鼠标移到【{what}】上并停住（不要点击）…")
+    input(f"\n准备好后按回车：企业微信会自动切到最前面，然后在 {seconds} 秒内把鼠标移到【{what}】上并停住（不要点击）…")
+    try:
+        driver.window()  # 按回车后这个黑色窗口在最前面，会挡住企业微信：替人把企业微信切到前面
+    except UIError as exc:
+        print(f"  没能把企业微信切到前面（{exc}），请自己点一下企业微信右边聊天记录的空白处")
     for i in range(seconds, 0, -1):
         print(f"  {i}…", flush=True)
         time.sleep(1)
@@ -74,7 +78,7 @@ def run(cfg: Config) -> bool:
     rect = driver.window()
     ui.search_x, ui.search_y = _frac(rect, *_ask_position(driver, "搜索框"))
 
-    print("\n第 3 步：请在企业微信里手动点开一个群（建议用专门建的测试群），然后回到这个窗口。")
+    print("\n第 3 步：请在企业微信里手动点开一个群（建议用专门建的测试群），然后点屏幕最下面任务栏里的这个黑色窗口回到这里。")
     input("点开群后按回车…")
     rect = driver.window()
     ui.input_x, ui.input_y = _frac(rect, *_ask_position(driver, "聊天输入框（打字的地方）"))
