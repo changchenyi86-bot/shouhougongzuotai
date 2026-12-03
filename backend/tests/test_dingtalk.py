@@ -511,3 +511,48 @@ def test_mention_by_sender_open_id_not_in_member_list(ding):
     assert ding.calls[-1][2] == '<@DLb-open-1> <@DLb-open-3> @没说过话 好的' and ding.calls[-1][3] == ['DLb-open-1', 'DLb-open-3']
     with db.SessionLocal() as s:
         assert s.get(SendTask, tid).warning == '未能提醒 没说过话'
+
+
+def _bus_folder(home):
+    folder = home / '.dws' / 'events' / 'open' / 'personal_stream' / '5d102e325785b49d'
+    folder.mkdir(parents=True)
+    (folder / 'bus.lock').write_text('215\n')
+    (folder / 'bus.meta').write_text(json.dumps({'source_kind': 'personal_stream', 'bus_pid': 215}))
+    (folder / 'bus.log').write_text('bus: idle timeout reached\n')
+    return folder
+
+
+def test_clear_stale_bus_after_container_rebuild(tmp_path, monkeypatch):
+    # 12-03 实测：容器重建后登记的 215 在新容器里是 uvicorn 的线程，dws 以为 bus 还活着，监听连失败
+    monkeypatch.setattr(settings, 'dingtalk_home', str(tmp_path))
+    folder = _bus_folder(tmp_path)
+    seen = []
+    monkeypatch.setattr(listener, '_is_dws', lambda pid: seen.append(pid) or False)
+    assert listener.clear_stale_bus() == [str(folder)]
+    assert seen == [215]
+    assert sorted(p.name for p in folder.iterdir()) == ['bus.log']
+    assert listener.clear_stale_bus() == []
+
+
+def test_clear_stale_bus_keeps_live_bus(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, 'dingtalk_home', str(tmp_path))
+    folder = _bus_folder(tmp_path)
+    monkeypatch.setattr(listener, '_is_dws', lambda pid: pid == 215)
+    assert listener.clear_stale_bus() == []
+    assert (folder / 'bus.lock').exists() and (folder / 'bus.meta').exists()
+
+
+def test_is_dws_checks_real_process(tmp_path, monkeypatch):
+    import os
+    import shutil
+    fake = tmp_path / 'dws'
+    shutil.copy(shutil.which('sleep'), fake)
+    monkeypatch.setattr(settings, 'dingtalk_dws_bin', '/usr/local/bin/dws')
+    proc = subprocess.Popen([str(fake), '30'])
+    try:
+        assert listener._is_dws(proc.pid)
+        assert not listener._is_dws(os.getpid())  # 号还在，但不是 dws（就像新容器里的 uvicorn）
+    finally:
+        proc.kill()
+        proc.wait()
+    assert not listener._is_dws(proc.pid)  # 进程没了
