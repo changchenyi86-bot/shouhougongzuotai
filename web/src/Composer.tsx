@@ -23,6 +23,7 @@ import {
   type Member,
   type DocImage,
   type ProductCode,
+  type QuoteBrief,
   type SendRoute,
   type Suggestion,
 } from "./api";
@@ -33,6 +34,7 @@ import Knowledge, { knowledgeBasis } from "./Knowledge";
 import { useImageViewer } from "./ImageViewer";
 import { FileIcon, formatSize, isImage } from "./MessageBody";
 import { senderName } from "./Sender";
+import { parseQuote } from "./quoteText";
 import {
   MentionBackdrop,
   MentionMenu,
@@ -80,12 +82,15 @@ const MAX_FILES = 9;
 type Pending = { key: number; name: string; att?: Attachment; error?: string; preview?: string; from?: string };
 type ChatMessage = InboxItem["message"];
 
+/** 消息自己说的话：引用回复只取回复部分 */
+const ownText = (m: ChatMessage) => (m.msg_type === "text" ? parseQuote(m.content)?.reply ?? m.content : m.content);
+
 /** 「回复 谁：『说了什么』」：一条建议回同一轮好几条消息时，列出是谁、几条 */
 function roundLabel(msgs: ChatMessage[]): { who: string; text: string } {
   const names = [...new Set(msgs.map((m) => senderName(m)))];
   const who = names.length > 2 ? `${names.slice(0, 2).join("、")} 等` : names.join("、");
-  if (msgs.length <= 1) return { who, text: msgs[0]?.content ?? "" };
-  return { who: `${who}（${msgs.length} 条）`, text: msgs.map((m) => m.content).join(" / ") };
+  if (msgs.length <= 1) return { who, text: msgs[0] ? ownText(msgs[0]) : "" };
+  return { who: `${who}（${msgs.length} 条）`, text: msgs.map(ownText).join(" / ") };
 }
 
 const clip = (text: string, n: number) => (text.length > n ? `${text.slice(0, n)}…` : text);
@@ -117,11 +122,22 @@ interface Props {
   /** 把这一轮转成工单：conversation 是自己点的，suggestion 是 AI 建议建单 */
   onTicket?: (source: "conversation" | "suggestion") => void;
   onOpenTicket?: (id: string) => void;
-  /** 撤回后「重新编辑」：把撤回的内容放回输入框（seq 变了才放） */
-  refill?: { text: string; attachments: Attachment[]; suggestionId: string | null; seq: number } | null;
+  /** 撤回后「重新编辑」：把撤回的内容放回输入框（seq 变了才放）；原来引用了消息的，引用也放回去 */
+  refill?: { text: string; attachments: Attachment[]; suggestionId: string | null; quote?: QuoteBrief | null; seq: number } | null;
   /** 放回去了（父组件清掉，换群再回来不再放） */
   onRefilled?: () => void;
+  /** 在聊天里点了某条消息的「引用」（seq 变了才放） */
+  quoteReq?: { quote: QuoteBrief; seq: number } | null;
+  /** 放上了（父组件清掉） */
+  onQuoted?: () => void;
 }
+
+/** 引用回复在各渠道怎么发出 */
+const QUOTE_NOTE: Record<string, string> = {
+  wecom: "发送电脑会在企业微信里引用这条；聊天里找不到它时，改成在回复开头写明引用的话",
+  dingtalk: "在钉钉里按引用回复发出；引用不了时，改成在回复开头写明引用的话",
+  feishu: "在飞书里按回复这条消息发出；回复不了时，改成在回复开头写明引用的话",
+};
 
 /** 本组的发送号发不了，问同事要不要改用别组在群里的号（不静默换组） */
 type AltAgent = { agentId: string; label: string; message: string };
@@ -138,6 +154,8 @@ export default function Composer(props: Props) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Pending[]>([]);
   const [linked, setLinked] = useState<InboxItem | null>(null);
+  // 引用回复：发出去时引用群里的这条消息
+  const [quote, setQuote] = useState<QuoteBrief | null>(null);
   const [basis, setBasis] = useState<Basis>(null);
   const [unlinked, setUnlinked] = useState(false); // 点了 ×，自己打字时不再自动关联
   const [chatOpen, setChatOpen] = useState(false);
@@ -177,6 +195,7 @@ export default function Composer(props: Props) {
     if (!refill) return;
     setText(refill.text);
     setFiles(refill.attachments.map((att) => ({ key: ++seq.current, name: att.filename, att })));
+    setQuote(refill.quote ?? null);
     setBasis(refill.text ? "typed" : null);
     setFilledChat(null);
     setConfirming(false);
@@ -188,6 +207,17 @@ export default function Composer(props: Props) {
     props.onRefilled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refill?.seq]);
+
+  // 点了聊天里某条消息的「引用」：放到输入框上方，光标放进输入框接着写回复
+  useEffect(() => {
+    const req = props.quoteReq;
+    if (!req) return;
+    setQuote(req.quote);
+    setConfirming(false);
+    textInput.current?.focus();
+    props.onQuoted?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.quoteReq?.seq]);
 
   useEffect(() => {
     if (!canMention) return;
@@ -293,7 +323,9 @@ export default function Composer(props: Props) {
   const viewImage = useImageViewer();
   const hasContent = !!text.trim() || ready.length > 0;
   // 企业微信的发送电脑靠群名找群；飞书、钉钉按群 id 发，不需要群名
-  const canSend = canAutoSend && hasContent && !uploading && (!!groupName || direct);
+  // 引用回复要有文字（引用挂在文字上）
+  const quoteNeedsText = !!quote && !text.trim();
+  const canSend = canAutoSend && hasContent && !uploading && !quoteNeedsText && (!!groupName || direct);
 
   // 发送快捷键菜单：点别处或按 Esc 收起
   useEffect(() => {
@@ -418,6 +450,7 @@ export default function Composer(props: Props) {
     files.forEach((f) => f.preview?.startsWith("blob:") && URL.revokeObjectURL(f.preview));
     setFiles([]);
     setLinked(null);
+    setQuote(null);
     setBasis(null);
     setUnlinked(false);
     setFilledChat(null);
@@ -476,6 +509,7 @@ export default function Composer(props: Props) {
           via_chat: basis === "chat",
           mentions: toRefs(spans),
           agent_id: agentId ?? null,
+          quote_message_id: quote?.message_id ?? null,
         });
       } catch (e) {
         if (!(e instanceof ConfirmAgentError)) throw e;
@@ -501,7 +535,9 @@ export default function Composer(props: Props) {
           ? "复制失败，请手动选择文字复制"
           : at.length
             ? `已复制。粘贴的「@名字」不会提醒对方，要提醒请在${app}里重新打 @ 选人`
-            : `已复制，请到${app}群里粘贴发送`,
+            : quote
+              ? `已复制。要引用，请在${app}里右键（手机上长按）原消息点「引用」，再粘贴发送`
+              : `已复制，请到${app}群里粘贴发送`,
       );
     });
 
@@ -568,6 +604,7 @@ export default function Composer(props: Props) {
     e.preventDefault();
     if (e.repeat || busy) return;
     if (!hasContent) return;
+    if (quoteNeedsText) return notify("引用回复要写几句文字");
     if (uploading) return notify("图片或文件还在上传，传完再发");
     if (!groupName) return notify("还不知道这个群的名字，无法自动发送");
     if (confirming && alt) return notify(`要改用「${alt.label}」发，请点确认条上的按钮`);
@@ -926,6 +963,19 @@ export default function Composer(props: Props) {
         </div>
       )}
 
+      {quote && (
+        <div className="quote-to" title={QUOTE_NOTE[channel]}>
+          <span className="quote-to-tag">引用</span>
+          <span className="quote-to-text">
+            <b>{quote.sender_name}</b>：{quote.summary}
+          </span>
+          <span className="quote-to-note">{QUOTE_NOTE[channel]}</span>
+          <button className="link" onClick={() => setQuote(null)} title="不引用这条" aria-label="不引用这条">
+            ×
+          </button>
+        </div>
+      )}
+
       {files.length > 0 && (
         <div className="chips">
           {files.map((f) =>
@@ -1029,7 +1079,8 @@ export default function Composer(props: Props) {
         <div className="confirm-send">
           <span>
             {channel === "feishu" ? "将由飞书机器人" : channel === "dingtalk" ? "将以工作台的钉钉账号" : route?.agent ? <>将由「<b>{route.agent.label}</b>」</> : "将以客服账号"}把{what}发到{app}群「<b>{groupName ?? "未命名的群"}</b>」
-            {atNames.length > 0 && <>，并 @ {atNames.join("、")}</>}，确认发送？
+            {atNames.length > 0 && <>，并 @ {atNames.join("、")}</>}
+            {quote && <>，引用 {quote.sender_name} 的「{clip(quote.summary, 16)}」</>}，确认发送？
             {route && !route.agent && route.message && <small className="confirm-warn">{route.message}</small>}
             {atDup.length > 0 && (
               <small className="confirm-warn">
@@ -1083,7 +1134,9 @@ export default function Composer(props: Props) {
             <button
               className="primary"
               disabled={busy || !canSend || confirming}
-              title={groupName || direct ? undefined : "还不知道这个群的名字，无法自动发送"}
+              title={
+                quoteNeedsText ? "引用回复要写几句文字" : groupName || direct ? undefined : "还不知道这个群的名字，无法自动发送"
+              }
               onClick={() => setConfirming(true)}
             >
               {uploading ? "上传中…" : "发送"}

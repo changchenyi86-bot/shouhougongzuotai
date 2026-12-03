@@ -234,6 +234,19 @@ class Dws:
             args += ['--at-open-dingtalk-ids', ','.join(at_ids)]
         return field(self.run(args + ['--format', 'json']), 'openTaskId', 'open_task_id')
 
+    def reply_text(self, cid, ref_msg_id, ref_sender, text, at_ids, key):
+        """引用回复群里的一条消息（钉钉里显示成引用）。正文按纯文本发，不是 Markdown。
+
+        返回 (openTaskId, openMessageId)：有的版本直接给消息编号，有的只给任务编号，要再查发送状态。
+        """
+        args = ['chat', 'message', 'reply', '--group', cid, '--ref-msg-id', ref_msg_id, '--ref-sender', ref_sender,
+                '--content', text, '--uuid', key, '--ai-tag=false']
+        if at_ids:
+            args += ['--at-open-dingtalk-ids', ','.join(at_ids)]
+        obj = self.run(args + ['--format', 'json'])
+        return (field(obj, 'openTaskId', 'open_task_id'),
+                field(obj, 'openMessageId', 'open_message_id', 'messageId', 'message_id', 'openMsgId'))
+
     def send_file(self, cid, path, key):
         return field(self.run(['chat', 'message', 'send', '--conversation-id', cid, '--msg-type', 'file', '--file', str(path),
                                '--idempotency-key', key, '--ai-tag=false', '--format', 'json'], timeout=120), 'openTaskId', 'open_task_id')

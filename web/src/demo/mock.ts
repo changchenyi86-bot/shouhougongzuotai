@@ -31,6 +31,7 @@ import { handleOps } from "./opsMock";
 import { handleRepurchase } from "./repurchaseMock";
 import { MockHttpError } from "./httpError";
 import { handleTickets } from "./ticketMock";
+import { briefOf } from "../quoteText";
 
 const at = (h: number, m: number) => {
   const d = new Date();
@@ -609,7 +610,14 @@ function build(): Room[] {
   });
   say(bank, null, 10, 11, "@sln 您好，从日志看是导出请求超时（504）。这张报表数据量较大，建议先在「导出设置」里把导出方式改成「后台导出」，导出完成后会在消息中心提醒您下载。");
   // 客户接着连发两句追问：两句并成一轮，AI 只写一条建议，先把追问补全成完整的问题再查知识
-  const first = say(bank, "p3Lm", 10, 24, "改成后台导出了，还是不行");
+  // 客户在微信里引用了上面那条回复再追问（会话存档里引用拼在前面，页面上显示成回复加下面一块引用）
+  const first = say(
+    bank,
+    "p3Lm",
+    10,
+    24,
+    "「李四：@sln 您好，从日志看是导出请求超时（504）。这张报表数据量较大，建议先在「导出设置」里把导出方式改成「后台导出」…」\n- - - - - - - - - - - - - - -\n改成后台导出了，还是不行",
+  );
   m = say(bank, "p3Lm", 10, 24, "消息中心里一直显示排队中，等了十几分钟了");
   suggest(bank, first, "merged", { merged_into: `s-${m.id}` });
   suggest(bank, m, "ready", {
@@ -824,6 +832,7 @@ function deliver(r: Room, task: SendTask, warning: string | null = null) {
     task.finished_at = new Date().toISOString();
     task.recall_until = new Date(Date.now() + RECALL_MS).toISOString();
     task.warning = warning;
+    if (task.quote) task.quote_mode = "native";
   });
   step(7000, () => task.status === "sent" && landInChat(r, task));
 }
@@ -840,7 +849,12 @@ function landInChat(r: Room, task: SendTask) {
     ids.push(m.id);
   }
   if (task.content) {
-    const m = say(r, null, 0, 0, task.content, who);
+    // 企业微信的真引用在会话存档里是「回复: 原话」加分隔线拼在回复前面；钉钉、飞书只有回复的字
+    const text =
+      task.quote && r.group.channel === "wecom"
+        ? `回复: ${task.quote.summary}\n${"- ".repeat(18).trim()}\n${task.content}`
+        : task.content;
+    const m = say(r, null, 0, 0, text, who);
     m.sent_at = m.received_at = task.finished_at ?? now;
     ids.push(m.id);
   }
@@ -1187,6 +1201,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if (s) handled(s, "adopted").final_content = String(data.content ?? "");
     const mentions = (data.mentions as SendTask["mentions"]) ?? [];
     const dup = mentions.filter((x) => membersOf(r).find((m) => m.name === x.name)?.duplicate).map((x) => x.name);
+    const quoted = r.items.find((i) => i.message.id === data.quote_message_id)?.message;
     const task: SendTask = {
       id: `t${++seq}`,
       suggestion_id: s?.id ?? null,
@@ -1203,6 +1218,8 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       agent_label: by?.label ?? null,
       assigned_agent: by?.agent_id ?? null,
       handoff: null,
+      quote: quoted ? briefOf(quoted, quoted.sender_name ?? "群成员") : null,
+      quote_mode: null,
     };
     r.outbox.push(task);
     deliver(r, task, dup.length

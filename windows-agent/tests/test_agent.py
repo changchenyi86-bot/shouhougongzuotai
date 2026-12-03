@@ -79,8 +79,9 @@ class FakeServer:
         path.write_bytes(b"x")
         return path
 
-    def report(self, task_id, ok, error, warning=None, nothing_sent=False, reason=None):
+    def report(self, task_id, ok, error, warning=None, nothing_sent=False, reason=None, quote_mode=None):
         self.flags.append((task_id, nothing_sent, reason))
+        self.quote_modes = getattr(self, "quote_modes", []) + [(task_id, quote_mode)]
         if warning:
             self.warnings.append((task_id, warning))
         if self.reject_report:
@@ -100,9 +101,10 @@ class FakeDriver:
     def status(self):
         return True, "企业微信已就绪"
 
-    def send(self, group_name, content, files=None, mentions=None):
+    def send(self, group_name, content, files=None, mentions=None, quote=None):
         self.sent.append((group_name, content) if not files else (group_name, content, [f.name for f in files]))
         self.mentions.append(mentions)
+        self.quotes = getattr(self, "quotes", []) + [quote]
         r = self.results.pop(0) if self.results else SendResult(True)
         if isinstance(r, Exception):
             raise r
@@ -267,7 +269,7 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
     server = Server(ServerConfig())
     monkeypatch.setattr(server, "_post", post)
     task, _ = server.claim(5)
-    assert sent[0][1]["features"] == ["mentions", "recall"]
+    assert sent[0][1]["features"] == ["mentions", "recall", "quote"]
     assert [(m.name, m.kind, m.user_id) for m in task.mentions] == [("张三", "wechat", "wmA")]
     assert task.kind == "send"
     server.report("t1", True, None, "没 @ 上")
@@ -430,3 +432,26 @@ def test_comparable_ignores_wecom_space_after_mention():
     assert same_text("@张三 您好", "@张三 您好", ["张三"])
     assert same_text("@张三 您好\r\n第二行", "@张三您好\n第二行", ["张三"])
     assert not same_text("@张三 您好", "@张三 你好", ["张三"])
+
+
+def test_quote_parsed_downloaded_passed_and_mode_reported(monkeypatch):
+    from wecom_agent.config import ServerConfig
+    from wecom_agent.server import Quote, Server
+
+    body = {"task": {"id": "t1", "group_name": "群A", "content": "好的", "attachments": [], "mentions": [],
+                     "quote": {"sender_name": "张三", "msg_type": "image", "content": "", "prefix": "「张三：[图片]」\n- -\n",
+                               "attachment": {"id": "a1", "filename": "截图.png"}, "from_self": False,
+                               "sent_at": "2026-12-03T10:00:00+00:00"}}, "retry_after": 0}
+    srv = Server(ServerConfig())
+    monkeypatch.setattr(srv, "_post", lambda path, data, timeout=None: body)
+    task, _ = srv.claim()
+    assert task.quote == Quote("张三", "image", "", "「张三：[图片]」\n- -\n", None, task.quote.attachment, False)
+    assert task.quote.attachment.filename == "截图.png"
+
+    server, driver = FakeServer(), FakeDriver([SendResult(True, quote_mode="native")])
+    server.tasks = [task]
+    runner, _ = _runner(server, driver)
+    runner.step()
+    runner.step()
+    assert driver.quotes[0] is task.quote and task.quote.image.name == "截图.png"
+    assert server.quote_modes == [("t1", "native")]

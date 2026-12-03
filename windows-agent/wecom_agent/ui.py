@@ -17,7 +17,8 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import find_file_name, find_text_block, find_title, match_title, message_text, normalize
+from wecom_agent.matching import (find_file_name, find_text_block, find_title, match_title, message_text, normalize,
+                                  quote_target)
 from wecom_agent.mention import Mention
 from wecom_agent.runner import RecallResult, SendResult
 
@@ -64,6 +65,10 @@ RECALL_VERIFY_SECONDS = 5.0  # 撤回要等服务器回应，最多看这么久�
 WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
 RECALL_PAGE_NOTCHES = 5  # 找不到要撤回的消息时，每次往上翻几格滚轮（约大半屏，相邻两屏要有重叠）；真机可调
 RECALL_BOTTOM_NOTCHES = 20  # 每条开始找之前，先往下滚几格回到最新消息（要大于往上翻的总格数）
+QUOTE_PAGES = 4  # 找要引用的消息时最多看几屏（最新一屏 + 往上翻 3 次）
+QUOTE_WAIT = 1.5  # 点「引用」后最多等输入框那里出现引用多少秒
+QUOTE_BAND = 0.10  # 引用可能把输入框往上撑：输入框上面再多看这么高（占窗口高度的比例）
+QUOTE_MENU = ("引用",)  # 右键菜单里引用那一项（企业微信 5.0：复制 | 转发、引用、多选 | …）
 
 
 class UIError(Exception):
@@ -681,6 +686,9 @@ class WeComDriver:
         self._warnings: list[str] = []  # 发出去了、但有没做到的（如没 @ 上），回报给工作台
         self._at_keys: str | None = None  # 打 @ 用哪种按键能弹出成员列表：unicode / shift2（第一次试出来后记住）
         self._at_space: bool | None = None  # 企业微信 @ 完一个人后会不会自己在名字后面加空格（第一次看出来后记住）
+        self._quote_mode: str | None = None  # 这次的引用怎么发的：native 点了「引用」/ text 在开头写明引用的话
+        # 引用放进输入框后：(输入框那块区域, 点「引用」前那块区域的样子)，没发出时用来把引用去掉
+        self._quote_area: tuple[tuple[int, int, int, int], object] | None = None
 
     # ---- 状态 ----
 
@@ -801,7 +809,7 @@ class WeComDriver:
             while self.clip.sequence() == seq and time.monotonic() - waited < 0.2:
                 time.sleep(0.02)
         if self.clip.sequence() != seq and self._copied_by_wecom():
-            if expect is None or _same_text(self.clip.get_text() or "", expect):
+            if expect is None or self._input_is(self.clip.get_text() or "", expect):
                 return True
         if "输入框核对用了慢办法" not in self._notes:
             self._notes.append("输入框核对用了慢办法")
@@ -809,7 +817,15 @@ class WeComDriver:
         if left > 0:
             time.sleep(left)
         got = self._read_input(x, y)
-        return got != "" if expect is None else _same_text(got or "", expect)
+        return got != "" if expect is None else self._input_is(got or "", expect)
+
+    def _input_is(self, got: str, expect: str) -> bool:
+        """输入框里复制出来的和要发的一样。引用了消息时，复制出来的前面可能带着被引用的话，以回复结尾也算。"""
+        if _same_text(got, expect):
+            return True
+        tail = expect.replace("\r\n", "\n").replace("\r", "\n").strip()
+        return (self._quote_area is not None and bool(tail)
+                and got.replace("\r\n", "\n").replace("\r", "\n").strip().endswith(tail))
 
     def _wait_sent(self, x: int | None, y: int | None, pane, before) -> bool:
         """按发送键后核对输入框清空了（说明消息发出去了）。
@@ -1226,8 +1242,8 @@ class WeComDriver:
             found = find_text_block(lines, value, reach_right=box[0] + OWN_RIGHT * width)
         return found
 
-    def _locate_image(self, box, frame, path):
-        """仅在消息区右侧对图片缩略图做多尺度匹配。"""
+    def _locate_image(self, box, frame, path, own: bool = True):
+        """在消息区对图片缩略图做多尺度匹配。own：只找自己这边（右侧）发的；False：只找别人（左侧）发的。"""
         try:
             import cv2
             import numpy as np
@@ -1248,8 +1264,11 @@ class WeComDriver:
                 template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)
                 if np.std(template) > 1:
                     scores = cv2.matchTemplate(screen, template, cv2.TM_CCOEFF_NORMED)
-                    # 左边缘必须在自己这一侧，绝不选左边别人发的图。
-                    scores[:, :int(screen.shape[1] * OWN_LEFT)] = -1
+                    # 左边缘必须在要找的那一侧：撤回绝不选左边别人发的图，引用别人的图也不选右边自己发的
+                    if own:
+                        scores[:, :int(screen.shape[1] * OWN_LEFT)] = -1
+                    else:
+                        scores[:, int(screen.shape[1] * OWN_LEFT):] = -1
                     _, score, _, point = cv2.minMaxLoc(scores)
                     if score >= best:
                         best = score
@@ -1258,19 +1277,192 @@ class WeComDriver:
             width = max(width + 1, round(width * 1.08))
         return result
 
+    # ---- 引用 ----
+
+    def _quote(self, rect: Rect, name: str, quote) -> str | None:
+        """在聊天里找到要引用的那条消息，右键点「引用」，核对输入框那里出现了引用。
+
+        引用上了返回 None（之后填回复、按发送键，发出去的就是引用回复）；没做到返回原因，调用方改成
+        在回复开头写明引用的话。每次点之前都核对群名；找不准就不点，绝不引用错别的消息。
+        """
+        c = self.cfg
+        kind = quote.msg_type
+        if kind == "text":
+            value = quote.content
+        elif kind == "file":
+            value = quote.filename
+        elif kind == "image":
+            value = quote.image
+        else:
+            return "这类消息发送电脑认不出来"
+        if not value:
+            return "图片没下载下来，认不出是哪张" if kind == "image" else "原消息没有内容可以比对"
+        box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
+        # 输入框（含上面的工具栏）；引用可能把输入框往上撑，再多看一截
+        compose = rect.box(c.header_left, max(c.header_bottom, c.input_y - RECALL_TOOLBAR_HEIGHT - QUOTE_BAND), 1, 1)
+        self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+        self._wheel(-RECALL_BOTTOM_NOTCHES)
+        time.sleep(0.15)
+        location = None
+        for page in range(QUOTE_PAGES):
+            frame = self._grab(box)[0]
+            location = self._locate_quote(box, frame, quote, value)
+            if location:
+                break
+            if page < QUOTE_PAGES - 1:
+                self._wheel(RECALL_PAGE_NOTCHES)
+                time.sleep(0.2)
+        self._mark("查找引用的消息")
+        if not location:
+            self._quote_shot("quote-notfound")
+            return "聊天里最近几屏没找到这条消息"
+        self.verify_header(rect, name)
+        base = self._grab(compose)[0]
+        base_texts = {normalize(ln.text) for ln in self.ocr.read(compose, image=base)}
+        before = self._popups()
+        x, y = (location[0] + location[2]) // 2, (location[1] + location[3]) // 2
+        self._ensure_front(rect, [(x, y)])  # 右键前确认那条消息上面没盖着别的程序的窗口
+        self.gui.rightClick(x, y)
+        popup = self._wait_popup(before, 1.0)
+        time.sleep(0.1)  # 菜单弹出后稍等它画完再识字
+        self._quote_shot("quote-menu")
+        windows = self._popups()
+        menus = [windows[h][1] for h in popup[0] if h in windows] if popup else []
+        sx, sy = rect.width / DEFAULT_WINDOW_SIZE[0], rect.height / DEFAULT_WINDOW_SIZE[1]
+        ranges = menus + [(int(x - 300 * sx), int(y - 450 * sy), int(x + 300 * sx), int(y + 450 * sy))]
+        area = (min(b[0] for b in ranges), min(b[1] for b in ranges), max(b[2] for b in ranges), max(b[3] for b in ranges))
+        menu = self.ocr.read(area)
+        log.info("引用：右键菜单附近识别到：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in menu) or "没有文字")
+
+        def in_menu(ln: OcrLine) -> bool:
+            return any(b[0] <= ln.center[0] <= b[2] and b[1] <= ln.center[1] <= b[3] for b in menus)
+
+        anchors = [ln for ln in menu if normalize(ln.text) in MENU_ANCHORS]
+        choices = [ln for ln in menu if normalize(ln.text) in QUOTE_MENU]
+        if menus:
+            # 菜单是单独的小窗口：只认窗口里的那一项，聊天内容里正好有「引用」两个字也不会点错
+            choices = [ln for ln in choices if in_menu(ln)]
+        else:
+            # 万一这个版本把菜单画在主窗口里：只认旁边还有别的菜单项的那个
+            choices = [ln for ln in choices if any(a is not ln and abs(ln.center[0] - a.center[0]) <= 180 * sx
+                                                   and abs(ln.center[1] - a.center[1]) <= 300 * sy for a in anchors)]
+        if not anchors or len(choices) != 1:
+            self._keys("esc")
+            return "右键菜单里没认出「引用」" if anchors else "右键后没认出菜单"
+        self.verify_header(rect, name)
+        self.gui.click(*choices[0].center)
+        self._mark("点引用")
+        self._quote_area = (compose, base)  # 从这里起输入框上可能有引用了，没发出要去掉
+        changed = self._wait_changed(compose, base, QUOTE_WAIT)
+        time.sleep(0.15)  # 引用条出来后稍等它画完再识字
+        after = self._grab(compose)[0]
+        lines = [ln for ln in self.ocr.read(compose, image=after) if normalize(ln.text) not in base_texts]
+        self._quote_shot("quote-set")
+        log.info("引用：点「引用」后输入框那里%s，新出现的字：%s", "有变化" if changed else "没变化",
+                 "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines) or "没有")
+        if changed and self._looks_quoted(lines, quote):
+            return None
+        if changed:
+            # 有变化但认不出是不是这条的引用：去掉，改在开头写明引用的话；去不掉就不发，免得引用错
+            if not self._drop_quote():
+                self._quote_area = None
+                raise UIError("点了「引用」后输入框有变化，但认不出是不是要引用的那条，也没能去掉，未发送。"
+                              "请到发送电脑上看一下企业微信的输入框")
+            return "点了「引用」后没认出输入框上的引用"
+        self._quote_area = None
+        return "点了「引用」后输入框没有出现引用"
+
+    def _locate_quote(self, box, frame, quote, value):
+        """要引用的消息在聊天里的位置。别人发的在左边，这个号自己发的在右边；同样的话有几条时取最下面（最新）的。"""
+        own = bool(quote.from_self)
+        if quote.msg_type == "image":
+            return self._locate_image(box, frame, value, own=own)
+        lines = self.ocr.read(box, image=frame)
+        threshold = box[0] + OWN_LEFT * (box[2] - box[0])
+        side = [ln for ln in lines if (ln.x0 >= threshold) == own]
+        if quote.msg_type == "file":
+            return find_file_name(side, value)
+        return find_text_block(side, quote_target(value))
+
+    def _looks_quoted(self, lines: list[OcrLine], quote) -> bool:
+        """点「引用」后新出现的字里有没有这条消息的引用：发的人的名字，或原话（文件名）的开头。"""
+        text = normalize("".join(ln.text for ln in lines))
+        if not text:
+            return False
+        who = normalize(quote.sender_name or "")
+        if len(who) >= 2 and who[:6] in text:
+            return True
+        if quote.msg_type == "image":
+            return "图片" in text
+        head = normalize(quote_target(quote.content if quote.msg_type == "text" else quote.filename or ""))[:6]
+        return len(head) >= 2 and head in text
+
+    def _drop_quote(self) -> bool:
+        """把放进输入框的引用去掉（回复没发出时）。输入框那块恢复成点「引用」前的样子才算去掉了。"""
+        compose, base = self._quote_area or (None, None)
+        self._quote_area = None
+        if compose is None:
+            return True
+        try:
+            if self._win is not None and focus_owner(self._win):
+                # 键盘在别的程序那里：先把企业微信切回来，切不回来就不按键（不往别的程序里按删除）
+                _foreground(self._win.hwnd)
+                time.sleep(COVER_RECHECK)
+                if focus_owner(self._win):
+                    log.warning("回复没发出，键盘在别的程序那里，没去掉输入框上的引用")
+                    return False
+            # 不用鼠标点（引用条可能正好在输入框的位置上），只按键：清空文字，再退格、Esc 去掉引用
+            for combo in ("ctrl+a", "delete", "backspace", "backspace", "esc"):
+                self._keys(combo)
+                if combo in ("backspace", "esc") and not differs(self._grab(compose)[0], base):
+                    return True
+            time.sleep(0.2)
+            gone = not differs(self._grab(compose)[0], base)
+        except Exception:  # noqa: BLE001  去引用出错也要把原来的错报出去
+            log.exception("去掉引用出错")
+            gone = False
+        self._quote_shot("quote-drop")
+        log.warning("回复没发出，%s", "已去掉输入框上的引用" if gone else "没能确认去掉了输入框上的引用")
+        return gone
+
+    def _quote_fallback(self, quote, content: str, why: str) -> str:
+        """真引用做不到：回复开头写明引用的是谁的哪句话。"""
+        self._quote_mode = "text"
+        self._warnings.append(f"企业微信里没能引用原消息（{why}），改成在回复开头写明引用的话")
+        log.info("没能引用原消息（%s），在回复开头写明引用的话", why)
+        return quote.prefix + content
+
+    def _quote_still_there(self) -> bool:
+        """清空输入框后引用还在不在（输入框那块和点「引用」前不一样，说明引用条还在）。"""
+        compose, base = self._quote_area
+        if differs(self._grab(compose)[0], base):
+            return True
+        self._quote_area = None
+        return False
+
+    def _quote_shot(self, tag: str) -> None:
+        """排查引用时（config.ini 里 quote_debug = true）留一张截图。平时不截，不耽误发送。"""
+        if getattr(self.cfg, "quote_debug", False):
+            save_screen(tag)
+
     # ---- 发送 ----
 
     def send(self, group_name: str, content: str, files: list[Path] | None = None,
-             mentions: list[Mention] | None = None) -> SendResult:
-        """先逐个发图片、文件（各算一条消息），再发文字。mentions 是文字里要真正 @ 的人，按出现的先后。"""
+             mentions: list[Mention] | None = None, quote=None) -> SendResult:
+        """先逐个发图片、文件（各算一条消息），再发文字。mentions 是文字里要真正 @ 的人，按出现的先后。
+
+        quote：文字要引用的群消息（server.Quote）。在聊天里找到它、右键「引用」再填回复；
+        找不到或引用不上就在回复开头加上 quote.prefix（写明引用了谁的哪句话）照常发出，并报给工作台。
+        """
         done: list[str] = []
         self._pressed = False  # 是否已按下发送键、还没核对结果
         self._ever_pressed = False
         self._marks, self._notes, self._warnings = [("开始", time.monotonic())], [], []
+        self._quote_mode = None
         self.ocr.spent = 0.0
         try:
-            self._send(group_name, content, files or [], done, mentions or [])
-            return SendResult(True, warning="；".join(self._warnings) or None)
+            self._send(group_name, content, files or [], done, mentions or [], quote)
+            return SendResult(True, warning="；".join(self._warnings) or None, quote_mode=self._quote_mode)
         except UIError as exc:
             shot = save_screen("failed")
             log.warning("未发送：%s（截图 %s）", exc, shot)
@@ -1315,7 +1507,7 @@ class WeComDriver:
         self._keys(self.cfg.send_key)
         return pane
 
-    def _send(self, name: str, content: str, files: list[Path], done: list[str], at: list[Mention]) -> None:
+    def _send(self, name: str, content: str, files: list[Path], done: list[str], at: list[Mention], quote=None) -> None:
         from wecom_agent.clipboard import is_image
 
         rect = self.open_group(name)
@@ -1347,32 +1539,51 @@ class WeComDriver:
 
         if not content:
             return
-        self._ensure_front(rect, [(ix, iy)])  # 粘贴前确认输入框上面没有别的程序的窗口
-        # 核对 1：回复确实进了输入框（而不是别处）
-        kept = len(self._warnings)
-        for attempt in range(2):
-            try:
-                if at:
-                    self._fill_with_mentions(rect, content, at, ix, iy)
-                else:
-                    self._fill_plain(content, ix, iy)
-                break
-            except FocusLost as lost:
-                # 键盘被别的程序抢走了：把企业微信切回来、清空输入框，从头再填一次；切不回来或又被抢就不发
-                log.warning("填回复时键盘被「%s」抢走了（第 %d 次）", lost.who, attempt + 1)
-                if not self._refocus_and_clear(ix, iy) or attempt == 1:
-                    raise  # 第二次：能切回来就先清空输入框，不留填了一半的回复
-                del self._warnings[kept:]
-                self._notes.append("键盘被别的程序抢走过，清空后重填了一次")
-        self._mark("填写并核对")
-        # 核对 2：按发送键前再确认一次还是这个群
-        before = self._press_send(rect, name, ix, iy)
-        self._mark("核对群名并按发送")
-        # 核对 3：输入框清空了，说明消息发出去了
-        if not self._wait_sent(ix, iy, pane, before):
-            self._clear_input(ix, iy)
-            raise UIError("按了发送键，但输入框没有清空。请到群里确认消息有没有发出，再检查企业微信的发送快捷键设置")
-        self._mark("确认已发出")
+        if quote is not None:
+            why = self._quote(rect, name, quote)
+            if why:
+                content = self._quote_fallback(quote, content, why)
+            else:
+                self._quote_mode = "native"
+        try:
+            self._ensure_front(rect, [(ix, iy)])  # 粘贴前确认输入框上面没有别的程序的窗口
+            # 核对 1：回复确实进了输入框（而不是别处）
+            kept = len(self._warnings)
+            for attempt in range(2):
+                try:
+                    if at:
+                        self._fill_with_mentions(rect, content, at, ix, iy)
+                    else:
+                        self._fill_plain(content, ix, iy)
+                    break
+                except FocusLost as lost:
+                    # 键盘被别的程序抢走了：把企业微信切回来、清空输入框，从头再填一次；切不回来或又被抢就不发
+                    log.warning("填回复时键盘被「%s」抢走了（第 %d 次）", lost.who, attempt + 1)
+                    if not self._refocus_and_clear(ix, iy) or attempt == 1:
+                        raise  # 第二次：能切回来就先清空输入框，不留填了一半的回复
+                    del self._warnings[kept:]
+                    self._notes.append("键盘被别的程序抢走过，清空后重填了一次")
+                    if self._quote_area is not None and not self._quote_still_there():
+                        # 清空输入框时引用也跟着没了：改成在开头写明引用的话再填
+                        content = self._quote_fallback(quote, content, "重填时引用被清掉了")
+            self._mark("填写并核对")
+            # 核对 2：按发送键前再确认一次还是这个群
+            before = self._press_send(rect, name, ix, iy)
+            self._mark("核对群名并按发送")
+            # 核对 3：输入框清空了，说明消息发出去了
+            if not self._wait_sent(ix, iy, pane, before):
+                self._clear_input(ix, iy)
+                raise UIError("按了发送键，但输入框没有清空。请到群里确认消息有没有发出，再检查企业微信的发送快捷键设置")
+            self._mark("确认已发出")
+            if self._quote_mode == "native":
+                self._quote_shot("quote-sent")
+        except UIError as exc:
+            # 引用已经放进输入框、消息却没发出：把引用去掉，免得下一条回复带着它发出去
+            if self._quote_area is not None and not self._drop_quote():
+                exc.args = (f"{exc}。企业微信输入框上可能还留着引用，请到发送电脑上把它点掉",)
+            raise
+        finally:
+            self._quote_area = None
 
     # ---- 填写回复、@ 群成员 ----
 
@@ -1403,7 +1614,9 @@ class WeComDriver:
                 log.info("@ 后输入框复制出：%r；剪贴板格式：%s", got, self.clip.formats())
             except Exception:  # noqa: BLE001  只是排查信息
                 log.exception("读剪贴板格式失败")
-        if not mentions.same_text(got or "", content, names):
+        if not (mentions.same_text(got or "", content, names)
+                or (self._quote_area is not None and mentions.comparable(got or "", names).endswith(
+                    mentions.comparable(content, names)))):
             log.warning("@ 之后输入框里的内容和回复对不上，改为整段按普通文字发出。输入框：%r；回复：%r", got, content)
             self._clear_input(ix, iy)
             self._fill_plain(content, ix, iy)

@@ -67,6 +67,7 @@ class UIConfig:
     ocr_threads: int = 4  # 识字用几个线程。大小核的 CPU 上填大核的个数最快；0 = 每个核心一个（通常更慢）
     mention_debug: bool = False  # true：@ 群成员时每一步都截图存到 logs/screens（排查用，会慢一些）
     recall_debug: bool = False  # true：撤回关键步骤截图，供真机排查
+    quote_debug: bool = False  # true：引用回复的关键步骤截图（右键菜单、引用条、发出后），供真机排查
     calibrated: bool = False
 
 

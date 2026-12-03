@@ -492,6 +492,18 @@ export interface SendTask {
   message_ids?: string[];
   /** 文字和每张图、每个文件都在聊天记录里对上了：显示在那条消息下面，不再单独显示一份 */
   landed?: boolean;
+  /** 引用回复的那条群消息 */
+  quote?: QuoteBrief | null;
+  /** native：在群里是真引用；text：渠道引用不了，在开头写明了引用的话；还没发出时为空 */
+  quote_mode?: "native" | "text" | null;
+}
+
+/** 引用的那条消息：谁、说了什么（摘要） */
+export interface QuoteBrief {
+  message_id: string;
+  sender_name: string;
+  summary: string;
+  msg_type: string;
 }
 
 /** 一次结束会话的记录 */
@@ -567,6 +579,8 @@ export const sendToGroup = (body: {
   mentions?: MentionRef[];
   /** 同事同意改用的别组的号 */
   agent_id?: string | null;
+  /** 引用回复：要引用的那条群消息 */
+  quote_message_id?: string | null;
 }) => post<SendTask>("/api/conversations/send", body);
 
 export const fetchSendRoute = (channel: Channel, group_id: string) =>

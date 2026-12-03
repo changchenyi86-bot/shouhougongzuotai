@@ -556,3 +556,48 @@ def test_is_dws_checks_real_process(tmp_path, monkeypatch):
         proc.kill()
         proc.wait()
     assert not listener._is_dws(proc.pid)  # 进程没了
+
+
+def test_quote_reply_and_fallback(ding):
+    replies = []
+
+    def reply_text(cid, ref, sender, text, ids, key):
+        if ref == 'gone':
+            raise DwsError('钉钉命令执行失败：消息不存在')
+        replies.append((cid, ref, sender, text, ids, key))
+        return 'rt1', None
+    ding.reply_text = reply_text
+    with db.SessionLocal() as s:
+        sync.receive(s, event('q1')); sync.receive(s, event('gone'))
+        q = s.scalar(select(Message).where(Message.external_id == 'q1'))
+        gone = s.scalar(select(Message).where(Message.external_id == 'gone'))
+        ok = send_queue.enqueue(s, Channel.DINGTALK, 'c1', '@王工 第一行\n第二行', [], '李四',
+                                mentions=[{'name': '王工', 'user_id': 'customer'}], quote=q).id
+        fb = send_queue.enqueue(s, Channel.DINGTALK, 'c1', '您好', [], '李四', quote=gone).id
+        s.commit()
+    sending.send(ok); sending.send(fb)
+    # 引用回复按纯文本发：换行不改成 Markdown 的两个空格
+    assert replies == [('c1', 'q1', 'customer', '<@customer> 第一行\n第二行', ['customer'], f'{ok}-1')]
+    assert ding.calls[-1][2].startswith('「王工：如何处理？」  \n- - -') and ding.calls[-1][4] == f'{fb}-1-q'
+    with db.SessionLocal() as s:
+        a, b = s.get(SendTask, ok), s.get(SendTask, fb)
+        assert a.status == SendStatus.SENT and a.quote_mode == 'native' and a.external_ids == ['sentrt1']
+        assert b.status == SendStatus.SENT and b.quote_mode == 'text' and '没能引用' in b.warning
+        sent = s.scalar(select(Message).where(Message.external_id == b.external_ids[0]))
+        assert sent.content.startswith('「王工：如何处理？」\n')
+
+
+def test_reply_command_details():
+    seen = []
+
+    class Done:
+        returncode, stderr, stdout = 0, '', '{"result": {"openTaskId": "t9"}}'
+    def runner(cmd, **kw):
+        seen.append(cmd)
+        return Done()
+    assert Dws(runner).reply_text('c1', 'm1', 'u1', '好的', ['u2'], 'k1') == ('t9', None)
+    args = seen[0][seen[0].index('chat'):]
+    assert args[:3] == ['chat', 'message', 'reply'] and '--ai-tag=false' in args
+    for flag, value in (('--group', 'c1'), ('--ref-msg-id', 'm1'), ('--ref-sender', 'u1'), ('--content', '好的'),
+                        ('--uuid', 'k1'), ('--at-open-dingtalk-ids', 'u2')):
+        assert args[args.index(flag) + 1] == value

@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app import auth, routing, send_queue
+from app import auth, quotes, routing, send_queue
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
@@ -20,6 +20,7 @@ from app.models import (Attachment, Channel, GroupSendAgent, Message, SendAgent,
 from app.schemas import (
     AgentClaimIn,
     AgentClaimOut,
+    AgentQuote,
     AgentHeartbeatIn,
     AgentOut, AgentPatch, RouteIn, ResendIn,
     AgentRecall,
@@ -28,6 +29,7 @@ from app.schemas import (
     AgentTask,
     AttachmentOut,
     MentionIn,
+    QuoteOut,
     SendStatusOut,
     SendTaskOut,
     SuggestionOut,
@@ -251,6 +253,9 @@ def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None
         recall_until=send_queue.recall_until(session, task) if task.status == SendStatus.SENT else None,
         message_ids=[m.id for m in landed.messages] if landed else [],
         landed=bool(landed and landed.complete),
+        quote=QuoteOut(**brief) if (brief := quotes.brief(session.get(Message, task.quote_message_id)
+                                                          if task.quote_message_id else None)) else None,
+        quote_mode=task.quote_mode,
     )
 
 
@@ -367,11 +372,16 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
         if task is None:
             session.rollback()  # 等待期间不占着数据库事务
             return None, retry_after
+        quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
+        native = quoted is not None and task.quote_mode != "text"
         return AgentClaimOut(task=AgentTask(
             id=task.id, channel=task.channel, group_id=task.group_id, group_name=task.group_name,
-            content=task.content, created_at=task.created_at,
+            # 旧版发送程序不会引用：claim 已标成在开头写明引用的话，这里直接把那几行加进要发的文字
+            content=task.content if native or quoted is None else quotes.with_prefix(quoted, task.content),
+            created_at=task.created_at,
             attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
-            mentions=[MentionIn.model_validate(m) for m in task.mentions or []]), retry_after=0), 0
+            mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
+            quote=agent_quote(session, quoted, task.agent_id) if native else None), retry_after=0), 0
 
     def has_queued() -> bool:
         found = send_queue.has_queued(session, body.agent_id) or send_queue.has_recall(session, body.agent_id)
@@ -399,10 +409,23 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
                 break
 
 
+def agent_quote(session: Session, msg: Message, agent_id: str | None) -> AgentQuote:
+    agent = session.get(SendAgent, agent_id) if agent_id else None
+    att = msg.attachment
+    return AgentQuote(
+        sender_name=quotes.who(msg), msg_type=msg.msg_type.value,
+        content=quotes.own_text(msg.content) if msg.msg_type.value == "text" else "",
+        filename=att.filename if att and msg.msg_type.value == "file" else None,
+        attachment=AttachmentOut.model_validate(att) if att and msg.msg_type.value == "image" else None,
+        sent_at=msg.sent_at, from_self=bool(agent and agent.account_id and agent.account_id == msg.sender_id),
+        prefix=quotes.prefix(msg))
+
+
 @agent_router.post("/tasks/{task_id}/result")
 def result(task_id: uuid.UUID, body: AgentResultIn, session: Session = Depends(get_session)) -> dict:
     try:
-        task = send_queue.report(session, task_id, body.agent_id, body.ok, body.error, body.warning, body.nothing_sent, body.reason)
+        task = send_queue.report(session, task_id, body.agent_id, body.ok, body.error, body.warning, body.nothing_sent,
+                                 body.reason, body.quote_mode)
     except send_queue.ReportConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     if task is None:

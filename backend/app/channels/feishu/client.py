@@ -98,6 +98,13 @@ class FeishuClient:
                                    'content': json.dumps(content, ensure_ascii=False), 'uuid': uuid})
         return data['data']['message_id']
 
+    def reply(self, message_id, msg_type, content, uuid):
+        """引用回复群里的一条消息（不开话题，群里显示成引用）。"""
+        data = self._request('POST', f'/open-apis/im/v1/messages/{quote(message_id, safe="")}/reply',
+                             json={'msg_type': msg_type, 'content': json.dumps(content, ensure_ascii=False),
+                                   'reply_in_thread': False, 'uuid': uuid})
+        return data['data']['message_id']
+
     def upload_image(self, data, filename):
         return self._request('POST', '/open-apis/im/v1/images', data={'image_type': 'message'},
                              files={'image': (filename, data)})['data']['image_key']
