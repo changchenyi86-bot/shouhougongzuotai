@@ -347,12 +347,14 @@ def find_search_popup(pid: int) -> tuple[int, int, int, int] | None:
     也当成搜索结果（真机上出现过：要发的群正好露在面板下面，被数成了“2 个同名结果”）。
     """
     found: list[tuple[int, int, int, int]] = []
+    name = _process_name(pid)
 
     def callback(hwnd, _):
-        if user32.IsWindowVisible(hwnd):
+        if user32.IsWindowVisible(hwnd) and "searchresult" in _text(user32.GetClassNameW, hwnd).lower():
             owner = wintypes.DWORD()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-            if owner.value == pid and "searchresult" in _text(user32.GetClassNameW, hwnd).lower():
+            # 有的版本搜索面板可能由企业微信的另一个同名进程画：同名进程的也算
+            if owner.value == pid or _process_name(owner.value) == name:
                 x, y, w, h = _window_rect(hwnd)
                 if w >= 100 and h >= 40:
                     found.append((x, y, x + w, y + h))
@@ -360,6 +362,25 @@ def find_search_popup(pid: int) -> tuple[int, int, int, int] | None:
 
     user32.EnumWindows(WNDENUMPROC(callback), 0)
     return found[0] if len(found) == 1 else None
+
+
+def describe_windows(pid: int) -> str:
+    """排查用：企业微信（主进程和同名进程）现在看得见的顶层窗口：类名@左,上,宽x高（另一个进程的注明进程号）。"""
+    name = _process_name(pid)
+    rows: list[str] = []
+
+    def callback(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid or _process_name(owner.value) == name:
+                x, y, w, h = _window_rect(hwnd)
+                other = "" if owner.value == pid else f"(进程{owner.value})"
+                rows.append(f"{_text(user32.GetClassNameW, hwnd)}{other}@{x},{y},{w}x{h}")
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(callback), 0)
+    return "；".join(rows) or "没有"
 
 
 def list_popups(pid: int, main_hwnd: int) -> dict[int, tuple[str, tuple[int, int, int, int]]]:
@@ -1133,7 +1154,18 @@ class WeComDriver:
         self._mark("识别结果")
         if not self._in_popup and "没找到搜索面板，按整列找的结果" not in self._notes:
             self._notes.append("没找到搜索面板，按整列找的结果")
+            self._log_windows()
         return hits
+
+    def _log_windows(self) -> None:
+        """没找到搜索面板时记下企业微信现在有哪些窗口（虚拟机上一直认不出面板，查是窗口类名还是进程不一样）。"""
+        pid = getattr(self._win, "pid", 0)
+        if not pid:
+            return
+        try:
+            log.info("没找到搜索面板，企业微信现在看得见的窗口：%s", describe_windows(pid))
+        except Exception:  # noqa: BLE001  只是排查信息，不影响发送
+            log.exception("列企业微信的窗口失败")
 
     def _search_failed(self) -> None:
         """搜索没通过：先把当时看到的留下来（截图、认出的每一行），再关掉搜索面板。"""
