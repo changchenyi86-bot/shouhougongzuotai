@@ -54,6 +54,10 @@ class FakeChat:
         self.recall_clicks = []
         self.recall_order = []
         self.cover = None  # 盖在企业微信上面的别的程序（如 "POPO"）；None = 没有被挡住
+        self.thief = None  # 键盘现在在哪个别的程序（如 "POPO"）；None = 在企业微信
+        self.steal_on_at = 0  # 接下来打出的几个 @ 一打完键盘就被抢走（真机 12-03：发送电脑上有人在用 POPO）
+        self.thief_sticky = False  # 键盘被抢走后切不回来（一直有人在用）
+        self.leaked: list[object] = []  # 键盘不在企业微信时按出去的键：应当一个都没有
         self.search_dead = False  # 搜索框点了没反应（如弹了提示框、卡住）
         # 引用：各群输入框上引用着的消息；点「引用」没反应；去掉引用要按的键；发出的引用回复
         self.quoted: dict[str, dict] = {}
@@ -63,7 +67,14 @@ class FakeChat:
         self.menu_quote = True  # 右键菜单里有没有「引用」
 
     # 鼠标键盘
+    def refocus(self):
+        """把企业微信切回前台 / 点企业微信：键盘回到企业微信（一直有人在用时切不回来）。"""
+        if not self.thief_sticky:
+            self.thief = None
+        return self.thief is None
+
     def click(self, x, y):
+        self.refocus()
         if self.recall_menu is not None:
             for line in self.menu_lines():
                 if line.center == (x, y):
@@ -101,6 +112,9 @@ class FakeChat:
         self.selected = False
 
     def press(self, key):
+        if self.thief:
+            self.leaked.append(key)
+            return
         if key == "esc" and self.recall_menu is not None:
             self.recall_menu = None
             return
@@ -132,6 +146,9 @@ class FakeChat:
 
     def type(self, text, way="unicode"):
         """逐字输入（Unicode 键盘消息，或 Shift+2 打出的 @）。"""
+        if self.thief:
+            self.leaked.append(text)
+            return
         if self.focus != "input":
             return
         text_now = self.inputs.get(self.current, "")
@@ -145,12 +162,19 @@ class FakeChat:
             if ch == "@" and way in self.at_keys:
                 self.at_query = ""
         self.inputs[self.current] = text_now
+        if "@" in text and self.steal_on_at:
+            # 打完 @ 键盘就被别的程序抢走：成员列表一闪就关了
+            self.steal_on_at -= 1
+            self.thief, self.at_query = "POPO", None
 
     def at_lines(self):
         rows = [m for m in self.members if (self.at_query or "") in m]
         return [OcrLine(m, 510, 510 + 30 * i, 650, 530 + 30 * i) for i, m in enumerate(rows)]
 
     def hotkey(self, *keys):
+        if self.thief:
+            self.leaked.append(keys)
+            return
         if keys == ("shift", "2"):
             self.type("@", way="shift2")
         elif keys == ("ctrl", "a"):
@@ -199,12 +223,12 @@ class FakeChat:
     def message_lines(self, box):
         rows = []
         for index, message in enumerate(self.messages.get(self.current, [])):
-            x = 770 if message.get("own", True) else 350
+            x0, x1 = self.span(message)
             y = 150 + index * 70
             if message["kind"] == "图片":
                 continue
             for i, text in enumerate(message["value"].split("\n")):
-                line = OcrLine(text, x, y + i * 22, x + 120, y + i * 22 + 18)
+                line = OcrLine(text, x0, y + i * 22, x1, y + i * 22 + 18)
                 if box[0] <= line.center[0] <= box[2] and box[1] <= line.center[1] <= box[3]:
                     rows.append(line)
         return rows
@@ -214,10 +238,18 @@ class FakeChat:
                   + ([] if self.recall_menu.get("expired") or not self.recall_menu.get("own", True) else ["撤回"]))
         return [OcrLine(label, 600, 300 + i * 30, 660, 320 + i * 30) for i, label in enumerate(labels)]
 
+    @staticmethod
+    def span(message):
+        """消息气泡里文字的左右边缘。长消息（wide）占满整行：自己发的伸到最右，别人发的从最左开始。"""
+        own = message.get("own", True)
+        if message.get("wide"):
+            return (393, 965) if own else (350, 780)
+        return (770, 890) if own else (350, 470)
+
     def right_click(self, x, y):
         for index, message in enumerate(self.messages.get(self.current, [])):
-            mx = 770 if message.get("own", True) else 350
-            if mx <= x <= mx + 120 and 150 + index * 70 <= y <= 200 + index * 70:
+            x0, x1 = self.span(message)
+            if x0 <= x <= x1 and 150 + index * 70 <= y <= 200 + index * 70:
                 self.recall_menu = message
                 return
 
@@ -269,6 +301,8 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "desktop_locked", lambda: False)
     monkeypatch.setattr(ui, "find_main_window", lambda cfg: (types.SimpleNamespace(pid=1, hwnd=1), "ok"))
     monkeypatch.setattr(ui, "cover_at", lambda win, points, topmost_only=False: fake.cover)
+    monkeypatch.setattr(ui, "focus_owner", lambda win: fake.thief)
+    monkeypatch.setattr(ui, "_foreground", lambda hwnd: fake.refocus())
     monkeypatch.setattr(ui, "type_unicode", fake.type)
     # 真机上成员列表外面套着画阴影的窗口：打 @ 后多出来两个窗口，合起来的范围是成员列表
     shadow = (fake.at_box[0] - 10, fake.at_box[3], fake.at_box[2] + 10, fake.at_box[3] + 10)
@@ -556,6 +590,80 @@ def test_recall_when_covered(chat):
     chat.cover = "POPO"
     result = recall_messages(chat, [{"kind": "文字", "value": "请清理缓存"}], "请清理缓存")
     assert not result.ok and result.reason == "wecom_unavailable" and not chat.recall_clicks
+
+
+LONG = "您好，这个问题是因为数据集的权限没有同步过来，麻烦在管理后台重新保存一下再看"
+
+
+def test_recall_own_long_message_spanning_full_width(chat):
+    # 真机 12-03：自己发的长消息占满整行，文字左边缘已经过了「自己这边」的线，原来认不出、报「聊天里没找到」
+    result = recall_messages(chat, [{"kind": "文字", "value": LONG, "wide": True}], LONG)
+    assert result.ok and result.recalled == ["文字"], result.error
+
+
+def test_recall_does_not_take_others_long_message(chat):
+    # 别人发的同样一段长消息（客户转述、同事复制）也占满整行，但右边伸不到自己这边，不能撤
+    result = recall_messages(chat, [{"kind": "文字", "value": LONG, "wide": True, "own": False}], LONG)
+    assert not result.ok and result.reason == "not_found" and not chat.recall_clicks
+
+
+def test_recall_checks_cover_before_right_click(chat, monkeypatch):
+    # 翻找消息时没被挡住，右键前一刻 POPO 盖上来了：不右键、不点菜单
+    asked = []
+
+    def cover_at(win, points, topmost_only=False):
+        asked.append(points)
+        on_message = len(points) == 1 and 770 <= points[0][0] <= 890 and 150 <= points[0][1] <= 200
+        return "POPO" if on_message else None
+
+    monkeypatch.setattr(ui, "cover_at", cover_at)
+    result = recall_messages(chat, [{"kind": "文字", "value": "请清理缓存"}], "请清理缓存")
+    assert not result.ok and result.reason == "wecom_unavailable" and not chat.recall_clicks
+    assert chat.recall_menu is None and len(asked[-1]) == 1  # 最后一次看的就是要右键的那个位置
+
+
+def test_focus_stolen_during_mention_refills_once(chat):
+    # 真机 12-03：打完 @ 成员列表一闪就没，键盘被 POPO 抢走，后面的字没进企业微信。
+    # 现在：停手、切回企业微信、清空输入框重填一次，照样真正 @ 上，别的程序里一个键都没按
+    chat.members = ["直到世界尽头"]
+    chat.steal_on_at = 1
+    r = chat.driver.send(G, "@直到世界尽头 您好，已经处理好了", mentions=[at("直到世界尽头", "wechat")])
+    assert r.ok and r.warning is None, (r.error, r.warning)
+    assert chat.picked == ["直到世界尽头"] and chat.leaked == []
+    assert chat.sent == [(G, "@直到世界尽头\u2005您好，已经处理好了")]  # 企业微信 @ 完自己加的空格
+    assert "重填" in chat.driver.timing()
+
+
+@pytest.mark.parametrize("sticky", [False, True])
+def test_focus_keeps_being_stolen_nothing_sent(chat, sticky):
+    # 又被抢走（或者切不回来）：不发，交给工作台换号或报错；不往别的程序里打字，能切回来就清空输入框
+    chat.members = ["直到世界尽头"]
+    chat.steal_on_at = 2
+    chat.thief_sticky = sticky
+    r = chat.driver.send(G, "@直到世界尽头 您好", mentions=[at("直到世界尽头", "wechat")])
+    assert not r.ok and r.nothing_sent and r.reason == "wecom_unavailable"
+    assert "POPO" in r.error and "未发送" in r.error
+    assert chat.sent == [] and chat.leaked == []
+    if not sticky:
+        assert chat.inputs[G] == ""
+
+
+@pytest.mark.parametrize("sticky", [False, True])
+def test_send_key_never_goes_to_other_program(chat, monkeypatch, sticky):
+    # 核对完群名、正要按发送键时键盘被抢走：先切回企业微信；切不回来就不按（不然会替那个人发出他打了一半的消息）
+    verify = chat.driver.verify_header
+
+    def verify_then_steal(*args):
+        verify(*args)
+        chat.thief, chat.thief_sticky = "POPO", sticky
+
+    monkeypatch.setattr(chat.driver, "verify_header", verify_then_steal)
+    r = chat.driver.send(G, "请清理缓存")
+    assert chat.leaked == []
+    if sticky:
+        assert not r.ok and r.nothing_sent and r.reason == "wecom_unavailable" and chat.sent == []
+    else:
+        assert r.ok and chat.sent == [(G, "请清理缓存")]
 
 
 @pytest.mark.parametrize("cover, ready", [(None, True), ("POPO", False)])
@@ -1176,3 +1284,36 @@ def test_quote_group_changed_before_click(chat, monkeypatch):
 def test_quote_image_without_download_falls_back(chat):
     r = chat.driver.send("某客户-有数项目群", "收到", quote=quote_of("[图片]", kind="image"))
     assert r.ok and r.quote_mode == "text" and "图片没下载下来" in r.warning
+
+
+def test_quote_focus_stolen_refills_with_quote(chat):
+    # 引用上了、@ 时键盘被抢走：切回来清空文字重填，引用还在就照样真引用发出，别的程序里一个键都没按
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.members = ["张三@微信"]
+    chat.steal_on_at = 1
+    from wecom_agent.mention import Mention
+    r = chat.driver.send("某客户-有数项目群", "@张三 请清理缓存", mentions=[Mention("张三", "wechat")],
+                         quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent and chat.leaked == []
+
+
+def test_quote_cleared_on_refill_falls_back(chat, monkeypatch):
+    # 清空输入框时引用也跟着没了：改成在开头写明引用的话再填，不会当成真引用报回去
+    chat.messages["某客户-有数项目群"] = [dict(CUSTOMER)]
+    chat.members = ["张三@微信"]
+    chat.steal_on_at = 1
+    real = chat.driver._refocus_and_clear
+
+    def clear_quote_too(ix, iy):
+        ok = real(ix, iy)
+        chat.quoted.pop(chat.current, None)
+        return ok
+
+    monkeypatch.setattr(chat.driver, "_refocus_and_clear", clear_quote_too)
+    from wecom_agent.mention import Mention
+    r = chat.driver.send("某客户-有数项目群", "@张三 请清理缓存", mentions=[Mention("张三", "wechat")],
+                         quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "text" and "重填时引用被清掉了" in r.warning
+    assert not chat.quote_sent and chat.sent[-1][1].startswith("「张三：报表导出一直转圈」")
+    assert chat.leaked == []

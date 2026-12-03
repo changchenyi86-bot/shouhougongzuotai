@@ -225,7 +225,14 @@ function SugChip({ s, focused, onFocus, onReopen, onOpenTicket }: { s: Suggestio
   );
 }
 
-function WhoChip({ who, me }: { who: Who; me: Staff }) {
+/** 结束时间：今天的只写几点几分，别的天带上日期 */
+function endTime(iso: string) {
+  return new Date().toDateString() === new Date(iso).toDateString()
+    ? hm(iso)
+    : `${new Date(iso).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${hm(iso)}`;
+}
+
+function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: ConversationEnd }) {
   const { owner, assignee } = who;
   const ownerText = owner ? `负责人 ${owner.id === me.id ? "是我" : owner.name}` : "这个群还没有负责人";
   if (who.open && !assignee) return <span className="owner-chip warn" title={ownerText}>待分配</span>;
@@ -238,12 +245,17 @@ function WhoChip({ who, me }: { who: Who; me: Staff }) {
         : `${assignee.name} 处理中`;
     return <span className="owner-chip" title={ownerText}>{text}</span>;
   }
+  if (lastEnd)
+    return (
+      <span className="owner-chip" title={ownerText}>
+        已结束 · {lastEnd.ended_by ? `${lastEnd.ended_by} ` : ""}{endTime(lastEnd.ended_at)}
+      </span>
+    );
   return <span className="owner-chip">{owner ? ownerText : "没有负责人"}</span>;
 }
 
 function EndSep({ end }: { end: ConversationEnd }) {
-  const today = new Date().toDateString() === new Date(end.ended_at).toDateString();
-  const when = today ? hm(end.ended_at) : `${new Date(end.ended_at).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${hm(end.ended_at)}`;
+  const when = endTime(end.ended_at);
   return (
     <div className="end-sep" title={end.closed_count ? `${end.closed_count} 条没回复的消息随会话结束` : undefined}>
       <span>
@@ -1105,15 +1117,22 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             const left = g.pending_count;
             const asking = endAsk === k;
             // 管理员看谁在处理；其他人只在替别人处理时标出来
+            // 没有进行中的会话：标「已结束」，免得以为结束不了
+            const endedChip =
+              !g.conversation_open && left === 0 && g.ended_at ? (
+                <span className="who-chip ended" title={`${g.ended_by ? `${g.ended_by} ` : ""}${endTime(g.ended_at)} 结束了会话`}>
+                  已结束
+                </span>
+              ) : null;
             const chip = admin
               ? g.conversation_open
                 ? g.assignee
                   ? <span className="who-chip">{g.assignee.name}</span>
                   : <span className="who-chip warn">待分配</span>
-                : null
+                : endedChip
               : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id
                 ? <span className="who-chip">替{g.owner.name}</span>
-                : null;
+                : endedChip;
             return (
               <li
                 key={k}
@@ -1233,7 +1252,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   {card && card.alerts.length > 0 && <span className="cust-dot" title={card.alerts.join("；")} />}
                 </button>
               )}
-              <WhoChip who={who} me={me} />
+              <WhoChip who={who} me={me} lastEnd={openCount === 0 ? ends[ends.length - 1] : undefined} />
               <div className="head-actions" ref={transferBox}>
                 {canTransfer && (
                   <button disabled={busy} aria-expanded={transferOpen} onClick={() => (transferOpen ? setTransferOpen(false) : openTransfer())}>

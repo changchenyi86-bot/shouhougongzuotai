@@ -131,9 +131,14 @@ def test_no_owner_goes_to_online_support(client):
     assert _group(jy_c, "wrA") is not None  # 替这个群处理时看得到
     # 技术支持不能指定负责人
     assert jy_c.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrA", "owner_id": jy}).status_code == 403
-    # 结束后群又回到没人负责：技术支持看不到了
+    # 结束后群又回到没人负责：技术支持看不到了；列表里标出谁结束的
     assert _end(jy_c, "wrA").status_code == 201
     assert _group(jy_c, "wrA") is None
+    g = _group(client, "wrA")
+    assert not g["conversation_open"] and g["ended_by"] == "姜瑜" and g["ended_at"]
+    _msg(client, "wrA")  # 客户又来消息：新会话进行中，不再带结束信息
+    g = _group(client, "wrA")
+    assert g["conversation_open"] and g["ended_by"] is None
 
 
 def test_no_owner_by_product_line_and_waits_until_someone_online(client):
@@ -303,3 +308,19 @@ def test_release_script_moves_admin_conversations(client, monkeypatch):
     assert script.run(apply=False) >= 1 and _assignee(client, "wrAdm4") == "管理员丙"  # 预览不改
     script.run(apply=True)
     assert _assignee(client, "wrAdm4") == "何焕鑫"
+
+
+def test_assign_waiting_spreads_a_batch(client):
+    """一轮要分好几个时（如上线时攒下的、都不在线后有人上线），按刚分完的人数挑下一个，不全给同一个人。"""
+    a, a_c = _member(client, "姜瑜", "BI 组")
+    b, b_c = _member(client, "宋奔", "BI 组")
+    for c in (a_c, b_c):
+        c.put("/api/auth/me/status", json={"status": "away"})
+    for g in ("wrS1", "wrS2", "wrS3", "wrS4"):
+        _named_msg(client, g, f"{g}-网易-BI-支持")
+    for c in (a_c, b_c):
+        c.put("/api/auth/me/status", json={"status": "online"})
+    with db.SessionLocal(autoflush=False) as s:  # 和正式环境一样不自动 flush
+        assert routing.assign_waiting(s) == 4
+    who = [_assignee(client, g) for g in ("wrS1", "wrS2", "wrS3", "wrS4")]
+    assert sorted(who) == ["姜瑜", "姜瑜", "宋奔", "宋奔"]
