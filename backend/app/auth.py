@@ -74,7 +74,8 @@ def current_staff(
     # 打开着工作台就会不断请求接口，借此判断在不在线；每 30 秒最多记一次，免得频繁写库
     if staff.last_seen is None or _now() - _aware(staff.last_seen) > timedelta(seconds=30):
         staff.last_seen = _now()
-        session.commit()
+    # 查完登录信息就结束事务、把连接还回连接池：接口函数还要排队等线程，排队时不该占着数据库连接
+    session.commit()
     return staff
 
 

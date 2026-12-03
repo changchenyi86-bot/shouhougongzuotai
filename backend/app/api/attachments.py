@@ -6,6 +6,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -33,11 +34,17 @@ async def upload(
     data = await file.read(attachments.max_bytes() + 1)
     if not data:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "文件是空的")
-    try:
+
+    def store() -> Attachment:
+        # 读文件要 await，存库是同步的：放到线程里做，不在事件循环里等数据库连接（等的时候整个后台都会停住）
         att = attachments.save(session, data, file.filename or "", "upload", staff.name)
+        session.commit()
+        return att
+
+    try:
+        att = await run_in_threadpool(store)
     except attachments.AttachmentTooLarge as exc:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
-    session.commit()
     if recognize and settings.media_extract_enabled:
         from app.ai import media, worker
 

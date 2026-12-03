@@ -9,6 +9,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=os.environ.get("APP_ENV_FILE", ".env") or None, extra="ignore")
 
     database_url: str = "postgresql+psycopg://support:support@localhost:5432/support"
+    # 数据库连接池要比「同时处理请求的线程数（40）+ 后台线程」大，不然连接被占满时请求线程互相等、整个后台卡死（12-03 白屏）
+    db_pool_size: int = 20
+    db_max_overflow: int = 40
+    db_pool_timeout: float = 10  # 等连接最多几秒，拿不到就报错，不让请求一直挂着
     cors_origins: list[str] = ["http://localhost:5173"]
 
     # ---- AI 回复建议 ----

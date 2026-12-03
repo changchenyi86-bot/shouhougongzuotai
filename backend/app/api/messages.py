@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -48,5 +49,5 @@ async def channel_webhook(channel: Channel, request: Request, session: Session =
         raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, str(exc)) from exc
     if data is None:
         return {"ok": True}
-    msg, _ = ingest(session, data)
+    msg, _ = await run_in_threadpool(ingest, session, data)  # 存库放到线程里，不在事件循环里等数据库
     return {"ok": True, "id": str(msg.id)}
