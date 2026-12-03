@@ -1,9 +1,15 @@
 """同事的个人微信：有的同事用个人微信（wm 开头，和客户一样是外部联系人）在客户群里回复。
 
 渠道只按账号类型分客户和员工，这些同事会被当成客户：他们的话会生成 AI 建议，他们的回复也不算「已回」。
-管理员把他们加进名单后，名单上的账号按我方处理。名单很短，缓存在内存里，改名单时立即刷新，平时每分钟重读一次。
+名单上的账号按我方处理。三种来源：
+- 管理员在团队设置或会话页标的（source=manual）；
+- 自动识别（source=auto）：名字里带公司名（「网易」「数帆」），或在好几家不同客户的群里都说过话；
+- 管理员认定「不是同事」的（is_colleague=False）：自动识别和候选都不再算它。
+名单很短，缓存在内存里，改名单时立即刷新，平时每分钟重读一次。
 """
 
+import logging
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -11,39 +17,73 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Channel, ColleagueAccount, Message, OPEN_SUGGESTION, Suggestion, SuggestionStatus
+from app.models import (Channel, ColleagueAccount, CustomerGroupLink, GroupName, Message, OPEN_SUGGESTION, Suggestion,
+                        SuggestionStatus)
+
+log = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 60
-# 候选：显示名带这些字的外部账号
-NAME_HINTS = ("网易", "技术支持", "数帆", "有数", "知数", "售后")
-MIN_GROUPS = 3  # 在这么多个客户群里都说过话的外部账号，也列为候选（客户一般只在自己的群里）
+# 自动认作同事：名字里带公司名的外部账号（客户不会这样起名），一说话就按我方处理
+AUTO_NAME_HINTS = ("网易", "数帆")
+# 自动认作同事：在这么多家不同客户的群里都说过话（客户一般只在自己公司的群里，集成商也很少跨这么多家）
+AUTO_MIN_CUSTOMERS = 5
+AUTO_BY = "自动识别"
+# 候选（等管理员确认）：显示名带这些字，或在这么多个客户群里说过话
+NAME_HINTS = AUTO_NAME_HINTS + ("技术支持", "有数", "知数", "售后")
+MIN_GROUPS = 3
 
 _lock = threading.Lock()
-_cache: tuple[float, frozenset[tuple[str, str]]] = (0.0, frozenset())
+# (读取时间, 按同事处理的账号, 管理员认定不是同事的账号)
+_cache: tuple[float, frozenset[tuple[str, str]], frozenset[tuple[str, str]]] = (0.0, frozenset(), frozenset())
 
 
-def _load() -> frozenset[tuple[str, str]]:
+def _key(channel, sender_id: str) -> tuple[str, str]:
+    return Channel(channel).value, sender_id
+
+
+def _load(session: Session | None = None) -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
     from app import db
 
-    with db.SessionLocal() as session:
-        rows = session.execute(select(ColleagueAccount.channel, ColleagueAccount.sender_id)).all()
-    return frozenset((Channel(c).value, s) for c, s in rows)
+    def read(s: Session):
+        return s.execute(select(ColleagueAccount.channel, ColleagueAccount.sender_id, ColleagueAccount.is_colleague)).all()
+
+    if session is not None:
+        rows = read(session)
+    else:
+        with db.SessionLocal() as s:
+            rows = read(s)
+    yes = frozenset(_key(c, s) for c, s, flag in rows if flag is not False)
+    no = frozenset(_key(c, s) for c, s, flag in rows if flag is False)
+    return yes, no
 
 
 def refresh() -> None:
     global _cache
     with _lock:
-        _cache = (time.monotonic(), _load())
+        _cache = (time.monotonic(), *_load())
 
 
-def is_colleague(channel, sender_id: str) -> bool:
+def _lists() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
     global _cache
     if time.monotonic() - _cache[0] > REFRESH_SECONDS:
         try:
             refresh()
         except Exception:  # noqa: BLE001  数据库暂时连不上时沿用上次的名单，过一会儿再读
-            _cache = (time.monotonic(), _cache[1])
-    return (Channel(channel).value, sender_id) in _cache[1]
+            _cache = (time.monotonic(), _cache[1], _cache[2])
+    return _cache[1], _cache[2]
+
+
+def name_hint(name: str | None, hints: tuple[str, ...] = AUTO_NAME_HINTS) -> str | None:
+    return next((h for h in hints if h in (name or "")), None)
+
+
+def is_colleague(channel, sender_id: str, name: str | None = None) -> bool:
+    """外部账号是不是我们的同事：管理员的认定优先，其次是名单，再看名字里有没有公司名。"""
+    yes, no = _lists()
+    key = _key(channel, sender_id)
+    if key in no:
+        return False
+    return key in yes or name_hint(name) is not None
 
 
 def close_open_suggestions(session: Session, channel: Channel, sender_id: str, who: str) -> int:
@@ -59,43 +99,112 @@ def close_open_suggestions(session: Session, channel: Channel, sender_id: str, w
     return len(rows)
 
 
-def candidates(session: Session, limit: int = 50) -> list[dict]:
-    """可能是同事的外部账号：显示名带「网易」「技术支持」等，或在好几个客户群里都说过话。已在名单上的不列。"""
-    from app.channels.wecom.archive import is_external_user
+_SPLIT = re.compile(r"[-－—_&＆(（/\s]|网易")
 
-    listed = {(Channel(c).value, s) for c, s in session.execute(
-        select(ColleagueAccount.channel, ColleagueAccount.sender_id)).all()}
-    rows = session.execute(
-        select(Message.channel, Message.sender_id, func.max(Message.sender_name),
-               func.count(func.distinct(Message.group_id)), func.count(Message.id), func.max(Message.sent_at))
-        .where(Message.is_external_group.is_(True))
-        .group_by(Message.channel, Message.sender_id)
-    ).all()
-    out = []
-    for channel, sender_id, name, groups, count, last in rows:
-        key = (Channel(channel).value, sender_id)
-        if key in listed:
-            continue
-        if channel == Channel.WECOM:
-            customer = is_external_user(sender_id)
-        elif channel == Channel.FEISHU:
+
+def customer_key(group_name: str | None, group_id: str) -> str:
+    """群名看是哪家客户：「科博达-网易BI-支持」「科博达-网易-BD-支持」都是科博达。看不出来就按群算。"""
+    head = _SPLIT.split(group_name or "", maxsplit=1)[0].strip()
+    head = re.sub(r"(?i)(bi|bd|ed)$", "", head).strip()
+    return head or group_name or group_id
+
+
+def _channel_says_customer(session: Session, channel: Channel, sender_id: str) -> bool:
+    """只按渠道判断（不看同事名单）这个账号算不算客户：企业微信看账号类型，飞书、钉钉看最近几条消息里的组织。"""
+    if channel == Channel.WECOM:
+        from app.channels.wecom.archive import is_external_user
+
+        return is_external_user(sender_id)
+    if channel in (Channel.FEISHU, Channel.DINGTALK):
+        if channel == Channel.FEISHU:
             from app.channels.feishu import is_internal
-            samples = session.scalars(select(Message).where(Message.channel == channel, Message.sender_id == sender_id)).all()
-            customer = any(not is_internal(m.raw, sender_id) for m in samples)
-        elif channel == Channel.DINGTALK:
-            from app.channels.dingtalk import is_internal
-            samples = session.scalars(select(Message).where(Message.channel == channel, Message.sender_id == sender_id)).all()
-            customer = any(not is_internal(m.raw, sender_id) for m in samples)
         else:
-            customer = False
-        if not customer:
+            from app.channels.dingtalk import is_internal
+        samples = session.scalars(select(Message.raw).where(Message.channel == channel, Message.sender_id == sender_id)
+                                  .order_by(Message.sent_at.desc()).limit(20)).all()
+        return any(not is_internal(raw, sender_id) for raw in samples)
+    return False
+
+
+def _external_senders(session: Session, skip: set[tuple[str, str]]) -> list[dict]:
+    """客户群里说过话、渠道按客户算的外部账号：名字、在几个群/几家客户的群里说过话、条数、最近一次。"""
+    rows = session.execute(
+        select(Message.channel, Message.sender_id, Message.group_id, func.max(Message.sender_name),
+               func.max(Message.group_name), func.count(Message.id), func.max(Message.sent_at))
+        .where(Message.is_external_group.is_(True))
+        .group_by(Message.channel, Message.sender_id, Message.group_id)
+    ).all()
+    links = {(Channel(c).value, g): cust for c, g, cust in session.execute(
+        select(CustomerGroupLink.channel, CustomerGroupLink.group_id, CustomerGroupLink.customer)).all() if cust}
+    names = {(Channel(c).value, g): n for c, g, n in session.execute(
+        select(GroupName.channel, GroupName.group_id, GroupName.name)).all()}
+    by: dict[tuple[str, str], dict] = {}
+    for channel, sender_id, group_id, name, group_name, count, last in rows:
+        key = _key(channel, sender_id)
+        if not sender_id or key in skip:
             continue
-        name = name or ""
-        hint = next((h for h in NAME_HINTS if h in name), None)
-        if hint is None and groups < MIN_GROUPS:
+        s = by.setdefault(key, {"channel": key[0], "sender_id": sender_id, "name": "", "groups": set(),
+                                "customers": set(), "messages": 0, "last_at": None, "_name_at": None})
+        g = (key[0], group_id)
+        s["groups"].add(group_id)
+        s["customers"].add(links.get(g) or customer_key(names.get(g) or group_name, group_id))
+        s["messages"] += count
+        if last is not None and (s["last_at"] is None or last > s["last_at"]):
+            s["last_at"] = last
+        if name and (s["_name_at"] is None or (last is not None and last > s["_name_at"])):
+            s["name"], s["_name_at"] = name, last  # 用最近说话那个群里的名字
+    out = []
+    for key, s in by.items():
+        if not _channel_says_customer(session, Channel(key[0]), s["sender_id"]):
             continue
-        reason = f"名字里有「{hint}」" if hint else f"在 {groups} 个客户群里说过话"
-        out.append({"channel": key[0], "sender_id": sender_id, "name": name, "groups": groups, "messages": count,
-                    "last_at": last, "reason": reason})
-    out.sort(key=lambda r: (-r["groups"], -r["messages"]))
+        s.pop("_name_at")
+        s["groups"], s["customers"] = len(s["groups"]), len(s["customers"])
+        out.append(s)
+    return out
+
+
+def auto_reason(sender: dict) -> str | None:
+    hint = name_hint(sender["name"])
+    if hint:
+        return f"名字里有「{hint}」"
+    if sender["customers"] >= AUTO_MIN_CUSTOMERS:
+        return f"在 {sender['customers']} 家客户的群里说过话"
+    return None
+
+
+def auto_mark(session: Session) -> list[ColleagueAccount]:
+    """自动认出同事的个人微信，加进名单（来源记为自动识别），他们以前被当成客户、还没处理的建议一起结束。
+    管理员认定过的（是或不是同事）不动。"""
+    yes, no = _load(session)
+    added = []
+    for s in _external_senders(session, set(yes | no)):
+        reason = auto_reason(s)
+        if not reason:
+            continue
+        acc = ColleagueAccount(channel=Channel(s["channel"]), sender_id=s["sender_id"], name=(s["name"] or "")[:128],
+                               added_by=AUTO_BY, source="auto", reason=reason, is_colleague=True)
+        session.add(acc)
+        close_open_suggestions(session, acc.channel, acc.sender_id, AUTO_BY)
+        added.append(acc)
+    if added:
+        session.commit()
+        refresh()
+        log.info("自动认出 %d 个同事的个人微信：%s", len(added), "、".join(f"{a.name}（{a.reason}）" for a in added))
+    return added
+
+
+def candidates(session: Session, limit: int = 50) -> list[dict]:
+    """可能是同事、要管理员确认的外部账号：显示名带「技术支持」等，或在好几个客户群里说过话。
+    已在名单上的（含认定不是同事的）、够自动识别条件的不列。"""
+    yes, no = _load(session)
+    out = []
+    for s in _external_senders(session, set(yes | no)):
+        if auto_reason(s):
+            continue
+        hint = name_hint(s["name"], NAME_HINTS)
+        if hint is None and s["groups"] < MIN_GROUPS:
+            continue
+        reason = f"名字里有「{hint}」" if hint else f"在 {s['groups']} 个客户群里说过话"
+        out.append({**s, "reason": reason})
+    out.sort(key=lambda r: (-r["customers"], -r["groups"], -r["messages"]))
     return out[:limit]

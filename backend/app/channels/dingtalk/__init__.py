@@ -35,7 +35,7 @@ def clear_self(session):
             session.delete(row)
 
 
-def is_internal(raw, sender_id=''):
+def is_internal(raw, sender_id='', name=None):
     """我方还是客户。消息里笼统的 corpId 可能是本账号自己的企业，不能当发言人的；判断不了一律当客户，宁可多出一条建议也不漏客户消息。"""
     from app import colleagues
     from app.channels.dingtalk.dws import pick
@@ -50,7 +50,7 @@ def is_internal(raw, sender_id=''):
     if isinstance(nick, str) and nick and nick == me.get('user_name'):
         return True
     # 同事名单是人工登记的，用来纠正被当成客户的人，优先于企业比对
-    if sender_id and colleagues.is_colleague(Channel.DINGTALK, sender_id):
+    if sender_id and colleagues.is_colleague(Channel.DINGTALK, sender_id, name):
         return True
     corp = pick(raw, 'senderCorpId', 'sender_corp_id')
     return bool(corp and me.get('corp_id') and corp == me['corp_id'])
@@ -63,7 +63,7 @@ class DingTalkAdapter(ChannelAdapter):
         raise NotImplementedError('钉钉消息由 dws 事件进程接收')
 
     def is_customer(self, message):
-        return not is_internal(message.raw, message.sender_id)
+        return not is_internal(message.raw, message.sender_id, message.sender_name)
 
     def sender_kind(self, message):
         return 'external' if self.is_customer(message) else 'internal'

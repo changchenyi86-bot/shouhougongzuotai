@@ -3,6 +3,7 @@ import {
   CHANNEL_LABEL,
   MISSED_LABEL,
   SENDER_OF,
+  addColleague,
   assignConversation,
   cancelTask,
   dismissTask,
@@ -12,6 +13,7 @@ import {
   fetchGroups,
   fetchUpdates,
   fetchStaff,
+  markNotColleague,
   recallTask,
   reopen,
   resendTask,
@@ -39,7 +41,7 @@ import { ImageGallery } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
 import { MessageSquarePlus, MessageSquareQuote } from "lucide-react";
-import { Avatar, SenderLine, senderName } from "./Sender";
+import { Avatar, SenderLine, isColleague, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
 import { MentionText } from "./Mentions";
@@ -591,6 +593,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [focusId, setFocusId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [nameDraft, setNameDraft] = useState<string | null>(null); // 正在填写的群名
+  const [mateAsk, setMateAsk] = useState<string | null>(null); // 管理员点了哪条消息的来源标签：问是不是同事
   const [card, setCard] = useState<CustomerCardData | null>(null);
   const [groupTickets, setGroupTickets] = useState<TicketBrief[]>([]); // 这个群还没结的工单
   const [ticketAsk, setTicketAsk] = useState<TicketAsk | null>(null);
@@ -646,6 +649,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   useEffect(() => {
     setNameDraft(null);
     setTransferOpen(false);
+    setMateAsk(null);
     if (!target) return;
     setItems([]);
     setOutbox([]);
@@ -1008,6 +1012,26 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
 
   // 引用回复：点某条消息的「引用」，放到输入框上方；是待回复的客户消息就顺便切到它
   const [quoteReq, setQuoteReq] = useState<{ quote: QuoteBrief; seq: number } | null>(null);
+  /** 管理员把发言人标成同事（按我方处理）或认定不是同事（按客户处理），对所有群生效 */
+  const markMate = async (m: Message, yes: boolean) => {
+    setBusy(true);
+    try {
+      if (yes) {
+        const out = await addColleague(m.channel, m.sender_id, m.sender_name ?? "");
+        notify(out.closed ? `已标成同事，以前把他当成客户生成的 ${out.closed} 条建议已收起` : "已标成同事，之后他说的话按我方处理");
+      } else {
+        await markNotColleague(m.channel, m.sender_id, m.sender_name ?? "");
+        notify("已改为按客户处理，之后他说的话会生成 AI 建议");
+      }
+      setMateAsk(null);
+      await refresh();
+    } catch (e) {
+      notify(`没改成：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const quoteMessage = (m: Message, suggestion?: Suggestion | null) => {
     setQuoteReq((prev) => ({ quote: briefOf(m, senderName(m)), seq: (prev?.seq ?? 0) + 1 }));
     if (suggestion && open.some((i) => i.suggestion?.id === suggestion.id)) setFocusId(suggestion.id);
@@ -1379,7 +1403,14 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       >
                         <Avatar name={m.sender_name} customer={m.from_customer} />
                         <div className="msg-col">
-                          <SenderLine name={senderName(m)} kind={m.sender_kind} time={hm(m.sent_at)}>
+                          <SenderLine
+                            name={senderName(m)}
+                            kind={m.sender_kind}
+                            time={hm(m.sent_at)}
+                            colleague={isColleague(m)}
+                            onTag={admin && m.sender_kind !== "internal" ? () => setMateAsk(mateAsk === m.id ? null : m.id) : undefined}
+                            tagHint={isColleague(m) ? "点一下可以改回按客户处理" : "是我们的同事？点一下标成同事"}
+                          >
                             {canAutoSend(target.channel) && !m.recalled_at && (
                               <button
                                 type="button"
@@ -1392,6 +1423,21 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                               </button>
                             )}
                           </SenderLine>
+                          {mateAsk === m.id && (
+                            <div className="mate-ask" role="dialog" aria-label={isColleague(m) ? "改回按客户处理" : "标成同事"}>
+                              <p>
+                                {isColleague(m)
+                                  ? `「${senderName(m)}」不是同事、是客户？之后他在所有群里说的话都按客户处理、生成 AI 建议。`
+                                  : `「${senderName(m)}」是我们的同事？标成同事后，他在所有群里说的话都不生成 AI 建议、算作我方回复，还没处理的建议一起收起。`}
+                              </p>
+                              <div className="mate-actions">
+                                <button className="primary" disabled={busy} onClick={() => markMate(m, !isColleague(m))}>
+                                  {isColleague(m) ? "不是同事，按客户处理" : "是同事"}
+                                </button>
+                                <button disabled={busy} onClick={() => setMateAsk(null)}>取消</button>
+                              </div>
+                            </div>
+                          )}
                           {m.recalled_at && (
                             <span className="recalled-tag" title={`${hm(m.recalled_at)} 在群里撤回了，群里已经看不到这条`}>
                               已撤回

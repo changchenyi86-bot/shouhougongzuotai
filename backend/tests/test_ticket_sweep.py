@@ -51,7 +51,7 @@ def test_customer_replies_from_link_and_internal_does_not_trigger(client, monkey
                             content='我再核实', sent_at=now - timedelta(minutes=9)))
         session.commit()
         tid = ticket.id
-    monkeypatch.setattr(colleagues, '_cache', (0.0, frozenset()))
+    monkeypatch.setattr(colleagues, '_cache', (0.0, frozenset(), frozenset()))
     sweep(now)
     with db.SessionLocal() as session:
         assert session.get(Ticket, tid).status == 'wait_customer'

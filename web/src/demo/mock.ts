@@ -236,6 +236,7 @@ const PEOPLE: Record<string, [name: string, kind: SenderKind]> = {
   k2Rn: ["孙经理", "external"],
   h5Bz: ["周婷", "external"],
   q8Fs: ["券商_陈伟", "wechat"],
+  jJ0x: ["姜姜不吃姜", "wechat"], // 同事的个人微信，按我方处理
 };
 const ID_PREFIX: Record<SenderKind, string> = { wechat: "wm", wecom: "wo", external: "ou_", internal: "" };
 
@@ -707,6 +708,8 @@ function build(): Room[] {
     missed_at: at(8, 41),
   });
   demoCandidate(broker, m);
+  // 同事用个人微信在群里说话：按我方处理，不生成建议
+  say(broker, "jJ0x", 8, 46, "许可证文件我已经发到您邮箱了，替换时有问题直接打给我就行", { from_customer: false });
   m = say(broker, "q8Fs", 8, 52, "好的，收到，谢谢");
   suggest(broker, m, "dismissed", { auto_dismissed: true, needs_reply: false, reason: "客户在致谢，不需要回复", content: "不客气～" });
   // 客户发了又撤回的一条（会话存档里有撤回记录）
@@ -1347,11 +1350,11 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   if (path === "colleague-accounts/candidates") return COLLEAGUE_CANDIDATES;
   if (path === "colleague-accounts" && method === "POST") {
     const b = body as { sender_id: string; name: string };
-    const i = COLLEAGUE_CANDIDATES.findIndex((c) => c.sender_id === b.sender_id);
-    if (i >= 0) COLLEAGUE_CANDIDATES.splice(i, 1);
-    const account = { channel: "wecom", sender_id: b.sender_id, name: b.name, added_by: ME.name, created_at: new Date().toISOString() };
-    COLLEAGUES.push(account);
-    return { account, closed: 3 };
+    return { account: markDemoColleague(b.sender_id, b.name, true), closed: 3 };
+  }
+  if (path === "colleague-accounts/not-colleague" && method === "POST") {
+    const b = body as { sender_id: string; name: string };
+    return markDemoColleague(b.sender_id, b.name, false);
   }
   hit = path.match(/^colleague-accounts\/[^/]+\/(.+)$/);
   if (hit && method === "DELETE") {
@@ -1492,14 +1495,35 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
 const uploaded = new Map<string, Attachment>();
 
-const COLLEAGUES: { channel: string; sender_id: string; name: string; added_by: string | null; created_at: string }[] = [
-  { channel: "wecom", sender_id: "wmDemoColleagueA0123456789abcdefgh", name: "Strelizia", added_by: "管理员", created_at: "2026-11-28T14:00:00Z" },
+type DemoColleague = {
+  channel: Channel; sender_id: string; name: string; added_by: string | null; created_at: string;
+  is_colleague: boolean; source: "manual" | "auto"; reason: string | null;
+};
+const COLLEAGUES: DemoColleague[] = [
+  { channel: "wecom", sender_id: "wmDemoColleagueA0123456789abcdefgh", name: "Strelizia", added_by: "管理员", created_at: "2026-11-28T14:00:00Z", is_colleague: true, source: "manual", reason: null },
+  { channel: "wecom", sender_id: "wmDEMOjJ0x0000000000000000000000", name: "姜姜不吃姜", added_by: "自动识别", created_at: "2026-12-03T09:30:00Z", is_colleague: true, source: "auto", reason: "在 8 家客户的群里说过话" },
+  { channel: "wecom", sender_id: "wmDemoColleagueE0123456789abcdefgh", name: "网易 陆宣任", added_by: "自动识别", created_at: "2026-12-03T09:30:00Z", is_colleague: true, source: "auto", reason: "名字里有「网易」" },
+  { channel: "wecom", sender_id: "wmDemoColleagueF0123456789abcdefgh", name: "邱添-网易PM", added_by: "自动识别", created_at: "2026-12-03T09:30:00Z", is_colleague: true, source: "auto", reason: "名字里有「网易」" },
 ];
 const COLLEAGUE_CANDIDATES = [
-  { channel: "wecom", sender_id: "wmDemoColleagueB0123456789abcdefgh", name: "网易-BI技术支持-小唐", groups: 3, messages: 12, last_at: "2026-11-28T09:12:00Z", reason: "名字里有「网易」" },
-  { channel: "wecom", sender_id: "wmDemoColleagueC0123456789abcdefgh", name: "bi技术支持-小易", groups: 1, messages: 2, last_at: "2026-11-27T15:40:00Z", reason: "名字里有「技术支持」" },
-  { channel: "wecom", sender_id: "wmDemoColleagueD0123456789abcdefgh", name: "懒羊羊", groups: 3, messages: 7, last_at: "2026-11-28T02:05:00Z", reason: "在 3 个客户群里说过话" },
+  { channel: "wecom" as Channel, sender_id: "wmDemoColleagueB0123456789abcdefgh", name: "智慧", groups: 4, customers: 4, messages: 25, last_at: "2026-12-03T07:44:00Z", reason: "在 4 个客户群里说过话" },
+  { channel: "wecom" as Channel, sender_id: "wmDemoColleagueC0123456789abcdefgh", name: "bi技术支持-小易", groups: 1, customers: 1, messages: 2, last_at: "2026-11-27T15:40:00Z", reason: "名字里有「技术支持」" },
+  { channel: "wecom" as Channel, sender_id: "wmDemoColleagueD0123456789abcdefgh", name: "李龙", groups: 3, customers: 1, messages: 80, last_at: "2026-12-03T09:03:00Z", reason: "在 3 个客户群里说过话" },
 ];
+
+function markDemoColleague(sender_id: string, name: string, yes: boolean): DemoColleague {
+  const i = COLLEAGUE_CANDIDATES.findIndex((c) => c.sender_id === sender_id);
+  if (i >= 0) COLLEAGUE_CANDIDATES.splice(i, 1);
+  let acc = COLLEAGUES.find((c) => c.sender_id === sender_id);
+  if (!acc) {
+    acc = { channel: "wecom", sender_id, name, added_by: null, created_at: "", is_colleague: yes, source: "manual", reason: null };
+    COLLEAGUES.push(acc);
+  }
+  Object.assign(acc, { name: name || acc.name, added_by: ME.name, created_at: new Date().toISOString(), is_colleague: yes, source: "manual", reason: null });
+  // 会话里这个人的消息跟着变
+  for (const r of rooms) for (const it of r.items) if (it.message.sender_id === sender_id) it.message.from_customer = !yes;
+  return acc;
+}
 
 export function installMock() {
   const real = window.fetch.bind(window);
