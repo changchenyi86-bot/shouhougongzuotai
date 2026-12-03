@@ -359,6 +359,8 @@ class GroupOut(BaseModel):
     line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
     assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
+    ended_at: datetime | None = Field(default=None, description="没有进行中的会话时：最近一次会话什么时候结束的")
+    ended_by: str | None = Field(default=None, description="没有进行中的会话时：最近一次会话谁结束的")
 
 
 class SendTaskOut(BaseModel):

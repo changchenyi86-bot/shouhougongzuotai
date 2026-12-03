@@ -430,6 +430,9 @@ export interface Group {
   assignee: StaffBrief | null;
   /** 有进行中的会话 */
   conversation_open: boolean;
+  /** 没有进行中的会话时：最近一次会话什么时候、谁结束的 */
+  ended_at?: string | null;
+  ended_by?: string | null;
 }
 
 export interface StaffBrief {

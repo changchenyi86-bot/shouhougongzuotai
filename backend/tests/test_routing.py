@@ -131,9 +131,14 @@ def test_no_owner_goes_to_online_support(client):
     assert _group(jy_c, "wrA") is not None  # 替这个群处理时看得到
     # 技术支持不能指定负责人
     assert jy_c.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrA", "owner_id": jy}).status_code == 403
-    # 结束后群又回到没人负责：技术支持看不到了
+    # 结束后群又回到没人负责：技术支持看不到了；列表里标出谁结束的
     assert _end(jy_c, "wrA").status_code == 201
     assert _group(jy_c, "wrA") is None
+    g = _group(client, "wrA")
+    assert not g["conversation_open"] and g["ended_by"] == "姜瑜" and g["ended_at"]
+    _msg(client, "wrA")  # 客户又来消息：新会话进行中，不再带结束信息
+    g = _group(client, "wrA")
+    assert g["conversation_open"] and g["ended_by"] is None
 
 
 def test_no_owner_by_product_line_and_waits_until_someone_online(client):

@@ -781,6 +781,8 @@ function summary(r: Room): Group {
     last_message_at: last?.sent_at ?? r.group.last_message_at,
     last_content: last?.content ?? "",
     pending_count: r.items.filter((i) => i.suggestion && PENDING.includes(i.suggestion.status)).length,
+    ended_at: r.group.conversation_open ? null : (r.ends[r.ends.length - 1]?.ended_at ?? null),
+    ended_by: r.group.conversation_open ? null : (r.ends[r.ends.length - 1]?.ended_by ?? null),
   };
 }
 
