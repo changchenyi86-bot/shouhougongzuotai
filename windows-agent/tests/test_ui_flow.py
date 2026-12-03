@@ -70,6 +70,9 @@ class FakeChat:
         self.drop_by = "delete"  # 真机：全选、删除会把引用条一起删掉
         self.quote_sent: list[tuple[str, str, str]] = []
         self.menu_quote = True  # 右键菜单里有没有「引用」
+        self.menu_misses = 0  # 接下来几次识字认不出菜单里的「引用」（真机 12-03 虚拟机：菜单里明明有）
+        self.results_hidden = False  # 搜索结果没显示出来（慢的电脑上搜索还没出结果），左边还是会话列表
+        self.on_list_read = None  # 整列识字时调用（模拟识字期间来了新消息、会话列表重新排序）
         self.quote_delay = 0  # 点「引用」后输入框要看几次才出现引用条（真机要一秒多）
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
         # 翻屏：消息带 dist（气泡下沿离聊天最底部多少像素）时才看位置，其余的一直看得见
@@ -132,6 +135,14 @@ class FakeChat:
         elif (x, y) == RECT.point(CFG.input_x, CFG.input_y):
             self.focus = "input"
         else:
+            for line in self.list_rows:
+                if line.center == (x, y):  # 点中会话列表里的一行：打开那个群
+                    self.current = line.text.split("(")[0]
+                    self.focus = None
+                    self.chat_selected = None
+                    self.search = ""
+                    self.selected = False
+                    return
             for line in self.result_lines():
                 if line.center == (x, y):
                     if self.stray_on_click:
@@ -253,6 +264,8 @@ class FakeChat:
         return group
 
     def result_lines(self):
+        if self.results_hidden:
+            return []
         hits = [g for g in self.groups if self.search and self.search in g]
         label = {g: self._shown(g) + (f"({self.groups[g]})" if self.groups[g] else "") for g in hits}
         return [OcrLine(label[g], 20, 100 + 40 * i, 200, 120 + 40 * i) for i, g in enumerate(hits)]
@@ -266,7 +279,7 @@ class FakeChat:
         if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：只看输入框里的字和引用条
             return ("输入框", self.current, repr(self.inputs.get(self.current) or ""), repr(self.quoted.get(self.current)))
         return (box, self.search, self.current, repr(self.inputs), len(self.sent), repr(self.messages.get(self.current)),
-                repr(self.quoted.get(self.current)), self.offset)
+                repr(self.quoted.get(self.current)), self.offset, repr(self.list_rows))
 
     def message_lines(self, box):
         rows = []
@@ -301,6 +314,7 @@ class FakeChat:
             if x0 <= x <= x1 and 150 + index * 70 <= y <= 200 + index * 70 and self.visible(message):
                 self.recall_menu = messages[index - 1] if self.wrong_neighbor and index else message
                 self.chat_selected = self.recall_menu["value"]
+                self.focus = "chat"  # 右键过聊天里的消息：键盘在聊天记录上，不在输入框里（真机 12-03）
                 return
 
     def locate_image(self, box, frame, path):
@@ -337,12 +351,18 @@ class FakeChat:
                 lines.append(OcrLine(text.split(self.at_space)[0], 320, 680, 400, 700))
             return lines
         if self.recall_menu is not None and box[0] >= 100 and box[1] != 80:
+            if self.menu_misses:
+                self.menu_misses -= 1
+                return [ln for ln in self.menu_lines() if ln.text != "引用"]
             return self.menu_lines()
         if box[0] == 300 and box[1] >= 80 and box[2] == 1000:
             return self.message_lines(box)
         if box == self.popup:
             return self.result_lines()
-        return self.result_lines() + self.list_rows  # 整列：搜索结果 + 露出来的会话列表
+        lines = self.result_lines() + self.list_rows  # 整列：搜索结果 + 露出来的会话列表
+        if self.on_list_read:
+            self.on_list_read()
+        return lines
 
 
 @pytest.fixture(params=["快办法核对输入框", "慢办法核对输入框"])
@@ -1243,6 +1263,38 @@ def test_search_failure_keeps_what_was_seen(chat, monkeypatch, caplog):
     assert "搜索面板" in seen and "某客户-有数项目群(23)@(20,100)" in seen and "search.png" in seen
 
 
+def _list_reorders(chat, always=False):
+    """会话列表：众诚群在最上面、湘财群在第二行；识字期间湘财群来了新消息被顶到最上面（识字花了 5 秒）。"""
+    top, second = (20, 260, 200, 280), (20, 300, 200, 320)
+    chat.results_hidden = True
+    chat.groups.update({"众诚群": 4, "湘财群": 5})
+    chat.list_rows = [OcrLine("众诚群(4)", *top), OcrLine("湘财群(5)", *second)]
+
+    def reorder():
+        if always or chat.list_rows[0].text.startswith("众诚群"):
+            first, other = chat.list_rows
+            chat.list_rows = [OcrLine(other.text, *top), OcrLine(first.text, *second)]
+        ui.time.sleep(5)
+
+    chat.on_list_read = reorder
+
+
+def test_list_reorders_while_reading_clicks_new_position(chat):
+    # 真机 12-03 虚拟机：没找到搜索面板、按整列找，识字 5 秒期间要发的群来了新消息被顶上去，
+    # 按旧位置点中了挪过来的「众诚」。现在识字完再看一眼，变了就按新的重认，点的还是湘财群
+    _list_reorders(chat)
+    r = chat.driver.send("湘财群", "刚重启好")
+    assert r.ok, r.error
+    assert chat.sent == [("湘财群", "刚重启好")]
+
+
+def test_list_keeps_changing_sends_nothing(chat):
+    _list_reorders(chat, always=True)
+    r = chat.driver.send("湘财群", "刚重启好")
+    assert not r.ok and r.nothing_sent and "一直在变" in r.error and chat.sent == []
+    assert r.reason is None  # 什么都没发出：工作台会自动重试
+
+
 def test_timing_notes_when_popup_not_found(chat, caplog):
     import logging
 
@@ -1489,6 +1541,27 @@ def test_quote_falls_back_to_text(chat, setup, why):
     assert r.ok and r.quote_mode == "text" and why in r.warning, (r.error, r.warning)
     assert chat.sent == [(G2, "「张三：报表导出一直转圈」\n- - -\n请清理缓存后重试")]
     assert not chat.quote_sent and not chat.quoted and chat.recall_menu is None
+
+
+def test_quote_menu_misread_reads_menu_again(chat):
+    # 真机 12-03 虚拟机：右键菜单里有「引用」，第一次识字漏了；只认菜单那块再认一次就认出来了
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.menu_misses = 1
+    r = chat.driver.send(G2, "刚重启好", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "刚重启好", "报表导出一直转圈")]
+
+
+def test_quote_menu_missing_after_image_still_sends_text(chat, tmp_path):
+    # 真机 12-03：先发了图片，引用时菜单里认不出「引用」、按 Esc 关了菜单，键盘留在聊天记录上，
+    # 回复粘贴不进输入框、没发出。现在先点回输入框，改成在开头写明引用的话照常发出
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.menu_misses = 2
+    image = tmp_path / "image.png"
+    image.write_bytes(b"x")
+    r = chat.driver.send(G2, "刚重启好", files=[image], quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "text" and "没认出「引用」" in r.warning, (r.error, r.warning)
+    assert chat.sent == [(G2, ("图片", "image.png")), (G2, "「张三：报表导出一直转圈」\n- - -\n刚重启好")]
 
 
 def test_quote_not_sent_drops_quote(chat):
