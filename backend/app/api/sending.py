@@ -67,7 +67,8 @@ def agent_out(session: Session, agent: SendAgent) -> AgentOut:
     return AgentOut(agent_id=agent.agent_id, last_seen=agent.last_seen, wecom_ready=agent.wecom_ready,
                     detail=agent.detail, version=agent.version, account_id=agent.account_id,
                     account_name=agent.account_name, account_source=agent.account_source, team_id=agent.team_id,
-                    team_name=team.name if team else None, label=send_queue.label(agent),
+                    team_name=team.name if team else None, takes_groups=bool(agent.takes_groups),
+                    label=send_queue.label(agent),
                     online=send_queue.is_online(agent), ready=send_queue.is_ready(agent), created_at=agent.created_at)
 
 
@@ -90,6 +91,8 @@ def edit_agent(agent_id: str, body: AgentPatch, _: Staff = Depends(auth.require_
         agent.team_id = body.team_id
     if "account_id" in body.model_fields_set:
         send_queue.set_account(session, agent, body.account_id, "admin" if body.account_id else None)
+    if "takes_groups" in body.model_fields_set:
+        agent.takes_groups = bool(body.takes_groups)
     session.commit()
     return agent_out(session, agent)
 

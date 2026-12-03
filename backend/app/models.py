@@ -278,6 +278,8 @@ class SendAgent(Base):
     account_name: Mapped[str | None] = mapped_column(String(128))
     account_source: Mapped[str | None] = mapped_column(String(16))
     team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
+    # 这个号所在的群，新会话分给它所属的组（如中台运维专用的「平台-小数」：它在的群都归中台运维组）
+    takes_groups: Mapped[bool | None] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 

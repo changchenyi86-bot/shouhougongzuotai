@@ -357,3 +357,58 @@ def test_todo_has_all_my_open_conversations(client, monkeypatch):
     assert _todo_ids(jy_c) == ["wrB"]
     # 管理员照旧看所有有待处理消息的群
     assert set(_todo_ids(client)) == {"wrB", "wrC"}
+
+
+def _ops_setup(client, monkeypatch, members):
+    """中台运维组 + 专用发送号「平台-小数」（pingtai）；members：群 → 这个群里的号。"""
+    from app import send_queue
+    from app.models import SendAgent
+
+    r = client.post("/api/teams", json={"name": "中台运维组"})
+    assert r.status_code == 201, r.text
+    with db.SessionLocal() as s:
+        s.add(SendAgent(agent_id="客服电脑2", account_id="pingtai", account_source="admin",
+                        team_id=__import__("uuid").UUID(r.json()["id"]), takes_groups=True))
+        s.add(SendAgent(agent_id="客服电脑1", account_id="xiaoyi", account_source="admin",
+                        team_id=__import__("uuid").UUID(_teams(client)["BI 组"])))
+        s.commit()
+    monkeypatch.setattr(send_queue, "_directory_member_ids", lambda channel, group, fresh=False: members.get(group, set()))
+
+
+def test_dedicated_account_groups_go_to_its_team(client, monkeypatch):
+    """平台-小数所在的群，新会话分给中台运维组；BI 群里同时有数帆小易的照旧给 BI 组。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrOps": {"pingtai"}, "wrBI": {"pingtai", "xiaoyi"}, "wrBD2": {"pingtai", "xiaoyi"}})
+    ts, _ = _member(client, "华柄印", "中台组")
+    jy, _ = _member(client, "姜瑜", "BI 组")
+    _member(client, "张鸿运", "中台运维组", online=False)
+    _member(client, "李凌威", "中台运维组")
+    _owner(client, "wrOps", ts)  # 任务表给的负责人是中台技术支持
+    _named_msg(client, "wrOps", "某证券-网易-BD-支持")
+    assert _assignee(client, "wrOps") == "李凌威"  # 在线的运维
+    _named_msg(client, "wrBI", "某银行-网易-BI-支持")
+    assert _assignee(client, "wrBI") == "姜瑜"  # BI 群里也有数帆小易：照旧按产品线
+    _named_msg(client, "wrBD2", "某基金-网易-BD-支持")
+    assert _assignee(client, "wrBD2") == "李凌威"  # 中台的群，两个号都在：归运维
+    # 没有小数的中台群、没有负责人：照旧给中台技术支持，不给运维
+    _named_msg(client, "wrBD3", "某信托-网易-BD-支持")
+    assert _assignee(client, "wrBD3") == "华柄印"
+
+
+def test_dedicated_account_team_nobody_online_waits(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrOps": {"pingtai"}})
+    _member(client, "华柄印", "中台组")
+    _named_msg(client, "wrOps", "某证券-网易-BD-支持")
+    assert _assignee(client, "wrOps") is None  # 运维都不在线：先等着，不给技术支持
+    _member(client, "郭文彬", "中台运维组")
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 1
+    assert _assignee(client, "wrOps") == "郭文彬"
+
+
+def test_ops_team_has_no_product_line(client):
+    from app import knowledge_owners
+    from app.models import Team
+    assert knowledge_owners.line_of_team(Team(name="中台运维组")) is None
+    assert knowledge_owners.line_of_team(Team(name="中台组")) == "ed"
