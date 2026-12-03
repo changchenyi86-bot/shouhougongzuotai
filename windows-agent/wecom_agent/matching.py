@@ -70,6 +70,33 @@ def match_title(text: str, name: str, *, exact_name: bool = False) -> TitleMatch
     return TitleMatch(text, int(m.group(1)) if m.group(1) else None)
 
 
+_ELLIPSIS = "….·。"
+
+
+def match_truncated(text: str, name: str) -> str | None:
+    """搜索结果里的群名被省略号截断了（搜索面板宽度是固定的，长群名放不下）时，text 是不是 name 的开头一截。
+
+    是就返回看到的那一截，不是返回 None。这只用来决定点哪一条：点开后还会逐字核对聊天标题，对不上就不发，
+    所以不会因此发错群。但要看得出被截断了（末尾有省略号，或省略号被识字认成了一个别的字），
+    免得把名字正好是它开头一截的另一个群当成它。
+    """
+    want = fold_punct(name)
+    tags = "|".join(re.escape(tag) for tag in _TAGS)
+    shown = re.sub(rf"\s*(?:{_COUNT})?\s*(?:{tags})?\s*$", "", fold_punct(text.strip()))
+    if not shown or shown == want:
+        return None
+    min_len = max(6, len(want) // 2)
+    head = shown.rstrip(_ELLIPSIS)
+    if head == shown:
+        # 省略号被认成了一个别的字（真机 12-03：「…员工…」认成「…员工台」）
+        head = shown[:-1]
+        if len(head) >= len(want) or shown[-1] == want[len(head)]:
+            return None
+    if len(head) < min_len or len(head) >= len(want) or not want.startswith(head):
+        return None
+    return head
+
+
 def find_title(
     lines: list[str], name: str, require_count: bool = False, *, exact_name: bool = False
 ) -> TitleMatch | None:
