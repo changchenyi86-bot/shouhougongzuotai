@@ -63,10 +63,31 @@ def cmd_calibrate() -> int:
     return 0 if calibrate.run(config_mod.load()) else 1
 
 
+TEST_TITLE = "企业微信发送程序 · 测试"
+
+
+def _ask(prompt: str) -> str:
+    """要人输入之前先把这个黑色窗口切回最前面：打开群、发消息时企业微信会切到前面把它盖住。"""
+    from wecom_agent.ui import console_front
+
+    console_front(TEST_TITLE)
+    return input(prompt)
+
+
 def cmd_test() -> int:
-    from wecom_agent.ui import UIError, WeComDriver
+    from wecom_agent.ui import console_front, set_console_title
 
     log = logging.getLogger("wecom_agent")
+    set_console_title(TEST_TITLE)
+    try:
+        return _test(log)
+    finally:
+        console_front(TEST_TITLE)  # 最后的结果要让人看得到
+
+
+def _test(log: logging.Logger) -> int:
+    from wecom_agent.ui import UIError, WeComDriver
+
     cfg = config_mod.load()
     if not cfg.ui.calibrated:
         print("还没有校准，请先运行 2-calibrate.bat")
@@ -76,14 +97,14 @@ def cmd_test() -> int:
     print(f"企业微信状态：{detail}")
     if not ready:
         return 1
-    name = input("请输入要测试的群名（建议用测试群）：").strip()
+    name = _ask("请输入要测试的群名（建议用测试群）：").strip()
     try:
         driver.open_group(name)
     except UIError as exc:
         log.error("打开群失败：%s", exc)
         return 1
     log.info("已打开并核对群「%s」，这一步没有发送任何消息。", name)
-    if input("要真的发一条测试消息到这个群吗？输入 y 并回车确认，直接回车跳过：").strip().lower() != "y":
+    if _ask("要真的发一条测试消息到这个群吗？输入 y 并回车确认，直接回车跳过：").strip().lower() != "y":
         return 0
     result = driver.send(name, "【测试】这是售后工作台自动发送的测试消息，请忽略。")
     if not result.ok:
@@ -100,7 +121,7 @@ def cmd_test() -> int:
         ]
         for label, content, files in remaining:
             prompt = f"要发{label}到「{name}」吗？输入 y 并回车确认，直接回车结束测试："
-            if input(prompt).strip().lower() != "y":
+            if _ask(prompt).strip().lower() != "y":
                 return 0
             result = driver.send(name, content, files)
             if not result.ok:
@@ -158,7 +179,10 @@ def cmd_run() -> int:
 
 
 def main() -> int:
+    from wecom_agent.ui import disable_quick_edit
+
     _setup_logging()
+    disable_quick_edit()
     command = sys.argv[1] if len(sys.argv) > 1 else "run"
     commands = {"setup": cmd_setup, "calibrate": cmd_calibrate, "test": cmd_test, "run": cmd_run}
     if command not in commands:

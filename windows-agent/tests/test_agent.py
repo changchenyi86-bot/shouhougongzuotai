@@ -468,3 +468,27 @@ def test_quote_parsed_downloaded_passed_and_mode_reported(monkeypatch):
     runner.step()
     assert driver.quotes[0] is task.quote and task.quote.image.name == "截图.png"
     assert server.quote_modes == [("t1", "native")]
+
+
+def test_calibrate_brings_console_back_before_asking(monkeypatch):
+    """企业微信铺满屏幕会盖住黑色窗口：要人按回车前先把黑色窗口切回来，按回车后再切到企业微信去指位置。"""
+    from wecom_agent import calibrate
+
+    steps = []
+
+    class Gui:
+        def position(self):
+            steps.append("position")
+            return 10, 20
+
+    class Driver:
+        gui = Gui()
+
+        def window(self):
+            steps.append("wecom")
+
+    monkeypatch.setattr(calibrate, "console_front", lambda title: steps.append("console") or True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": steps.append("enter") or "")
+    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
+    assert calibrate._ask_position(Driver(), "搜索框", seconds=1) == (10, 20)
+    assert steps == ["console", "enter", "wecom", "position", "console"]
