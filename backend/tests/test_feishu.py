@@ -60,6 +60,8 @@ def test_customer_ingest_dedupe_and_recall(client, monkeypatch):
         assert len(session.scalars(select(Suggestion)).all()) == 1
         sync.recall_event(session, 'om_1')
         assert session.scalar(select(Message).where(Message.external_id == 'om_1')).recalled_at
+        sug = session.scalar(select(Suggestion))
+        assert sug.status == SuggestionStatus.DISMISSED and sug.auto_dismissed  # 客户撤回了：不留在待回复
 
 
 def test_token_refresh_and_pagination():

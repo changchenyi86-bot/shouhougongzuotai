@@ -120,6 +120,9 @@ def mark_recalled(session, record: dict) -> Message | None:
     msg = session.scalar(select(Message).where(Message.channel == Channel.WECOM, Message.external_id == pre))
     if msg is not None and msg.recalled_at is None:
         msg.recalled_at = datetime.fromtimestamp(record.get("msgtime", 0) / 1000, tz=timezone.utc)
+        from app.ai import worker  # 避免循环导入
+
+        worker.after_recall(session, msg)  # 客户撤回的消息不再生成 AI 建议
     return msg
 
 

@@ -43,6 +43,9 @@ def recall_event(session, message_id):
     if not msg:
         return
     msg.recalled_at = msg.recalled_at or now()
+    from app.ai import worker
+
+    worker.after_recall(session, msg)  # 客户撤回的消息不再生成 AI 建议
     for task in session.scalars(select(SendTask).where(SendTask.channel == Channel.FEISHU,
                                                        SendTask.group_id == msg.group_id,
                                                        SendTask.status == SendStatus.SENT)):

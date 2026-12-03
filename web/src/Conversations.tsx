@@ -184,7 +184,7 @@ function TicketChip({ s, onOpen }: { s: Suggestion; onOpen?: (id: string) => voi
   );
 }
 
-function SugChip({ s, focused, onFocus, onReopen, onOpenTicket }: { s: Suggestion; focused: boolean; onFocus: () => void; onReopen: () => void; onOpenTicket?: (id: string) => void }) {
+function SugChip({ s, focused, recalled, onFocus, onReopen, onOpenTicket }: { s: Suggestion; focused: boolean; recalled?: boolean; onFocus: () => void; onReopen: () => void; onOpenTicket?: (id: string) => void }) {
   if (s.ticket && !["adopted", "edited"].includes(s.status))
     return (
       <span className="chip-line">
@@ -216,7 +216,7 @@ function SugChip({ s, focused, onFocus, onReopen, onOpenTicket }: { s: Suggestio
   if (s.status === "dismissed" && s.auto_dismissed)
     return (
       <span className="chip-status auto" title={s.reason ?? undefined}>
-        AI 判断无需回复
+        {recalled ? "客户已撤回，无需回复" : "AI 判断无需回复"}
         <button className="link" onClick={onReopen}>要回复</button>
       </span>
     );
@@ -1416,6 +1416,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             <SugChip
                               s={suggestion}
                               focused={focus?.suggestion?.id === suggestion.id}
+                              recalled={!!m.recalled_at}
                               onFocus={() => setFocusId(suggestion.id)}
                               onReopen={() => !busy && reopenOne(suggestion)}
                               onOpenTicket={onOpenTicket}

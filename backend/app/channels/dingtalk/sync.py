@@ -71,6 +71,9 @@ def recall_event(session, message_id):
         return
     msg.recalled_at = msg.recalled_at or now()
     session.flush()
+    from app.ai import worker
+
+    worker.after_recall(session, msg)  # 客户撤回的消息不再生成 AI 建议
     for task in session.scalars(select(SendTask).where(SendTask.channel == Channel.DINGTALK,
                             SendTask.group_id == msg.group_id, SendTask.status == SendStatus.SENT)):
         if message_id in (task.external_ids or []):

@@ -107,6 +107,9 @@ def run(message_id: uuid.UUID) -> None:
         sug = session.query(Suggestion).filter_by(message_id=message_id).one_or_none()
         if message is None or sug is None:
             return
+        if sug.status == SuggestionStatus.GENERATING and message.recalled_at is not None:
+            after_recall(session, message)  # 排队期间客户撤回了（撤回记录先到也算）：不生成
+            session.commit()
         if sug.status != SuggestionStatus.GENERATING:
             _resume_previous(session, message)
             return
@@ -187,6 +190,29 @@ def run(message_id: uuid.UUID) -> None:
 
 
 ACTIVE = (SuggestionStatus.READY, SuggestionStatus.FAILED)
+RECALLED_REASON = "客户在群里撤回了这条消息，不用回复，也不再生成 AI 建议"
+
+
+def after_recall(session, message: Message) -> None:
+    """客户撤回了消息（企业微信、钉钉、飞书都走这里）：这条不再生成 AI 建议，省下生成的费用。
+
+    还在排队、生成中：标为无需回复，生成完的结果作废（run 写结果前会看状态）；同一轮前面没撤回的消息照常生成。
+    已经生成好、这一轮的消息都撤回了：也标为无需回复，不留在待回复里。这一轮还有客户没撤回的话，建议照常留着。
+    只改状态、不提交，由调用的地方和撤回记录一起提交。只有客户的消息才有建议，同事撤回自己的话这里什么都不做。
+    """
+    sug = session.query(Suggestion).filter_by(message_id=message.id).one_or_none()
+    if sug is not None and sug.status == SuggestionStatus.MERGED and sug.merged_into:
+        sug = session.get(Suggestion, sug.merged_into)  # 并进了后面那条的建议：看那一轮是不是都撤回了
+    if sug is None or sug.status not in (SuggestionStatus.GENERATING, *ACTIVE):
+        return
+    merged = session.scalars(select(Message).join(Suggestion, Suggestion.message_id == Message.id).where(
+        Suggestion.merged_into == sug.id, Suggestion.status == SuggestionStatus.MERGED)).all()
+    owner = session.get(Message, sug.message_id)
+    if any(m.recalled_at is None for m in [owner, *merged] if m is not None):
+        return
+    sug.status, sug.auto_dismissed, sug.reason = SuggestionStatus.DISMISSED, True, RECALLED_REASON
+    sug.handled_by, sug.handled_at = None, datetime.now(timezone.utc)
+    log.info("客户撤回了消息，建议不再生成 message=%s", sug.message_id)
 
 
 def after_media(attachment_id: uuid.UUID) -> None:

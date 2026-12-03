@@ -711,7 +711,7 @@ function build(): Room[] {
   suggest(broker, m, "dismissed", { auto_dismissed: true, needs_reply: false, reason: "客户在致谢，不需要回复", content: "不客气～" });
   // 客户发了又撤回的一条（会话存档里有撤回记录）
   m = say(broker, "q8Fs", 9, 3, "这个是不是要重启整个集群？", { recalled_at: at(9, 4) });
-  suggest(broker, m, "dismissed", { needs_reply: false, reason: "客户已撤回这条", content: null });
+  suggest(broker, m, "dismissed", { auto_dismissed: true, reason: "客户在群里撤回了这条消息，不用回复，也不再生成 AI 建议", content: null });
   // 刚发出、还能撤回的一条回复
   const ask = say(broker, "q8Fs", 0, 0, "测试环境替换许可证后，要重启哪些服务？");
   ask.sent_at = ask.received_at = new Date(Date.now() - 70_000).toISOString();
