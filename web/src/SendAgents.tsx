@@ -55,7 +55,7 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
     return () => clearInterval(timer);
   }, [load]);
 
-  const save = async (a: SendAgent, body: { account_id?: string | null; team_id?: string | null }, done: string) => {
+  const save = async (a: SendAgent, body: { account_id?: string | null; team_id?: string | null; takes_groups?: boolean }, done: string) => {
     setBusy(a.agent_id);
     try {
       await editSendAgent(a.agent_id, body);
@@ -111,6 +111,9 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
             每台发送电脑登录一个企业微信号。回复由处理这个问题的同事所在组的号发；同组在群里有几个号时，用这个群固定的主号（默认取最近在群里回复过的，管理员可以在会话页输入框下面改）。
             主号发不了先自动换同组的号；同组都不行，会先问同事要不要改用别组的号，不会自己换。
           </p>
+          <p className="sub">
+            勾了「所在群归本组」的号（如中台运维专用的号）：它在的群，新会话分给它所属的组里在线、手上最少的人；群名看得出是 BI 群、群里又有别的发送号的除外。
+          </p>
         </div>
       </div>
       <div className="table-wrap">
@@ -121,6 +124,7 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
               <th>现在</th>
               <th>登录的企业微信号</th>
               <th>所属组</th>
+              <th title="这个号在的群，新会话分给它所属的组">所在群归本组</th>
               <th>版本</th>
               <th />
             </tr>
@@ -204,6 +208,24 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
                         <option value="__new">＋ 新建分组…</option>
                       </select>
                     )}
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`${a.agent_id} 所在的群归本组`}
+                      checked={!!a.takes_groups}
+                      disabled={busy === a.agent_id || !a.team_id}
+                      title={a.team_id ? "这个号在的群，新会话分给它所属的组" : "先选所属组"}
+                      onChange={(e) =>
+                        save(
+                          a,
+                          { takes_groups: e.target.checked },
+                          e.target.checked
+                            ? `${agentLabel(a)} 所在的群，新会话分给「${a.team_name ?? "本组"}」`
+                            : `${agentLabel(a)} 所在的群不再单独分给本组`,
+                        )
+                      }
+                    />
                   </td>
                   <td className="muted">{a.version ?? "—"}</td>
                   <td>

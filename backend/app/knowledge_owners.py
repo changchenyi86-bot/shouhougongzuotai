@@ -36,7 +36,10 @@ def line_of_products(codes: list[str] | None) -> str | None:
 
 
 def line_of_team(team: Team | None) -> str | None:
+    """技术支持组对应的产品线。运维组（如「中台运维组」）不按产品线接群，返回 None。"""
     name = team.name if team else ""
+    if "运维" in name:
+        return None
     if "中台" in name:
         return "ed"
     if any(k in name.upper() for k in ("BI", "有数", "知数")):

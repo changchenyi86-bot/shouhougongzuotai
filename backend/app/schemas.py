@@ -210,6 +210,7 @@ class AgentOut(BaseModel):
     account_source: str | None = None
     team_id: uuid.UUID | None = None
     team_name: str | None = None
+    takes_groups: bool = False
     label: str
     online: bool
     ready: bool
@@ -219,6 +220,7 @@ class AgentOut(BaseModel):
 class AgentPatch(BaseModel):
     account_id: str | None = Field(default=None, min_length=1, max_length=128)
     team_id: uuid.UUID | None = None
+    takes_groups: bool | None = Field(default=None, description="这个号所在的群，新会话分给它所属的组")
 
 
 class RouteIn(BaseModel):

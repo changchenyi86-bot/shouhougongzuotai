@@ -7,6 +7,10 @@
   有人上线后由定时任务分出去（assign_waiting）；管理员也可以手动分。
 - 管理员不接会话（只分配）：负责人是管理员的群，按同组技术支持分——先挑在线的，都不在线就给手上最少的；
   组里没有技术支持就等管理员分配。管理员手动把会话转给自己不受影响。
+- 专用发送号所在的群（发送号设置里勾了「它所在的群归本组」，如中台运维的平台-小数）：新会话分给那个号所属的组——
+  负责人在这个组就照上面的规则；不在，就给这个组在线、手上最少的人，都不在线先等着。
+  几个组的号都在同一个群时，按群名先写的产品线：数据中台在前的归运维这类组，BI 在前或看不出的归 BI 组。
+  运维组只通过专用发送号接群，没有负责人的群不分给运维组。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
   别人正在处理的群不能发起，要请他转过来。
@@ -21,8 +25,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, send_queue
-from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, Message, Role, SendTask, Staff,
-                        Suggestion, Team)
+from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, Message, Role, SendAgent,
+                        SendTask, Staff, Suggestion, Team)
 
 GroupKey = tuple[Channel, str]
 
@@ -81,18 +85,58 @@ def _line_team(session: Session, channel: Channel, group_id: str) -> Team | None
 
 
 def _pick_without_owner(session: Session, channel: Channel, group_id: str) -> Staff | None:
-    """没有负责人的群：给在线、手上最少的技术支持（有产品线的只在那条线的组里挑）。都不在线返回 None。"""
+    """没有负责人的群：给在线、手上最少的技术支持（有产品线的只在那条线的组里挑）。都不在线返回 None。
+    运维组这类不对应产品线的组不在这里挑（它们只接专用发送号所在的群）。"""
+    from app import knowledge_owners
+
     stmt = select(Staff).where(Staff.active.is_(True), Staff.role != Role.ADMIN, Staff.team_id.is_not(None))
     team = _line_team(session, channel, group_id)
     if team is not None:
         stmt = stmt.where(Staff.team_id == team.id)
+    else:
+        lines = [t.id for t in session.scalars(select(Team)) if knowledge_owners.line_of_team(t)]
+        stmt = stmt.where(Staff.team_id.in_(lines))
     online = [s for s in session.scalars(stmt) if auth.is_online(s)]
+    return _least_busy(session, online) if online else None
+
+
+def account_team(session: Session, channel: Channel, group_id: str) -> Team | None:
+    """按群里的发送号定这个群的新会话归哪个组：勾了「所在群归本组」的号在群里，就归它所属的组；没有返回 None。
+
+    几个组的号都在同一个群（如 BI 的数帆小易和中台运维的平台-小数）时，按群名先写的产品线：
+    数据中台在前的归不是 BI 的那个组，BI 在前或看不出的归 BI 组。
+    """
+    from app import knowledge_owners
+
+    agents = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
+                                                          SendAgent.team_id.is_not(None))))
+    teams = {a.team_id for a in agents
+             if send_queue.membership(session, channel, group_id, a, fresh=False) is True}
+    if not teams:
+        return None
+    candidates = [t for t in (session.get(Team, tid) for tid in teams) if t is not None]
+    if len(candidates) == 1:
+        return candidates[0]
+    line = _line_team(session, channel, group_id)
+    want_bi = line is None or knowledge_owners.line_of_team(line) != "ed"
+    candidates.sort(key=lambda t: (want_bi != (knowledge_owners.line_of_team(t) == "bi"), t.sort, t.name))
+    return candidates[0]
+
+
+def _pick_in_team(session: Session, team: Team) -> Staff | None:
+    """专用发送号所在的群、负责人不在这个组：给组里在线、手上最少的人，都不在线先等着。"""
+    mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
+                                                Staff.role != Role.ADMIN))
+    online = [s for s in mates if auth.is_online(s)]
     return _least_busy(session, online) if online else None
 
 
 def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
     """按规则选人。返回 None 表示先等着（等有人上线或管理员分配）。自动分流永远不分给管理员。"""
     owner = owner_of(session, channel, group_id)
+    team = account_team(session, channel, group_id)
+    if team is not None and (owner is None or owner.team_id != team.id):
+        return _pick_in_team(session, team)
     if owner is None:
         return _pick_without_owner(session, channel, group_id)
     owner_takes = owner.role != Role.ADMIN

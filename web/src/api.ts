@@ -186,6 +186,8 @@ export interface SendAgent {
   /** 这个号属于哪个组：回复由处理这个问题的同事所在组的号发 */
   team_id?: string | null;
   team_name?: string | null;
+  /** 这个号所在的群，新会话分给它所属的组（如中台运维专用的号） */
+  takes_groups?: boolean;
   /** 显示用：电脑名（号的名字） */
   label?: string;
   online?: boolean;
@@ -625,7 +627,7 @@ export const fetchSendRoute = (channel: Channel, group_id: string) =>
 export const setSendRoute = (channel: Channel, group_id: string, team_id: string | null, agent_id: string | null) =>
   call<void>("/api/send/route", { method: "PUT", body: JSON.stringify({ channel, group_id, team_id, agent_id }) });
 export const fetchSendAgents = () => call<SendAgent[]>("/api/send/agents");
-export const editSendAgent = (agent_id: string, body: { account_id?: string | null; team_id?: string | null }) =>
+export const editSendAgent = (agent_id: string, body: { account_id?: string | null; team_id?: string | null; takes_groups?: boolean }) =>
   call<SendAgent>(`/api/send/agents/${encodeURIComponent(agent_id)}`, { method: "PATCH", body: JSON.stringify(body) });
 export const removeSendAgent = (agent_id: string) =>
   call<void>(`/api/send/agents/${encodeURIComponent(agent_id)}`, { method: "DELETE" });
