@@ -423,7 +423,8 @@ def expire_stale(session: Session) -> None:
 def has_queued(session: Session, agent_id: str) -> bool:
     """有没有在排队的任务（发送程序等任务时用来快速看一眼）。"""
     return session.scalar(select(SendTask.id).where(SendTask.status == S.QUEUED,
-        or_(SendTask.assigned_agent == agent_id, SendTask.assigned_agent.is_(None))).limit(1)) is not None
+        or_(SendTask.assigned_agent == agent_id, SendTask.assigned_agent.is_(None)),
+        or_(SendTask.retry_at.is_(None), SendTask.retry_at <= _now())).limit(1)) is not None
 
 
 OLD_AGENT_MENTION = "发送电脑上的发送程序是旧版本，{names}没 @ 上，按普通文字发出，对方收不到 @ 提醒。请更新发送程序"
@@ -446,12 +447,21 @@ def claim(session: Session, agent_id: str, features: list[str] | None = None) ->
         wait = settings.send_min_interval_seconds - (_now() - last).total_seconds()
         if wait > 0:
             return None, wait
+    now = _now()
+    mine = and_(SendTask.status == S.QUEUED, or_(SendTask.assigned_agent == agent_id, SendTask.assigned_agent.is_(None)))
     task = session.scalar(
-        select(SendTask).where(SendTask.status == S.QUEUED,
-            or_(SendTask.assigned_agent == agent_id, SendTask.assigned_agent.is_(None))).order_by(SendTask.created_at)
-        .limit(1).with_for_update(skip_locked=True)
+        select(SendTask).where(mine, or_(SendTask.retry_at.is_(None), SendTask.retry_at <= now))
+        .order_by(SendTask.created_at).limit(1).with_for_update(skip_locked=True)
     )
     if task is None:
+        later = _aware(session.scalar(select(func.min(SendTask.retry_at)).where(mine, SendTask.retry_at > now)))
+        return None, (later - now).total_seconds() if later else 0
+    if task.auto_retries and (msg := _already_in_group(session, task)):
+        # 自动重试前发现群里已经有这条了：不再发，免得客户群里出现两遍
+        task.status, task.finished_at, task.error = S.SENT, now, None
+        _handoff(task, f"重试前在会话存档里看到 {msg.sender_name or '同事'} 已经把这条发到群里了，没有再发")
+        _sync(session, task)
+        session.commit()
         return None, 0
     # 条件更新：多个发送程序同时领取时只有一个能拿到
     claimed = session.execute(
@@ -517,6 +527,9 @@ def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error:
                 _sync(session, task)
                 session.commit()
                 return task
+            if _auto_retry(session, task, agent_id, error, reason):
+                session.commit()
+                return task
             if result.confirm:
                 error = (error or "发送失败") + f"。同组没有别的号能发，可以改用 {label(result.confirm)} 重新发送"
         task.status, task.finished_at, task.timed_out = new_status, _now(), False
@@ -530,6 +543,47 @@ def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error:
     elif task.status != new_status:
         raise ReportConflict(f"任务当前状态为 {task.status.value}，不能改为 {new_status.value}")
     return task
+
+
+NO_RETRY = {"ambiguous_group", "name_truncated"}  # 再试也一样的失败（同名群、群名显示不全）
+
+
+def _auto_retry(session: Session, task: SendTask, agent_id: str, error: str | None, reason: str | None) -> bool:
+    """确定什么都没发出（一个发送键都没按过）、同组又没有别的号能接手：隔一会儿让原来那台再试。
+
+    最多 send_auto_retries 次，第 n 次等 n × send_auto_retry_seconds 秒。重试前（领任务时）还会到会话存档里
+    看一眼群里是不是已经有这条，有就不再发。
+    """
+    done = task.auto_retries or 0
+    if done >= settings.send_auto_retries or reason in NO_RETRY:
+        return False
+    agent = session.get(SendAgent, agent_id)
+    if reason == "group_not_found" and (agent is None or membership(session, task.channel, task.group_id, agent) is not True):
+        return False  # 这个号多半真不在群里，再试也一样
+    delay = settings.send_auto_retry_seconds * (done + 1)
+    expires = _aware(task.created_at) + timedelta(minutes=settings.send_queue_timeout_minutes)
+    if _now() + timedelta(seconds=delay + 30) > expires:
+        return False  # 等到重试就要过期了
+    _handoff(task, f"{label(agent) if agent else agent_id} 没发出（{(error or reason or '发送失败')[:60]}），"
+                   f"确定没发出去，{int(delay)} 秒后自动重试（第 {done + 1} 次）")
+    task.auto_retries, task.retry_at = done + 1, _now() + timedelta(seconds=delay)
+    task.status, task.assigned_agent, task.agent_id, task.claimed_at, task.error = S.QUEUED, agent_id, None, None, None
+    _sync(session, task)
+    return True
+
+
+def _already_in_group(session: Session, task: SendTask) -> Message | None:
+    """自动重试前看会话存档：任务建好以后，群里是不是已经有了一模一样的这段文字（比如同事等不及手动发了）。"""
+    text = _squash(sent_text(session, task))
+    if task.channel != Channel.WECOM or not text:
+        return None
+    from app.channels.wecom.archive import sender_kind
+    since = _aware(task.created_at) - LAND_BEFORE
+    for msg in session.scalars(select(Message).where(
+            Message.channel == task.channel, Message.group_id == task.group_id, Message.sent_at >= since)):
+        if sender_kind(msg.sender_id) == "internal" and _squash(msg.content) == text:
+            return msg
+    return None
 
 
 def _mark_unready(session: Session, agent_id: str, detail: str | None) -> None:

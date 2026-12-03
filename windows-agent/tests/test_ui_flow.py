@@ -54,6 +54,9 @@ class FakeChat:
         self.recall_clicks = []
         self.recall_order = []
         self.cover = None  # 盖在企业微信上面的别的程序（如 "POPO"）；None = 没有被挡住
+        self.stray: dict = {}  # 企业微信多弹出来的窗口（如全局搜索）
+        self.stray_on_click = 0  # 接下来几次点搜索结果会弹出全局搜索窗口
+        self.stray_ignores_esc = False
         self.thief = None  # 键盘现在在哪个别的程序（如 "POPO"）；None = 在企业微信
         self.steal_on_at = 0  # 接下来打出的几个 @ 一打完键盘就被抢走（真机 12-03：发送电脑上有人在用 POPO）
         self.thief_sticky = False  # 键盘被抢走后切不回来（一直有人在用）
@@ -129,6 +132,11 @@ class FakeChat:
         else:
             for line in self.result_lines():
                 if line.center == (x, y):
+                    if self.stray_on_click:
+                        # 真机 12-03：点了搜索结果，弹出的是「全局搜索」大窗口，盖住了聊天标题
+                        self.stray_on_click -= 1
+                        self.stray = {77: ("SearchWnd", (300, 0, 1000, 800))}
+                        return
                     self.current, self.focus = line.text.split("(")[0], None
                     self.chat_selected = None
         self.selected = False
@@ -136,6 +144,9 @@ class FakeChat:
     def press(self, key):
         if self.thief:
             self.leaked.append(key)
+            return
+        if key == "esc" and self.stray and not self.stray_ignores_esc:
+            self.stray = {}
             return
         if key == "esc" and self.recall_menu is not None:
             self.recall_menu = None
@@ -300,6 +311,8 @@ class FakeChat:
             return self.at_lines() if self.at_query is not None else []
         if box == HEADER:
             self.header_reads += 1
+            if self.stray:
+                return []  # 被全局搜索窗口顶上的空白条盖住，认不出字
             count = self.groups.get(self.current)
             return [OcrLine(self.current + (f"({count})" if count else ""), 400, 20, 600, 40)]
         if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：引用条（只有原话）和自动加的「@名字」
@@ -348,7 +361,8 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "list_popups",
                         lambda pid, main: {98: ("PerryShadowWnd", shadow), 99: ("AtListWnd", fake.at_box)}
                         if fake.at_query is not None else ({88: ("Menu", (590, 290, 680, 440))}
-                                                           if fake.recall_menu is not None else {}))
+                                                           if fake.recall_menu is not None else dict(fake.stray)))
+    monkeypatch.setattr(ui, "close_window", lambda hwnd: fake.stray.pop(hwnd, None))
     monkeypatch.setattr(ui, "popup_box", lambda hwnds: fake.at_box if fake.at_query is not None else None)
     monkeypatch.setattr(ui, "changed_box", lambda a, b: fake.changed)
     fake.changed = None  # 打 @ 前后聊天区画面变了的范围（相对聊天区）
@@ -757,6 +771,30 @@ def test_status_reports_topmost_cover(monkeypatch, cover, ready):
     assert ok is ready and asked == [True]  # 平时只算置顶的窗口：普通窗口发送时会被企业微信盖过去
     if not ready:
         assert "POPO" in detail and "置顶" in detail
+
+
+def test_global_search_window_closed_and_group_reopened(chat):
+    chat.stray_on_click = 1
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.ok, r.error
+    assert chat.stray == {} and chat.sent == [("某客户-有数项目群", "回复")]
+
+
+@pytest.mark.parametrize("esc_works", [True, False])
+def test_global_search_window_twice_fails_without_sending(chat, esc_works):
+    chat.stray_on_click, chat.stray_ignores_esc = 2, not esc_works
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and "全局搜索" in r.error and chat.sent == []
+    assert chat.stray == {}  # 弹出来的窗口都关掉了（Esc 关不掉就让它自己关）
+    assert r.nothing_sent and r.reason is None  # 什么都没发出：工作台会过一会儿自动再试
+
+
+def test_hopeless_failures_tell_workbench_not_to_retry(chat, monkeypatch):
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("同名群(3)", 20, 100, 200, 120),
+                                                        OcrLine("同名群(5)", 20, 140, 200, 160)])
+    assert chat.driver.send("同名群", "回复").reason == "ambiguous_group"
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数项…", 20, 100, 200, 120)])
+    assert chat.driver.send("某客户-有数项目群", "回复").reason == "name_truncated"
 
 
 def test_person_with_same_name_rejected(chat):

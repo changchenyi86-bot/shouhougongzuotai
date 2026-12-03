@@ -331,3 +331,77 @@ def test_claim_wait_stops_when_agent_gone(sending, monkeypatch):
     assert r.json()["task"] is None and len(gone) == 1
     assert _adopt_send(sending, sid).status_code == 200
     assert _sug(sending, sid)["send_status"] == "queued"
+
+
+# ---------- 确定没发出时自动重试 ----------
+
+
+def _fail(client, task_id, reason=None, nothing_sent=True, error="没认出聊天标题，未发送", agent="pc1"):
+    r = client.post(f"/api/agent/tasks/{task_id}/result", headers=AUTH,
+                    json={"agent_id": agent, "ok": False, "error": error, "nothing_sent": nothing_sent, "reason": reason})
+    assert r.status_code == 200
+    return r.json()
+
+
+def _task(task_id):
+    import uuid
+    with db.SessionLocal() as s:
+        t = s.get(SendTask, uuid.UUID(task_id))
+        s.expunge(t)
+        return t
+
+
+def test_auto_retry_until_limit(sending, monkeypatch):
+    # 下午真机：发送电脑没认出聊天标题，什么都没发出，只能靠同事手动点重新发送
+    monkeypatch.setattr(settings, "send_auto_retry_seconds", 0)
+    _online(sending)
+    sid = _msg(sending)
+    assert _adopt_send(sending, sid).status_code == 200
+    task_id = _claim(sending)["task"]["id"]
+    for n in (1, 2):
+        assert _fail(sending, task_id)["status"] == "queued"
+        t = _task(task_id)
+        assert t.auto_retries == n and "自动重试" in t.handoff and t.error is None
+        assert _claim(sending)["task"]["id"] == task_id  # 还是这台再试一次
+    assert _fail(sending, task_id)["status"] == "failed"  # 重试次数用完：失败，留给同事
+    assert "没认出聊天标题" in _task(task_id).error
+
+
+def test_auto_retry_waits(sending, monkeypatch):
+    monkeypatch.setattr(settings, "send_auto_retry_seconds", 30)
+    _online(sending)
+    assert _adopt_send(sending, _msg(sending)).status_code == 200
+    task_id = _claim(sending)["task"]["id"]
+    assert _fail(sending, task_id, reason="wecom_unavailable")["status"] == "queued"
+    out = _claim(sending)
+    assert out["task"] is None and 20 < out["retry_after"] <= 30
+    import uuid
+    with db.SessionLocal() as s:
+        s.get(SendTask, uuid.UUID(task_id)).retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        s.commit()
+    assert _claim(sending)["task"]["id"] == task_id
+
+
+def test_auto_retry_skipped_when_already_in_group(sending, monkeypatch):
+    # 重试前同事已经在企业微信里手动发了：不再发，免得客户群里出现两遍
+    monkeypatch.setattr(settings, "send_auto_retry_seconds", 0)
+    _online(sending)
+    assert _adopt_send(sending, _msg(sending), content="请清理浏览器缓存后再试").status_code == 200
+    task_id = _claim(sending)["task"]["id"]
+    assert _fail(sending, task_id)["status"] == "queued"
+    later = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+    assert sending.post("/api/messages", json={**GROUP, "external_id": "manual", "sent_at": later, "sender_id": "lisi",
+                                               "sender_name": "李四", "content": "请清理浏览器缓存后再试"}).status_code == 201
+    assert _claim(sending)["task"] is None
+    t = _task(task_id)
+    assert t.status.value == "sent" and "没有再发" in t.handoff
+
+
+@pytest.mark.parametrize("kw", [{"nothing_sent": False}, {"reason": "ambiguous_group"}, {"reason": "name_truncated"}])
+def test_no_auto_retry_when_unsure_or_hopeless(sending, monkeypatch, kw):
+    # 可能已经发出（按过发送键）不能自动重发；同名群、群名显示不全再试也一样
+    monkeypatch.setattr(settings, "send_auto_retry_seconds", 0)
+    _online(sending)
+    assert _adopt_send(sending, _msg(sending)).status_code == 200
+    task_id = _claim(sending)["task"]["id"]
+    assert _fail(sending, task_id, **kw)["status"] == "failed"

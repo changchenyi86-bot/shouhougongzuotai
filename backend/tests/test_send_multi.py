@@ -213,7 +213,8 @@ def test_route_structure_and_admin_permissions(multi):
     assert multi.post('/api/teams', json={'name': '新组'}).status_code == 403
 
 
-def test_failure_does_not_silently_switch_teams_and_resend(multi):
+def test_failure_does_not_silently_switch_teams_and_resend(multi, monkeypatch):
+    monkeypatch.setattr(settings, 'send_auto_retries', 0)  # 自动重试用完以后
     bi, mid = team(multi, 'BI组'), team(multi, '中台组')
     assign(multi, 'A', bi); assign(multi, 'B', mid); my_team(bi)
     result, sid = send(multi)
@@ -264,7 +265,8 @@ def test_sqlite_old_database_columns(client):
     assert {'account_id', 'account_name', 'account_source', 'team_id', 'created_at'} <= columns
 
 
-def test_group_not_found_does_not_automatically_switch_teams(multi):
+def test_group_not_found_does_not_automatically_switch_teams(multi, monkeypatch):
+    monkeypatch.setattr(settings, 'send_auto_retries', 0)  # 自动重试用完以后
     bi, mid = team(multi, 'BI组'), team(multi, '中台组')
     assign(multi, 'A', bi); assign(multi, 'B', mid); my_team(bi)
     assert send(multi)[0].status_code == 200
