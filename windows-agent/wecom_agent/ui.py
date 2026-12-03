@@ -64,9 +64,10 @@ RECALL_IMAGE_SCORE = 0.85  # 图片匹配阈值；真机可调
 RECALL_CONFIRM_BUTTONS = ("撤回", "确定", "我知道了", "知道了")
 RECALL_VERIFY_SECONDS = 5.0  # 撤回要等服务器回应，最多看这么久「撤回了一条消息」出没出来
 WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
-RECALL_PAGE_NOTCHES = 5  # 找不到要撤回的消息时，每次往上翻几格滚轮（约大半屏，相邻两屏要有重叠）；真机可调
-RECALL_BOTTOM_NOTCHES = 20  # 每条开始找之前，先往下滚几格回到最新消息（要大于往上翻的总格数）
-QUOTE_PAGES = 4  # 找要引用的消息时最多看几屏（最新一屏 + 往上翻 3 次）
+# 往上翻找消息（撤回、引用）每次翻几格在 config.ini [ui] page_notches 里（默认 3 格）。
+# 真机 12-03：滚轮一格约 200 像素，聊天区才 832 像素高，原来一次翻 5 格比一屏还高，夹在两屏之间的消息永远看不到
+FIND_PAGES = 6  # 找消息时最多看几屏（最新一屏 + 往上翻 5 次；按 3 格一翻，和原来翻 3 次 × 5 格一样远）
+RECALL_BOTTOM_NOTCHES = 20  # 每次开始找之前，先往下滚几格回到最新消息（不够往上翻的总格数时按总格数多滚几格）
 QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少秒（真机 12-03：要一秒多才出来）
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
 QUOTE_EXACT = 8  # 原话不超过这么多字时，引用条上的字必须和原话开头一字不差（差一个字可能就是另一条消息）
@@ -679,7 +680,8 @@ class WeComDriver:
         self._result_lines: list[OcrLine] = []
         self._in_popup = False  # 这次的搜索结果是不是在搜索下拉面板里找的
         self._search_moved = True  # 输入群名后搜索区有没有过变化
-        self._recall_seen: list[OcrLine] = []  # 撤回找消息时最后一屏识别到的文字（没找到时写进日志）
+        self._recall_seen: list[OcrLine] = []  # 找消息（撤回、引用）时最后一屏识别到的文字（没找到时写进日志）
+        self._pages_seen: list[str] = []  # 找消息时每一屏从哪条到哪条（没找到时写进日志，看翻屏有没有漏）
         self._pressed = False
         self._ever_pressed = False  # 这次发送有没有按过发送键（没按过 = 肯定什么都没发出去）
         self._win: Window | None = None  # 上次找到的企业微信主窗口
@@ -1093,30 +1095,26 @@ class WeComDriver:
                     (box[2] - (box[2] - box[0]) // 4, box[3] - 10), ((box[0] + box[2]) // 2, box[1] + 10)]
             for current, (kind, value, label) in enumerate(items):
                 # 每条从最新位置开始，避免上一次向上翻页后漏掉后发的消息。
-                self._ensure_front(rect, area)
-                self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
-                self._wheel(-RECALL_BOTTOM_NOTCHES)
-                time.sleep(0.15)
-                location = None
-                self._recall_seen = []
-                for page in range(4):
-                    self._ensure_front(rect, area)
-                    frame = self._grab(box)[0]
-                    location = self._locate_recall(box, frame, kind, value)
-                    if location:
-                        break
-                    if page < 3:
-                        self._wheel(RECALL_PAGE_NOTCHES)
-                        time.sleep(0.2)
+                locate = lambda frame: self._locate_recall(box, frame, kind, value)  # noqa: E731
+                location, frame = self._find_up(
+                    box, locate, lambda: self._ensure_front(rect, area),
+                    (lambda n: save_screen(f"recall-page{n}")) if self.cfg.recall_debug else None)
                 self._mark(f"查找{label}")
+                if frame is None:
+                    raise UIError("聊天记录一直在滚动，没法确定要撤回的消息在哪，未撤回")
                 if not location:
                     shot = save_screen("recall-notfound")
-                    log.warning("撤回时没找到%s；最后一屏消息区识别到：%s（截图 %s）", label,
+                    log.warning("撤回时没找到%s；各屏：%s；最后一屏消息区识别到：%s（截图 %s）", label,
+                                "；".join(self._pages_seen),
                                 "；".join(f"{ln.text}@({ln.x0},{ln.y0},{ln.x1},{ln.y1})" for ln in self._recall_seen)
                                 or "没有文字", shot)
                     failures.append((label, "聊天里没找到", "not_found"))
                     continue
                 self.verify_header(rect, group_name)
+                # 右键前再看一眼画面没动（没在滚动、没来新消息把它顶上去），动了就停稳后重新找
+                location = self._recheck(box, frame, location, locate)
+                if not location:
+                    raise UIError("聊天记录在动（可能来了新消息），没找准要撤回的消息，未撤回")
                 x, y = (location[0] + location[2]) // 2, (location[1] + location[3]) // 2
                 self._ensure_front(rect, [(x, y)])  # 右键之前确认这里露出来的是企业微信
                 before = self._popups()
@@ -1227,6 +1225,60 @@ class WeComDriver:
             if timing := self.timing():
                 log.info("撤回用时%s", timing)
 
+    def _find_up(self, box, locate, before_page=None, shot=None):
+        """从最新消息往上一屏一屏地找。每屏等画面停稳再认（企业微信滚动有动画，没停稳就点会点到别的消息）。
+
+        每次翻 page_notches 格，比聊天区矮、相邻两屏有重叠，不会有消息夹在两屏之间看不到。
+        before_page()：每屏认之前做的检查；shot(n)：第 n 屏没找到时留截图（排查用）。
+        返回 (位置, 那一屏的截图)；没找到返回 (None, 最后一屏)；画面一直在动返回 (None, None)。
+        """
+        step = max(1, int(getattr(self.cfg, "page_notches", 3) or 3))
+        if before_page:
+            before_page()  # 滚轮之前先确认鼠标下面是企业微信，免得滚到盖在上面的别的程序
+        self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+        self._wheel(-max(RECALL_BOTTOM_NOTCHES, step * (FIND_PAGES - 1) + 5))
+        time.sleep(0.1)  # 滚轮发出后稍等动画开始，免得在还没动的时候就当成停稳了
+        self._recall_seen, self._pages_seen = [], []
+        frame = None
+        for page in range(FIND_PAGES):
+            if before_page:
+                before_page()
+            frame = self._settled(box)
+            if frame is None:
+                return None, None
+            self._recall_seen = []
+            location = locate(frame)
+            if location:
+                return location, frame
+            self._pages_seen.append(f"第{page + 1}屏 {self._page_brief(self._recall_seen)}")
+            if shot:
+                shot(page + 1)
+            if page < FIND_PAGES - 1:
+                self._wheel(step)
+                time.sleep(0.1)
+        return None, frame
+
+    @staticmethod
+    def _page_brief(lines: list[OcrLine]) -> str:
+        """一屏从哪条到哪条（只记开头几个字），日志里看翻屏有没有漏掉中间的消息。"""
+        if not lines:
+            return "没认出字"
+        rows = sorted(lines, key=lambda ln: (ln.y0, ln.x0))
+        cut = lambda t: t if len(t) <= 10 else t[:10] + "…"  # noqa: E731
+        return f"「{cut(rows[0].text)}」…「{cut(rows[-1].text)}」{len(rows)}行"
+
+    def _recheck(self, box, frame, location, locate):
+        """右键前再看一眼：画面还和找到时一样就用原来的位置；变了（还在滚动、来了新消息）就等停稳重新找，
+        最多 3 次。找不准返回 None。"""
+        for attempt in range(3):
+            if not differs(self._grab(box)[0], frame):
+                return location
+            frame = self._settled(box) if attempt < 2 else None
+            location = locate(frame) if frame is not None else None
+            if not location:
+                return None
+        return location
+
     def _wheel(self, notches: int) -> None:
         """滚轮滚几格：正数往上（看更早的消息），负数往下。一格发一次，不依赖程序怎么处理一次滚多格。"""
         for _ in range(abs(notches)):
@@ -1309,34 +1361,23 @@ class WeComDriver:
         box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
         # 输入框（含工具栏）：引用条和自动加的「@名字」都出现在这里面。和聊天区不重叠，聊天里被右键选中的那条变色不算变化
         compose = (box[0], box[3], box[2], rect.box(0, 0, 1, 1)[3])
-        self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
-        self._wheel(-RECALL_BOTTOM_NOTCHES)
-        location = frame = None
-        for page in range(QUOTE_PAGES):
-            frame = self._settled(box)
-            if frame is None:
-                return "聊天记录一直在滚动，没法确定原消息的位置"
-            location = self._locate_quote(box, frame, quote, value)
-            if location:
-                break
-            if page < QUOTE_PAGES - 1:
-                self._wheel(RECALL_PAGE_NOTCHES)
+        locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
+        location, frame = self._find_up(box, locate, shot=lambda n: self._quote_shot(f"quote-page{n}"))
         self._mark("查找引用的消息")
+        if frame is None:
+            return "聊天记录一直在滚动，没法确定原消息的位置"
         if not location:
             self._quote_shot("quote-notfound")
+            log.info("引用：%d 屏都没找到要引用的消息；各屏：%s", FIND_PAGES, "；".join(self._pages_seen))
             return "聊天里最近几屏没找到这条消息"
         self._quote_shot("quote-found")
         self.verify_header(rect, name)
         base = self._grab(compose)[0]
         base_texts = {normalize(ln.text) for ln in self.ocr.read(compose, image=base)}
         # 右键前再看一眼：画面还和找到时一样（没在滚动、没有新消息把它顶上去），不一样就停稳了重新找
-        for attempt in range(3):
-            if not differs(self._grab(box)[0], frame):
-                break
-            frame = self._settled(box) if attempt < 2 else None
-            location = self._locate_quote(box, frame, quote, value) if frame is not None else None
-            if not location:
-                return "聊天记录在动（可能来了新消息），这次没找准原消息"
+        location = self._recheck(box, frame, location, locate)
+        if not location:
+            return "聊天记录在动（可能来了新消息），这次没找准原消息"
         x, y = (location[0] + location[2]) // 2, (location[1] + location[3]) // 2
         self._ensure_front(rect, [(x, y)])  # 右键前确认那条消息上面没盖着别的程序的窗口
         before = self._popups()
@@ -1423,6 +1464,7 @@ class WeComDriver:
                 log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的图片", *found)
             return found
         lines = self.ocr.read(box, image=frame)
+        self._recall_seen = lines
         threshold = box[0] + OWN_LEFT * (box[2] - box[0])
         side = [ln for ln in lines if (ln.x0 >= threshold) == own]
         if quote.msg_type == "file":

@@ -68,6 +68,9 @@ class UIConfig:
     mention_debug: bool = False  # true：@ 群成员时每一步都截图存到 logs/screens（排查用，会慢一些）
     recall_debug: bool = False  # true：撤回关键步骤截图，供真机排查
     quote_debug: bool = False  # true：引用回复的关键步骤截图（右键菜单、引用条、发出后），供真机排查
+    # 往上翻找消息（撤回、引用）时每次滚几格。要比聊天区矮、相邻两屏有重叠：真机 12-03 一格约 200 像素，
+    # 聊天区 832 像素，翻 5 格就比一屏还高，夹在中间的消息会漏掉
+    page_notches: int = 3
     calibrated: bool = False
 
 
