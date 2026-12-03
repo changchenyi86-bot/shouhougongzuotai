@@ -433,6 +433,8 @@ export interface Group {
   /** 没有进行中的会话时：最近一次会话什么时候、谁结束的 */
   ended_at?: string | null;
   ended_by?: string | null;
+  /** 进行中的会话是技术支持主动发起的：谁发起的（客户先发的为空） */
+  started_by?: string | null;
 }
 
 export interface StaffBrief {
@@ -515,6 +517,13 @@ export interface ConversationEnd {
   closed_count: number;
 }
 
+/** 技术支持主动发起会话的记录 */
+export interface ConversationStart {
+  id: string;
+  started_by: string;
+  started_at: string;
+}
+
 export interface Conversation {
   items: InboxItem[];
   has_more_before: boolean;
@@ -522,9 +531,13 @@ export interface Conversation {
   outbox: SendTask[];
   /** 这个群最近的会话结束记录，从早到晚 */
   ends: ConversationEnd[];
+  /** 这个群最近几次主动发起的会话，从早到晚 */
+  starts?: ConversationStart[];
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
   conversation_open: boolean;
+  /** 进行中的会话是谁主动发起的 */
+  started_by?: string | null;
 }
 
 export type GroupView = "todo" | "unassigned" | "all";
@@ -534,6 +547,29 @@ export const fetchUpdates = () => call<{ version: string }>("/api/updates");
 
 export function fetchGroups(view: GroupView = "all"): Promise<Group[]> {
   return call(`/api/groups?${new URLSearchParams({ view })}`);
+}
+
+/** 发起会话时选群：工作台里所有的群（不只分给自己的），带负责人、谁在处理、上次什么时候结束 */
+export interface DirectoryGroup {
+  channel: Channel;
+  group_id: string;
+  group_name: string | null;
+  is_external_group: boolean;
+  last_message_at: string;
+  owner: StaffBrief | null;
+  assignee: StaffBrief | null;
+  conversation_open: boolean;
+  ended_at?: string | null;
+  ended_by?: string | null;
+}
+
+export function fetchGroupDirectory(q: string): Promise<DirectoryGroup[]> {
+  return call(`/api/groups/directory?${new URLSearchParams({ q })}`);
+}
+
+/** 主动发起会话：群里没有进行中的会话就开一个归自己；有、但还没分给人的，接过来 */
+export function startConversation(channel: Channel, groupId: string): Promise<ConversationStart> {
+  return call("/api/conversations/start", { method: "POST", body: JSON.stringify({ channel, group_id: groupId }) });
 }
 
 export interface GroupNameResult {

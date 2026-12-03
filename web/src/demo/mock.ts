@@ -9,6 +9,8 @@ import type {
   Channel,
   ChatTurn,
   ConversationEnd,
+  ConversationStart,
+  DirectoryGroup,
   Gap,
   GapState,
   Group,
@@ -60,7 +62,8 @@ const STAFF: Staff[] = [
   member("唐已杰", "tangyijie", "support", TEAMS[1], true),
   member("陆宣任", "luxuanren", "support", TEAMS[1], false),
 ];
-const ME = STAFF[0];
+// 演示地址后面加 ?as=jiangyu 等，以技术支持的身份看（只看分给自己的群）
+const ME = STAFF.find((x) => x.username === new URLSearchParams(location.search).get("as")) ?? STAFF[0];
 // 用网易账号登录过的公司账号：宋奔的公司账号和工作台账号不一样，等管理员绑定
 const SSO_ACCOUNTS: SsoAccount[] = [
   { subject: "jiangyu", fullname: "姜瑜", email: "jiangyu@corp.netease.com", staff_id: "u-jiangyu", staff_name: "姜瑜", suggested_staff_id: null, last_login_at: seen(30) },
@@ -106,6 +109,8 @@ interface Room {
   items: InboxItem[];
   outbox: SendTask[];
   ends: ConversationEnd[];
+  /** 技术支持主动发起会话的记录 */
+  starts?: ConversationStart[];
 }
 
 /** 演示里的飞书机器人：进了零售客户群（测试群），还进过一个已经被移出的群 */
@@ -770,10 +775,64 @@ function build(): Room[] {
   broker.group.line_owners = { bi: brief("姜瑜"), ed: brief("唐已杰") };
   who(unnamed, null, null, true);
 
-  return [bank, factory, retail, broker, team, unnamed];
+  // 发起会话时能挑的群：几个已经结束的，一个唐已杰正在处理的
+  const earlier = (days: number, h: number, m: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - days);
+    d.setHours(h, m, 0, 0);
+    return d.toISOString();
+  };
+  const past = (r: Room, customer: string | null, days: number, h: number, mi: number, content: string) => {
+    const msg = say(r, customer, h, mi, content);
+    msg.sent_at = msg.received_at = earlier(days, h, mi);
+    return msg;
+  };
+  const ended = (r: Room, by: string, days: number, h: number, mi: number) =>
+    r.ends.push({ id: `end-${r.group.group_id}`, ended_by: by, ended_at: earlier(days, h, mi), closed_count: 0 });
+  const logistics = room("wecom", "g6", "物流客户-有数项目群", true, 86);
+  past(logistics, "t7Wd", 1, 15, 2, "大屏轮播的时候图表会闪一下，能关掉动画吗？");
+  past(logistics, null, 1, 15, 10, "可以的，在大屏设置 → 轮播里把「切换动画」关掉就行，保存后刷新生效。");
+  past(logistics, "t7Wd", 1, 15, 31, "好了，谢谢！");
+  ended(logistics, "姜瑜", 1, 17, 20);
+  const insurance = room("dingtalk", "g7", "保险客户-知数交付群", true, 54);
+  past(insurance, "k2Rn", 2, 10, 5, "智能问数能不能限制只查自己部门的数据？");
+  past(insurance, null, 2, 10, 22, "可以的，在数据集上配置行权限（按部门字段），智能问数查询时会自动带上当前用户的行权限。");
+  ended(insurance, "宋奔", 2, 11, 40);
+  const energy = room("wecom", "g8", "能源客户-BD 数据中台群", true, 120);
+  say(energy, "h5Bz", 9, 30, "离线任务今天凌晨跑失败了，帮忙看下日志");
+  const pharma = room("wecom", "g9", "医药客户-有数项目群", true, 33);
+  past(pharma, "x9Kq", 3, 14, 0, "6.2 升级完了，目前没发现问题");
+  past(pharma, null, 3, 14, 6, "好的，有问题随时群里说～");
+  ended(pharma, "姜瑜", 3, 14, 30);
+  who(logistics, "姜瑜", null, false);
+  who(insurance, "宋奔", null, false);
+  who(energy, "唐已杰", "唐已杰", true);
+  who(pharma, "姜瑜", null, false);
+
+  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma];
 }
 
 const rooms = build();
+
+/** 技术支持只看自己负责的群、正在处理的群；管理员看全部 */
+function visibleTo(r: Room): boolean {
+  if (ME.role === "admin") return true;
+  const g = r.group;
+  return g.owner?.id === ME.id || Object.values(g.line_owners ?? {}).some((o) => o?.id === ME.id)
+    || (g.conversation_open && g.assignee?.id === ME.id);
+}
+
+/** 主动发起会话：开一个归自己的会话（等着分配的就接过来） */
+function startIn(r: Room): ConversationStart {
+  const s: ConversationStart = { id: `start${++seq}`, started_by: ME.name, started_at: new Date().toISOString() };
+  if (!r.group.conversation_open) {
+    r.group.conversation_open = true;
+    r.group.started_by = ME.name;
+    (r.starts ??= []).push(s);
+  }
+  r.group.assignee = { id: ME.id, name: ME.name };
+  return s;
+}
 const PENDING: Suggestion["status"][] = ["generating", "ready", "failed"];
 const OPEN: Suggestion["status"][] = PENDING;
 
@@ -1096,9 +1155,30 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return a;
   }
 
+  if (path === "groups/directory") {
+    const q = (query.get("q") ?? "").toLowerCase();
+    return rooms
+      .map(summary)
+      .filter((g) => !q || (g.group_name ?? g.group_id).toLowerCase().includes(q))
+      .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
+      .map((g): DirectoryGroup => ({
+        channel: g.channel, group_id: g.group_id, group_name: g.group_name, is_external_group: g.is_external_group,
+        last_message_at: g.last_message_at, owner: g.owner, assignee: g.assignee, conversation_open: g.conversation_open,
+        ended_at: g.ended_at, ended_by: g.ended_by,
+      }));
+  }
+
+  if (path === "conversations/start" && method === "POST") {
+    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
+    if (r.group.conversation_open && r.group.assignee && r.group.assignee.id !== ME.id)
+      throw new MockHttpError(409, `${r.group.assignee.name} 正在处理这个群，请他转给你`);
+    return startIn(r);
+  }
+
   if (path === "groups") {
     const view = query.get("view");
     return rooms
+      .filter((r) => visibleTo(r))
       .map(summary)
       .filter((g) =>
         view === "todo"
@@ -1128,9 +1208,11 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       has_more_after: false,
       outbox: r?.outbox ?? [],
       ends: r?.ends ?? [],
+      starts: r?.starts ?? [],
       owner: r?.group.owner ?? null,
       assignee: r?.group.assignee ?? null,
       conversation_open: r?.group.conversation_open ?? false,
+      started_by: r?.group.conversation_open ? (r.group.started_by ?? null) : null,
     };
   }
 
@@ -1175,6 +1257,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     r.ends.push(end);
     r.group.conversation_open = false;
     r.group.assignee = null;
+    r.group.started_by = null;
     return end;
   }
 
@@ -1196,6 +1279,8 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "conversations/send") {
     const r = rooms.find((x) => x.group.group_id === data.group_id)!;
+    // 群里没有进行中的会话：发出就是主动发起一次会话，归发消息的人
+    if (!r.group.conversation_open) startIn(r);
     const by = senderFor(r, data.agent_id);
     const s = typeof data.suggestion_id === "string" ? findSuggestion(data.suggestion_id) : undefined;
     if (s) handled(s, "adopted").final_content = String(data.content ?? "");

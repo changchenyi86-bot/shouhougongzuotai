@@ -2780,3 +2780,69 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
   font-size: 11px; line-height: 18px; background: var(--warn-soft); color: var(--warn); cursor: help;
 }
 
+
+/* ============ 主动发起会话 ============ */
+.group-search-row { display: flex; align-items: center; gap: 6px; margin: 10px 12px 6px; }
+.group-search-row input.group-search { flex: 1; min-width: 0; margin: 0; }
+.start-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.start-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+.who-chip.started { color: var(--accent-text); background: var(--accent-soft); }
+.end-sep.start span { color: var(--accent-text); background: var(--accent-soft); }
+.start-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px 8px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 13px;
+  flex: none;
+}
+.start-tip svg { flex: none; }
+
+.dialog.start-dialog { max-width: 520px; max-height: min(640px, calc(100vh - 32px)); gap: 10px; }
+.start-dialog > * { flex: none; }
+.start-dialog .hint { margin: -4px 0 0; font-size: 13px; color: var(--text-2); line-height: 1.6; }
+.start-dialog input.group-search { margin: 0; height: 38px; padding-left: 32px; font-size: 13.5px; }
+.start-dialog .empty, .start-dialog .error { margin: 4px 0; font-size: 13px; }
+.start-dialog > .start-list { list-style: none; margin: 0 -8px; padding: 0; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+.start-list li { display: flex; align-items: center; gap: 10px; padding: 9px 8px; border-radius: var(--radius-sm); }
+.start-list li:hover { background: var(--hover); }
+.start-list .g-avatar { width: 32px; height: 32px; font-size: 13px; border-radius: 9px; }
+.sl-main { flex: 1; min-width: 0; }
+.sl-top { display: flex; align-items: center; gap: 8px; }
+.sl-top .g-name { flex: 0 1 auto; }
+.sl-sub { margin-top: 3px; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-sub.busy { color: var(--text-2); }
+.sl-sub.warn { color: var(--warn); }
+.dialog .start-list button {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  font-size: 13px;
+  background: var(--panel);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.dialog .start-list button.primary { background: var(--primary-bg); border-color: transparent; color: var(--on-accent); }
+.sl-off { flex: none; font-size: 12.5px; color: var(--text-3); padding: 0 6px; }
+.start-dialog .foot { margin: 0; font-size: 12px; color: var(--text-3); line-height: 1.6; }
+@media (max-width: 900px) {
+  .start-btn { padding: 0 8px; }
+}
