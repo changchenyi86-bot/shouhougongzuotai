@@ -1211,14 +1211,15 @@ button.chip-status.merged:hover { color: var(--accent-text); }
   box-shadow: var(--ai-glow);
   padding: 12px 14px;
   margin-bottom: 12px;
-  max-height: 38vh;
+  max-height: 45vh; /* 页面会按聊天区高度改成一半，这里只是兜底 */
   overflow-y: auto;
+  container-type: inline-size;
 }
 .ai-panel.failed { background: var(--danger-soft); border-color: transparent; box-shadow: none; }
 /* 第一块：AI 建议的标题栏，和下面的内容用细线隔开 */
 .ai-head { display: flex; gap: 10px; align-items: center; font-size: 13px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .ai-panel.failed .ai-head { border-bottom-color: rgba(214, 60, 60, .15); }
-.ai-head > b {
+.ai-mark {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1226,7 +1227,7 @@ button.chip-status.merged:hover { color: var(--accent-text); }
   color: var(--ai-mark);
   white-space: nowrap;
 }
-.ai-head > b::before {
+.ai-mark::before {
   content: "";
   width: 14px;
   height: 14px;
@@ -1234,16 +1235,107 @@ button.chip-status.merged:hover { color: var(--accent-text); }
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4z'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-[data-theme="aurora"] .ai-head > b {
+[data-theme="aurora"] .ai-mark {
   background: linear-gradient(135deg, #3b5bfd, #a855f7);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
-[data-theme="aurora"] .ai-head > b::before { background: linear-gradient(135deg, #3b5bfd, #a855f7); }
+[data-theme="aurora"] .ai-mark::before { background: linear-gradient(135deg, #3b5bfd, #a855f7); }
 .ai-for { color: var(--text-3); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-nav { color: var(--text-2); white-space: nowrap; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .ai-nav .link { margin: 0 4px; font-size: 16px; }
+/* 展开的卡片内容多、要在卡里滚动时，标题栏（带「收起」）贴在卡片顶上 */
+.ai-panel.ready > .ai-head {
+  position: sticky;
+  top: -12px;
+  z-index: 2;
+  margin: -12px -14px 0;
+  padding: 12px 14px 11px;
+  border-bottom: 0;
+  background: linear-gradient(var(--border), var(--border)) 14px 100% / calc(100% - 28px) 1px no-repeat, var(--panel);
+}
+/* 展开 / 收起：标题栏右边的小按钮，箭头朝上是收起，收起那一行里朝下是展开 */
+button.ai-fold { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+button.ai-fold::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+button.ai-fold[aria-expanded="true"]::after { transform: translateY(1px) rotate(-135deg); }
+.ai-head button.ai-fold {
+  flex: none;
+  height: 24px;
+  margin: -2px -6px -2px 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.ai-head button.ai-fold:hover { background: var(--hover); color: var(--text); }
+.ai-head button.ai-fold:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* 收起成一行：AI 建议 · 结论 · 把握 · 回复开头 … 待回复 n/m  [采纳] [展开] */
+.ai-panel.one-line { padding: 6px 8px 6px 12px; overflow: hidden; }
+.ai-line { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 30px; font-size: 13px; white-space: nowrap; }
+.ai-line > * { flex: none; }
+.ai-line .sug-state { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ai-line .ai-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.ai-line button.ai-preview:hover { color: var(--text); }
+.ai-line button.ai-preview:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+.ai-line .ai-preview.static { cursor: default; color: var(--ok); }
+.ai-line .actions { margin: 0 0 0 auto; flex-wrap: nowrap; gap: 6px; }
+.ai-line .actions button { height: 28px; padding: 0 12px; }
+.ai-line .actions button.ghost { margin-left: 0; }
+.line-flag {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.line-flag.warn { background: var(--warn-soft); color: var(--warn); }
+.line-flag:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* 聊天区窄的时候先省掉把握格数、两个小标记，再省掉「AI 建议」几个字，只留结论、回复开头和按钮 */
+@container (max-width: 620px) {
+  .ai-line .meter { display: none; }
+}
+@container (max-width: 540px) {
+  .ai-line .line-flag { display: none; }
+}
+@container (max-width: 440px) {
+  .ai-line .ai-mark { font-size: 0; gap: 0; }
+}
+@container (max-width: 380px) {
+  .ai-line { gap: 6px; }
+  .ai-line .ai-nav-word { display: none; }
+  .ai-line .ai-nav .link { margin: 0 2px; }
+  .ai-line .actions button { padding: 0 9px; }
+}
 .ai-text { margin: 8px 0 0; white-space: pre-wrap; font-size: 14px; line-height: 1.7; color: var(--text); }
 
 /* AI 结合上下文补全的问题 */
@@ -1399,9 +1491,6 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 .ai-panel > .actions:last-child { margin-bottom: -12px; }
 .ai-panel.failed > .actions { background: none; }
 .sug-grid + .actions { padding-left: calc(var(--sug-label) + 28px); }
-.sug-state-row { display: flex; align-items: center; gap: 12px; }
-.sug-state-row .sug-state { flex: 1; min-width: 0; }
-.sug-state-row .actions { margin-top: 10px; }
 .actions button.ghost { margin-left: auto; border-color: transparent; background: none; color: var(--text-2); font-weight: 400; }
 .actions button.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 @media (max-width: 900px) {
