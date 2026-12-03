@@ -45,6 +45,7 @@ MAIN_TITLE = "企业微信"
 CLIP_SENTINEL = "__wecom_agent_empty__"
 PASTE_SETTLE = 0.05  # 往剪贴板放好内容后稍等再粘贴，让系统里监听剪贴板的程序先读完
 RESULTS_STABLE = 0.5  # 搜索结果识字后，至少要这么久没有再变化才去点
+RESULTS_CHANGES = 3  # 识字期间搜索结果变了就重认；连着变这么多次就不点（不停有新消息进来）
 AT_POPUP_WAIT = 0.8  # 打 @ 后最多等成员列表弹出多少秒
 AT_FILTER_WAIT = 1.0  # 输入名字后最多等成员列表筛选好多少秒
 AT_CLOSE_WAIT = 0.6  # 选中成员后最多等成员列表收起多少秒
@@ -1080,37 +1081,46 @@ class WeComDriver:
 
         原来是输入群名后固定等 search_wait 秒再识字。现在：
         1. 等结果变了样（面板弹出来，或内容换了）、并且连续两次截屏一样，就开始识字，不用等满；
-        2. 识字完再截一次屏：列表在这期间又变了（比如又加载出一条）就按新的重认一遍；
+           搜索面板还没出来时等满 search_wait 秒再按整列认（慢的电脑面板出来得晚，整列里的会话列表来条新消息就变）；
+        2. 识字完再截一次屏：列表在这期间又变了（比如又加载出一条、来了新消息）就按新的重认一遍，
+           已经等满 search_wait 秒也要重认，不能按旧的位置去点；连着变 RESULTS_CHANGES 次就不点；
         3. 还没搜到就接着等，直到列表有变化或者等满 search_wait 秒（和原来一样久）才算搜不到。
-        所以去点之前，认的那一版列表至少有约半秒没有变化；等满 search_wait 秒后和原来的做法完全一样。
+        所以去点之前，认的那一版列表至少有约半秒没有变化。
         """
         deadline = time.monotonic() + self.cfg.search_wait
         last = None
+        whole = self._results_box(rect)
         self._search_moved = False  # 输入群名后搜索区有没有过任何变化（没有 = 搜索框根本没接到字）
         while True:
             time.sleep(0.08)
             view = self._search_view(rect)
             self._search_moved = self._search_moved or self._view_differs(view, before)
-            if last is not None and not self._view_differs(view, last) and self._view_differs(view, before):
+            settled = last is not None and not self._view_differs(view, last) and self._view_differs(view, before)
+            if settled and view[0] != whole:
                 break
             if time.monotonic() >= deadline:
                 break
             last = view
         self._mark("等搜索结果")
+        changes = 0
         while True:
             started = time.monotonic()
             hits = self.search_results(rect, name, view)
-            if time.monotonic() >= deadline:
-                break
             left = RESULTS_STABLE - (time.monotonic() - started)
             if left > 0:
                 time.sleep(left)
             latest = self._search_view(rect)
             self._search_moved = self._search_moved or self._view_differs(latest, before)
             if self._view_differs(latest, view):
+                # 识字期间列表变了。真机 12-03 虚拟机：识字 5 秒，期间要发的群来了新消息、被顶到最上面，
+                # 按识字时的位置点下去，点中的是挪上来的别的群
+                changes += 1
+                if changes >= RESULTS_CHANGES:
+                    self._search_failed()
+                    raise UIError("搜索结果在识字期间一直在变（可能不停有新消息进来），没法确定该点哪一个，未发送")
                 view = latest
                 continue
-            if hits:
+            if hits or time.monotonic() >= deadline:
                 break
             # 还没搜到：等到列表有变化再认，或者等满 search_wait 秒
             while not self._view_differs(latest, view) and time.monotonic() < deadline:
@@ -1519,22 +1529,29 @@ class WeComDriver:
         sx, sy = rect.width / DEFAULT_WINDOW_SIZE[0], rect.height / DEFAULT_WINDOW_SIZE[1]
         ranges = menus + [(int(x - 300 * sx), int(y - 450 * sy), int(x + 300 * sx), int(y + 450 * sy))]
         area = (min(b[0] for b in ranges), min(b[1] for b in ranges), max(b[2] for b in ranges), max(b[3] for b in ranges))
-        menu = self.ocr.read(area)
 
         def in_menu(ln: OcrLine) -> bool:
             return any(b[0] <= ln.center[0] <= b[2] and b[1] <= ln.center[1] <= b[3] for b in menus)
 
-        anchors = [ln for ln in menu if normalize(ln.text) in MENU_ANCHORS]
-        choices = [ln for ln in menu if normalize(ln.text) in QUOTE_MENU]
-        if menus:
-            # 菜单是单独的小窗口：只认窗口里的那一项，聊天内容里正好有「引用」两个字也不会点错
-            anchors = [ln for ln in anchors if in_menu(ln)]
-            choices = [ln for ln in choices if in_menu(ln)]
-        else:
+        def items(menu: list[OcrLine]) -> tuple[list[OcrLine], list[OcrLine]]:
+            anchors = [ln for ln in menu if normalize(ln.text) in MENU_ANCHORS]
+            choices = [ln for ln in menu if normalize(ln.text) in QUOTE_MENU]
+            if menus:
+                # 菜单是单独的小窗口：只认窗口里的那一项，聊天内容里正好有「引用」两个字也不会点错
+                return [ln for ln in anchors if in_menu(ln)], [ln for ln in choices if in_menu(ln)]
             # 万一这个版本把菜单画在主窗口里：只认旁边还有别的菜单项的那个
-            choices = [ln for ln in choices if any(a is not ln and abs(ln.center[0] - a.center[0]) <= 180 * sx
-                                                   and abs(ln.center[1] - a.center[1]) <= 300 * sy for a in anchors)]
+            return anchors, [ln for ln in choices if any(a is not ln and abs(ln.center[0] - a.center[0]) <= 180 * sx
+                                                         and abs(ln.center[1] - a.center[1]) <= 300 * sy for a in anchors)]
+
+        anchors, choices = items(self.ocr.read(area))
         log.info("引用：右键菜单里认出：%s", "、".join(ln.text for ln in anchors + choices) or "没有")
+        if menus and len(choices) != 1:
+            # 真机 12-03 虚拟机：菜单截图里「引用」明明在，大范围识字却漏了（只认出复制、转发、收藏、翻译）。
+            # 稍等菜单画完，只认菜单那一块再认一次
+            time.sleep(0.2)
+            box = (min(b[0] for b in menus), min(b[1] for b in menus), max(b[2] for b in menus), max(b[3] for b in menus))
+            anchors, choices = items(self.ocr.read(box))
+            log.info("引用：只认菜单那块，认出：%s", "、".join(ln.text for ln in anchors + choices) or "没有")
         if not anchors or len(choices) != 1:
             self._keys("esc")
             return "右键菜单里没认出「引用」" if anchors else "右键后没认出菜单"
@@ -1811,6 +1828,11 @@ class WeComDriver:
             why = self._quote(rect, name, quote)
             if why:
                 content = self._quote_fallback(quote, content, why)
+                # 右键过那条消息、按 Esc 关了菜单：键盘还在聊天记录上（那条消息选中着），粘贴进不了输入框
+                # （真机 12-03 虚拟机：报「没能把回复填进企业微信的输入框」）。先点回输入框再填
+                self._ensure_front(rect, [(ix, iy)])
+                self.gui.click(ix, iy)
+                time.sleep(0.1)
             else:
                 self._quote_mode = "native"
                 content, at = self._skip_auto_at(content, at)
