@@ -161,10 +161,10 @@ export default function Composer(props: Props) {
   const [chatOpen, setChatOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
   const [filledChat, setFilledChat] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   // 这个群由哪个企业微信号发（几台发送电脑各登录一个号，按处理同事所在的组选）
   const [route, setRoute] = useState<SendRoute | null>(null);
+  // 本组的号发不了、工作台建议改用别组的号：这是真要人选的情况，出提示条问一下（平常按发送就直接发）
   const [alt, setAlt] = useState<AltAgent | null>(null);
   const [dragging, setDragging] = useState(false);
   // 建议卡上的文档截图默认随回复发出，这里记技术支持点了「不发这张」的（按图片地址）
@@ -198,7 +198,7 @@ export default function Composer(props: Props) {
     setQuote(refill.quote ?? null);
     setBasis(refill.text ? "typed" : null);
     setFilledChat(null);
-    setConfirming(false);
+    setAlt(null);
     // 撤回的是回复某条客户消息的：那条已回到待回复，重新发出时仍记为回复它；直接在会话里发的不关联
     const same = !!refill.suggestionId && focus?.suggestion?.id === refill.suggestionId;
     setLinked(same ? focus : null);
@@ -213,7 +213,7 @@ export default function Composer(props: Props) {
     const req = props.quoteReq;
     if (!req) return;
     setQuote(req.quote);
-    setConfirming(false);
+    setAlt(null);
     textInput.current?.focus();
     props.onQuoted?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -364,7 +364,7 @@ export default function Composer(props: Props) {
         .then((att) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, att } : f))))
         .catch((e: Error) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, error: e.message } : f))));
     }
-    setConfirming(false);
+    setAlt(null);
   };
 
   const removeFile = (f: Pending) => {
@@ -373,7 +373,7 @@ export default function Composer(props: Props) {
   };
 
   /**
-   * 粘贴、拖进来的截图和文件：加到要发的内容里，和文字一起走确认发送。
+   * 粘贴、拖进来的截图和文件：加到要发的内容里，和文字一起发出。
    * from：input 输入框里粘的；page 光标不在输入框时在会话页任意处粘的；chat「修改」小窗里粘的
    */
   const takeFiles = (list: File[], from: "input" | "page" | "chat") => {
@@ -454,10 +454,10 @@ export default function Composer(props: Props) {
     setBasis(null);
     setUnlinked(false);
     setFilledChat(null);
-    setConfirming(false);
+    setAlt(null);
   };
 
-  // 建完工单的回执、工单页写好的回复：放进输入框，关联正在处理的客户消息，人工确认后才发
+  // 建完工单的回执、工单页写好的回复：放进输入框，关联正在处理的客户消息，同事看过按发送才发
   useEffect(() => {
     const inj = props.inject;
     if (!inj) return;
@@ -467,7 +467,7 @@ export default function Composer(props: Props) {
     setBasis("typed");
     setUnlinked(false);
     setFilledChat(null);
-    setConfirming(false);
+    setAlt(null);
     textInput.current?.focus();
     props.onInjected?.();
   }, [props.inject?.key]); // 只在有新的文字要放时执行
@@ -486,16 +486,6 @@ export default function Composer(props: Props) {
       .catch(() => setRoute(null)); // 查不到就不显示由哪个号发，发送时由工作台决定
   };
   useEffect(loadRoute, [channel, groupId, canAutoSend]);
-  // 打开确认条时再查一次：发送电脑可能刚上线或掉线
-  useEffect(() => {
-    if (confirming) loadRoute();
-    else setAlt(null);
-  }, [confirming]);
-  useEffect(() => {
-    if (route && !route.agent && route.confirm) {
-      setAlt({ agentId: route.confirm.agent_id, label: route.confirm.label, message: route.message ?? "" });
-    } else if (route?.agent) setAlt(null);
-  }, [route]);
 
   const send = (agentId?: string) =>
     run(async () => {
@@ -513,14 +503,25 @@ export default function Composer(props: Props) {
         });
       } catch (e) {
         if (!(e instanceof ConfirmAgentError)) throw e;
-        // 确认的这一下，本组的号刚好发不了：问要不要改用别组的号
+        // 本组的号发不了：问要不要改用别组的号（客户会看到由别的号回复，要人拿主意）
         setAlt({ agentId: e.agentId, label: e.label, message: e.message });
-        setConfirming(true);
         return;
+      } finally {
+        loadRoute(); // 发送电脑可能刚上线或掉线，下面「由哪个号发」跟着更新
       }
       reset();
-      notify("已确认，正在发送到群里");
+      notify("正在发送到群里");
     });
+
+  // 按发送键或点「发送」：直接发出，不再弹确认条
+  const submit = () => {
+    if (busy || !hasContent) return;
+    if (quoteNeedsText) return notify("引用回复要写几句文字");
+    if (uploading) return notify("图片或文件还在上传，传完再发");
+    if (!groupName && !direct) return notify("还不知道这个群的名字，无法自动发送");
+    if (alt) return notify(`要改用「${alt.label}」发，请点提示条上的按钮`);
+    send();
+  };
 
   // 发送电脑不在线：只能复制文字，到企业微信里手动发
   const copyOnly = () =>
@@ -541,7 +542,7 @@ export default function Composer(props: Props) {
       );
     });
 
-  // 按发送键：第一次弹出确认条，确认条在时再按一次才真正发出
+  // 按发送键：直接发出
   const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     const composing = e.nativeEvent.isComposing || e.keyCode === 229;
     // 成员列表开着：上下选人，Enter / Tab 选中，Esc 关掉
@@ -578,9 +579,9 @@ export default function Composer(props: Props) {
         }
       }
     }
-    if (e.key === "Escape" && confirming) {
+    if (e.key === "Escape" && alt) {
       e.preventDefault();
-      setConfirming(false);
+      setAlt(null);
       return;
     }
     if (e.key !== "Enter" || e.altKey) return;
@@ -595,21 +596,15 @@ export default function Composer(props: Props) {
         const el = e.currentTarget;
         el.setRangeText("\n", el.selectionStart, el.selectionEnd, "end");
         setText(el.value);
-        setConfirming(false);
+        setAlt(null);
       }
       return;
     }
     // 发送电脑不在线时只能复制文字，发送键照常换行
     if (!canAutoSend) return;
     e.preventDefault();
-    if (e.repeat || busy) return;
-    if (!hasContent) return;
-    if (quoteNeedsText) return notify("引用回复要写几句文字");
-    if (uploading) return notify("图片或文件还在上传，传完再发");
-    if (!groupName) return notify("还不知道这个群的名字，无法自动发送");
-    if (confirming && alt) return notify(`要改用「${alt.label}」发，请点确认条上的按钮`);
-    if (confirming) send();
-    else setConfirming(true);
+    if (e.repeat) return;
+    submit();
   };
 
   /** 这条建议要随回复发出的文档截图：卡上挑好的，去掉点了「不发这张」的 */
@@ -630,7 +625,7 @@ export default function Composer(props: Props) {
   };
 
   /**
-   * 采纳：建议填进输入框（开头 @ 提问的客户），光标放到最后，可以再改，按发送键走原来的确认发送。
+   * 采纳：建议填进输入框（开头 @ 提问的客户），光标放到最后，可以再改，按发送键发出。
    * 建议卡上的文档截图默认一起带上（和售后数字人一样配图），不要的在卡上点「不发这张」或在输入框上方点 × 去掉。
    */
   const applySuggestion = (item: InboxItem) => {
@@ -640,7 +635,7 @@ export default function Composer(props: Props) {
     setLinked(item);
     setBasis("suggestion");
     setFilledChat(null);
-    setConfirming(false);
+    setAlt(null);
     requestAnimationFrame(() => {
       const el = textInput.current;
       if (!el) return;
@@ -656,13 +651,13 @@ export default function Composer(props: Props) {
     setText(withAt(content, focus));
     setLinked(focus);
     setBasis("chat");
-    setConfirming(false);
+    setAlt(null);
     textInput.current?.focus();
   };
 
   const onType = (value: string) => {
     setText(value);
-    setConfirming(false);
+    setAlt(null);
     if (!value.trim()) {
       if (basis === "typed") {
         setBasis(null);
@@ -712,7 +707,6 @@ export default function Composer(props: Props) {
         无需回复
       </button>
     );
-  const atNames = [...new Set(spans.map((sp) => sp.member.name))];
   // 飞书、钉钉按选中的成员 id 发 @，同名不会 @ 错；企业微信靠发送电脑按名字点选，同名时可能选不中
   const atDup = channel === "wecom" ? [...new Set(spans.filter((sp) => sp.member.duplicate).map((sp) => sp.member.name))] : [];
   const askersToAt = askersOf(linked).filter((who) => !spans.some((sp) => sp.member.name === who.name));
@@ -1064,7 +1058,7 @@ export default function Composer(props: Props) {
       />
       </div>
 
-      {confirming && alt && (
+      {alt && (
         <div className="confirm-send alt">
           <span>
             {reasonOf(alt.message)}
@@ -1072,25 +1066,13 @@ export default function Composer(props: Props) {
             <small className="confirm-warn">这个号不是你们组的，客户会看到由它回复。</small>
           </span>
           <button className="primary" disabled={busy} onClick={() => send(alt.agentId)}>改用它发送</button>
-          <button disabled={busy} onClick={() => setConfirming(false)}>取消</button>
+          <button disabled={busy} onClick={() => setAlt(null)}>取消</button>
         </div>
       )}
-      {confirming && !alt && (
-        <div className="confirm-send">
-          <span>
-            {channel === "feishu" ? "将由飞书机器人" : channel === "dingtalk" ? "将以工作台的钉钉账号" : route?.agent ? <>将由「<b>{route.agent.label}</b>」</> : "将以客服账号"}把{what}发到{app}群「<b>{groupName ?? "未命名的群"}</b>」
-            {atNames.length > 0 && <>，并 @ {atNames.join("、")}</>}
-            {quote && <>，引用 {quote.sender_name} 的「{clip(quote.summary, 16)}」</>}，确认发送？
-            {route && !route.agent && route.message && <small className="confirm-warn">{route.message}</small>}
-            {atDup.length > 0 && (
-              <small className="confirm-warn">
-                群里不止一个人叫「{atDup.join("」「")}」，发送电脑分不清时会按普通文字发出，对方收不到 @ 提醒。
-              </small>
-            )}
-          </span>
-          <button className="primary" disabled={busy} onClick={() => send()}>确认发送</button>
-          <button disabled={busy} onClick={() => setConfirming(false)}>取消</button>
-        </div>
+      {atDup.length > 0 && (
+        <p className="composer-warn">
+          群里不止一个人叫「{atDup.join("」「")}」，发送电脑分不清时会按普通文字发出，对方收不到 @ 提醒。
+        </p>
       )}
 
       <div className="composer-bar">
@@ -1133,16 +1115,16 @@ export default function Composer(props: Props) {
           <div className="send-split" ref={keyMenuBox}>
             <button
               className="primary"
-              disabled={busy || !canSend || confirming}
+              disabled={busy || !canSend || !!alt}
               title={
                 quoteNeedsText ? "引用回复要写几句文字" : groupName || direct ? undefined : "还不知道这个群的名字，无法自动发送"
               }
-              onClick={() => setConfirming(true)}
+              onClick={submit}
             >
               {uploading ? "上传中…" : "发送"}
             </button>
             <button
-              className={`primary caret ${busy || !canSend || confirming ? "dim" : ""}`}
+              className={`primary caret ${busy || !canSend || alt ? "dim" : ""}`}
               aria-label="选择发送快捷键"
               aria-haspopup="menu"
               aria-expanded={keyMenu}
