@@ -67,6 +67,19 @@ class FakeChat:
         self.menu_quote = True  # 右键菜单里有没有「引用」
         self.quote_delay = 0  # 点「引用」后输入框要看几次才出现引用条（真机要一秒多）
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
+        # 翻屏：消息带 dist（气泡下沿离聊天最底部多少像素）时才看位置，其余的一直看得见
+        self.offset = 0  # 现在往上翻了几格
+        self.notch_px = 200  # 滚轮一格滚多少像素（真机 12-03 约 200）
+        self.chat_height = 832  # 聊天区多高（真机 12-03）
+
+    def scroll(self, amount):
+        self.offset = self.offset + 1 if amount > 0 else max(0, self.offset - 1)
+
+    def visible(self, message):
+        if "dist" not in message:
+            return True
+        top = self.offset * self.notch_px
+        return top <= message["dist"] and message["dist"] + 60 <= top + self.chat_height
 
     # 鼠标键盘
     def refocus(self):
@@ -225,14 +238,14 @@ class FakeChat:
         if box == HEADER:
             return ("标题", self.current)
         return (box, self.search, self.current, repr(self.inputs), len(self.sent), repr(self.messages.get(self.current)),
-                repr(self.quoted.get(self.current)))
+                repr(self.quoted.get(self.current)), self.offset)
 
     def message_lines(self, box):
         rows = []
         for index, message in enumerate(self.messages.get(self.current, [])):
             x0, x1 = self.span(message)
             y = 150 + index * 70
-            if message["kind"] == "图片":
+            if message["kind"] == "图片" or not self.visible(message):
                 continue
             for i, text in enumerate(message["value"].split("\n")):
                 line = OcrLine(text, x0, y + i * 22, x1, y + i * 22 + 18)
@@ -257,7 +270,7 @@ class FakeChat:
         messages = self.messages.get(self.current, [])
         for index, message in enumerate(messages):
             x0, x1 = self.span(message)
-            if x0 <= x <= x1 and 150 + index * 70 <= y <= 200 + index * 70:
+            if x0 <= x <= x1 and 150 + index * 70 <= y <= 200 + index * 70 and self.visible(message):
                 self.recall_menu = messages[index - 1] if self.wrong_neighbor and index else message
                 return
 
@@ -305,7 +318,7 @@ class FakeChat:
 def chat(monkeypatch, request):
     fake = FakeChat({"某客户-有数项目群": 23, "某客户-有数项目群二期": 8, "张三": None})
     gui = types.SimpleNamespace(click=fake.click, press=fake.press, hotkey=fake.hotkey,
-                                rightClick=fake.right_click, moveTo=lambda *args: None, scroll=lambda amount: None,
+                                rightClick=fake.right_click, moveTo=lambda *args: None, scroll=fake.scroll,
                                 FailSafeException=type("FailSafe", (Exception,), {}))
     clip = types.SimpleNamespace(
         set_text=lambda t: fake.copy("text", t),
@@ -456,13 +469,36 @@ def test_long_own_message_last_short_line_counts(chat):
     assert result.ok
 
 
-def test_recall_search_scrolls_at_most_three_pages(chat, monkeypatch):
+def test_recall_search_scrolls_overlapping_pages(chat, monkeypatch):
     scrolls = []
     monkeypatch.setattr(chat.driver.gui, "scroll", scrolls.append)
     result = recall_messages(chat, [], "找不到这条")
     assert not result.ok and result.reason == "not_found"
-    # 先回到最新消息，再往上翻 3 次；每次一格一格地滚（Windows 上一格 = 120）
-    assert scrolls == [-ui.WHEEL_NOTCH] * ui.RECALL_BOTTOM_NOTCHES + [ui.WHEEL_NOTCH] * ui.RECALL_PAGE_NOTCHES * 3
+    # 先回到最新消息，再往上翻 5 次、每次 3 格（比一屏矮）；一格一格地滚（Windows 上一格 = 120）
+    assert chat.driver.cfg.page_notches == 3
+    assert scrolls == [-ui.WHEEL_NOTCH] * ui.RECALL_BOTTOM_NOTCHES + [ui.WHEEL_NOTCH] * 3 * (ui.FIND_PAGES - 1)
+
+
+@pytest.mark.parametrize("dist", range(0, 3200, 40))
+def test_every_message_within_reach_shows_on_some_page(chat, dist):
+    # 真机 12-03：一次翻 5 格（约 1000 像素）比聊天区（832）还高，正好夹在两屏之间的消息永远看不到。
+    # 现在相邻两屏有重叠：往上 3000 像素以内的消息，不管在哪都至少在一屏里完整露出来
+    chat.messages[G2] = [{"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三", "dist": dist}]
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+
+
+def test_old_five_notch_paging_missed_the_gap(chat, monkeypatch):
+    # 对照：按原来一次 5 格翻，正好在第一屏底边下面的消息（真机 12-03「条形图怎么做」）找不到
+    monkeypatch.setattr(chat.driver.cfg, "page_notches", 5)
+    chat.messages[G2] = [{"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三", "dist": 840}]
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.quote_mode == "text" and "没找到" in r.warning
+
+
+def test_recall_finds_message_between_old_pages(chat):
+    message = {"kind": "文字", "value": "要撤回的这条", "dist": 840}
+    assert recall_messages(chat, [message], "要撤回的这条").ok
 
 
 def test_recall_confirmation_only_clicks_new_window(chat, monkeypatch):
@@ -550,6 +586,20 @@ def test_recall_debug_and_timing(chat, monkeypatch, caplog):
         assert recall_messages(chat, [{"kind": "文字", "value": "记录步骤"}], "记录步骤").ok
     assert tags == ["recall-open", "recall-menu", "recall-after"]
     assert any("撤回用时" in record.getMessage() and "确认撤回" in record.getMessage() for record in caplog.records)
+
+
+def test_not_found_logs_each_page(chat, monkeypatch, caplog):
+    import logging
+    tags = []
+    monkeypatch.setattr(ui, "save_screen", tags.append)
+    monkeypatch.setattr(chat.driver.cfg, "quote_debug", True)
+    chat.messages[G2] = [{"kind": "文字", "value": "别的话", "own": False, "sender": "李四"}]
+    with caplog.at_level(logging.INFO, logger="wecom_agent"):
+        r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.quote_mode == "text"
+    assert [t for t in tags if t.startswith("quote-page")] == [f"quote-page{n}" for n in range(1, ui.FIND_PAGES + 1)]
+    log = next(rec.getMessage() for rec in caplog.records if "屏都没找到" in rec.getMessage())
+    assert "第1屏 「别的话」…「别的话」1行" in log and f"第{ui.FIND_PAGES}屏" in log
 
 
 def test_clears_old_draft(chat):
