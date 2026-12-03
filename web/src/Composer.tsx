@@ -76,6 +76,36 @@ function loadDetailOpen(): boolean {
     return false;
   }
 }
+/**
+ * 建议卡收起成一行还是展开。按两类记：把握高（可直接用、核对后可用）和把握低（仅供参考、可能不用回复），
+ * 宽屏和矮窗口（笔记本）各记各的，存在各人自己的浏览器里。
+ * 没点过时：宽屏上把握高的展开、把握低的收起；矮窗口一律先收起。
+ */
+const CARD_KEY = "ai-card-open";
+const SHORT_WINDOW = "(max-height: 879px)";
+type CardPrefs = Record<string, boolean>;
+function loadCardPrefs(): CardPrefs {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(CARD_KEY) ?? "{}");
+    return v && typeof v === "object" ? (v as CardPrefs) : {};
+  } catch {
+    return {};
+  }
+}
+function useShortWindow(): boolean {
+  const query = () => (typeof window.matchMedia === "function" ? window.matchMedia(SHORT_WINDOW) : null);
+  const [short, setShort] = useState(() => query()?.matches ?? false);
+  useEffect(() => {
+    const mq = query();
+    if (!mq) return;
+    const onChange = () => setShort(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return short;
+}
+
 const MAX_FILES = 9;
 
 /** 要一起发的图片、文件：preview 是图片还在上传时就能看的本地缩略图；from 是建议卡上文档截图的原地址 */
@@ -160,6 +190,11 @@ export default function Composer(props: Props) {
   const [unlinked, setUnlinked] = useState(false); // 点了 ×，自己打字时不再自动关联
   const [chatOpen, setChatOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
+  const [cardPrefs, setCardPrefs] = useState<CardPrefs>(loadCardPrefs);
+  const shortWindow = useShortWindow();
+  // 展开的建议卡最多占聊天区（聊天记录 + 建议卡）一半高，多的在卡里滚动
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [panelMax, setPanelMax] = useState<number | null>(null);
   const [filledChat, setFilledChat] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // 这个群由哪个企业微信号发（几台发送电脑各登录一个号，按处理同事所在的组选）
@@ -689,6 +724,37 @@ export default function Composer(props: Props) {
       }
       return !v;
     });
+  // 收起 / 展开：把握高的一类、把握低的一类，宽屏、矮窗口各记各的
+  const cardTier = verdict && (verdict.tone === "ok" || verdict.tone === "mid") ? "high" : "low";
+  const cardKey = `${shortWindow ? "short" : "wide"}:${cardTier}`;
+  const cardOpen = cardPrefs[cardKey] ?? (!shortWindow && cardTier === "high");
+  const toggleCard = () => {
+    const next = { ...cardPrefs, [cardKey]: !cardOpen };
+    setCardPrefs(next);
+    try {
+      localStorage.setItem(CARD_KEY, JSON.stringify(next));
+    } catch {
+      /* 记不住也不影响使用 */
+    }
+  };
+  // 生成中只有一句话，也收成一行；生成好了按上面的选择
+  const oneLine = !!s && (s.status === "generating" || (s.status === "ready" && !cardOpen));
+  const hasPanel = !!focus && !!s;
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const list = panel?.closest(".chat-pane")?.querySelector<HTMLElement>(".chat-list");
+    if (!panel || !list || typeof ResizeObserver === "undefined") return;
+    // 聊天记录区是弹性高度：卡片变高它就变矮，两者加起来不变，按这个总高算一半
+    const measure = () => {
+      const total = list.getBoundingClientRect().height + panel.getBoundingClientRect().height;
+      setPanelMax(Math.max(160, Math.floor(total / 2)));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(list);
+    ro.observe(panel);
+    return () => ro.disconnect();
+  }, [hasPanel]);
   /** 换一版：整条建议重新生成（重新查知识、重新写），修改小窗收起 */
   const redo = () => {
     if (!s) return;
@@ -723,6 +789,15 @@ export default function Composer(props: Props) {
       notify(agentId ? "已改好这个群的主发送号" : "这个群改回自动选发送号");
     });
 
+  const aiNav = props.openTotal > 1 && (
+    <span className="ai-nav">
+      <button className="link" disabled={props.focusIndex <= 0} onClick={() => props.onFocusStep(-1)} aria-label="上一条待回复">‹</button>
+      <span className="ai-nav-word">待回复 </span>
+      {props.focusIndex + 1}/{props.openTotal}
+      <button className="link" disabled={props.focusIndex >= props.openTotal - 1} onClick={() => props.onFocusStep(1)} aria-label="下一条待回复">›</button>
+    </span>
+  );
+
   const what = [
     text.trim() && "文字",
     readyImages.length && `${readyImages.length} 张图片`,
@@ -747,30 +822,96 @@ export default function Composer(props: Props) {
       }}
     >
       {focus && s && (
-        <div className={`ai-panel ${s.status}`}>
-          {/* 第一块：这是 AI 写的建议，回的是谁 */}
-          <div className="ai-head">
-            <b>AI 建议</b>
-            <span className="ai-for" title={roundOf(focus).map((m) => `${senderName(m)}：${m.content}`).join("\n")}>
-              回复 {focusLabel.who}
-            </span>
-            {props.openTotal > 1 && (
-              <span className="ai-nav">
-                <button className="link" disabled={props.focusIndex <= 0} onClick={() => props.onFocusStep(-1)}>‹</button>
-                待回复 {props.focusIndex + 1}/{props.openTotal}
-                <button className="link" disabled={props.focusIndex >= props.openTotal - 1} onClick={() => props.onFocusStep(1)}>›</button>
+        <div
+          ref={panelRef}
+          className={`ai-panel ${s.status} ${oneLine ? "one-line" : ""}`}
+          style={!oneLine && panelMax ? { maxHeight: panelMax } : undefined}
+        >
+          {oneLine ? (
+            /* 收起时只占一行：结论、把握、回复开头，旁边直接能采纳、展开 */
+            <div className="ai-line">
+              <b className="ai-mark">AI 建议</b>
+              {s.status === "generating" ? (
+                <span className="sug-state pending">正在生成回复建议</span>
+              ) : inUse ? (
+                <>
+                  <span className="verdict ok">已采纳</span>
+                  <span className="ai-preview static">
+                    {docShots > 0 ? `文字和 ${docShots} 张文档截图在下方输入框，确认后一起发送` : "已填进下方输入框，可以再改改"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className={`verdict ${verdict!.tone}`} title={verdict!.title}>
+                    {verdict!.label}
+                  </span>
+                  {s.confidence && !maybeNoReply && (
+                    <span className={`meter lv${LEVEL[s.confidence]}`} title="AI 自己估计的把握">
+                      <i />
+                      <i />
+                      <i />
+                      {CONFIDENCE[s.confidence]}
+                    </span>
+                  )}
+                  {props.alerts && props.alerts.length > 0 && (
+                    <button className="line-flag warn" title={`仅内部：客户档案 ${props.alerts.join("；")}。点开看`} onClick={toggleCard}>
+                      内部提醒
+                    </button>
+                  )}
+                  {s.ticket_hint && !s.ticket && props.onTicket && (
+                    <button className="line-flag" title={`建议建工单：${s.ticket_hint}。点开看`} onClick={toggleCard}>
+                      建议建工单
+                    </button>
+                  )}
+                  <button className="ai-preview" title="点开看完整建议" onClick={toggleCard}>
+                    {s.content ?? "AI 没有写回复"}
+                  </button>
+                </>
+              )}
+              {aiNav}
+              <div className="actions">
+                {s.status === "generating" && dismissButton(false)}
+                {s.status === "ready" && maybeNoReply && dismissButton(true)}
+                {canAdopt && (
+                  <button className={maybeNoReply ? "" : "primary"} disabled={busy} onClick={() => applySuggestion(focus)}>
+                    采纳
+                  </button>
+                )}
+                {s.status === "ready" && (
+                  <button
+                    className="ai-fold"
+                    aria-expanded={false}
+                    title="展开看完整建议。下次同类建议也按展开显示，只记在你自己的浏览器里"
+                    onClick={toggleCard}
+                  >
+                    展开
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* 第一块：这是 AI 写的建议，回的是谁 */
+            <div className="ai-head">
+              <b className="ai-mark">AI 建议</b>
+              <span className="ai-for" title={roundOf(focus).map((m) => `${senderName(m)}：${m.content}`).join("\n")}>
+                回复 {focusLabel.who}
               </span>
-            )}
-          </div>
-
-          {s.status === "generating" && (
-            <div className="sug-state-row">
-              <p className="sug-state pending">正在生成回复建议</p>
-              <div className="actions">{dismissButton(false)}</div>
+              {aiNav}
+              {s.status === "ready" && (
+                <button
+                  className="ai-fold"
+                  aria-expanded
+                  title="收起成一行，下次同类建议也按收起显示，只记在你自己的浏览器里"
+                  onClick={toggleCard}
+                >
+                  收起
+                </button>
+              )}
             </div>
           )}
+
           {s.status === "failed" && <p className="sug-state err">生成失败：{s.error}</p>}
-          {inUse && (
+          {!oneLine && inUse && (
             <p className="sug-state ok">
               {docShots > 0
                 ? `已采纳，文字和 ${docShots} 张文档截图填进了下方输入框，不要的图点 × 去掉，确认后一起发送。`
@@ -778,7 +919,7 @@ export default function Composer(props: Props) {
             </p>
           )}
 
-          {!inUse && s.status === "ready" && (
+          {!oneLine && !inUse && s.status === "ready" && (
             <div className="sug-grid">
               {/* 第二块：能不能直接用 */}
               <span className="sug-label">能否直接用</span>
@@ -879,7 +1020,7 @@ export default function Composer(props: Props) {
             </div>
           )}
 
-          {s.status !== "generating" && (
+          {!oneLine && (
             <div className="actions">
               {s.status === "failed" && (
                 <button className="primary" disabled={busy} onClick={redo}>重新生成</button>
@@ -912,7 +1053,7 @@ export default function Composer(props: Props) {
               )}
             </div>
           )}
-          {chatOpen && s.status !== "generating" && (
+          {chatOpen && !oneLine && (
             <AiChat
               suggestion={s}
               onFill={fillFromChat}
