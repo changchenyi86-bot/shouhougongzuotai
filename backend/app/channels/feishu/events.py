@@ -67,6 +67,9 @@ def to_message_in(event, directory):
     if message.get('chat_type') != 'group':
         log.debug('忽略非普通群消息')
         return None
+    if (message.get('message_type') or message.get('msg_type')) == 'system':
+        # 建群、改群名、拉人进群这类飞书系统提示，不是谁说的话，不进会话
+        return None
     sender = data.get('sender') or {}
     sender_id = (sender.get('sender_id') or {}).get('open_id') or sender.get('id') or ''
     group_id = message['chat_id']

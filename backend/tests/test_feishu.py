@@ -46,6 +46,7 @@ def test_parse_types():
                              ('unknown', {}, '[其他消息]')]:
         assert events.to_message_in(event(kind=kind, body=body), d).content == text
     assert events.to_message_in(event(chat_type='p2p'), d) is None
+    assert events.to_message_in(event(kind='system', body={'template': '{from_user} 邀请 {to_chatters} 加入了群聊'}), d) is None
 
 
 def test_customer_ingest_dedupe_and_recall(client, monkeypatch):
