@@ -35,6 +35,18 @@ def test_exact_title_ignores_full_width_punctuation_only():
     assert match_title("某客户一期群(3)", "某客户-期群", exact_name=True) is None
 
 
+def test_title_tag_read_as_first_char_only():
+    # 真机 12-03 虚拟机（1280×800）：搜索结果里「外部」标签字小，只认出「外」，报了「搜不到群」
+    name = "嗨学网-网易-BD-支持"
+    assert match_title("嗨学网-网易-BD-支持（17）外", name, exact_name=True).member_count == 17
+    assert match_title("嗨学网-网易-BD-支持(17) 内", name, exact_name=True).member_count == 17
+    assert match_title("嗨学网-网易-BD-支持(17)全", name, exact_name=True)
+    # 半截标签只认在人数后面：名字多一个「外」的另一个群、标签后面还有别的字，都不算
+    for text in ("嗨学网-网易-BD-支持外", "嗨学网-网易-BD-支持外(17)", "嗨学网-网易-BD-支持(17)外x",
+                 "嗨学网-网易-BD-支持(17)部"):
+        assert match_title(text, name, exact_name=True) is None
+
+
 def test_find_title_split_and_require_count():
     assert find_title(["某客户群", "(12)"], "某客户群", require_count=True).member_count == 12
     assert find_title(["某客户群"], "某客户群", require_count=True) is None  # 同名的个人聊天没有人数

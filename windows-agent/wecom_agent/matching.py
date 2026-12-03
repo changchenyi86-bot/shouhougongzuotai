@@ -9,6 +9,16 @@ from dataclasses import dataclass
 _COUNT = r"\((\d{1,5})\)"
 # 群名后面可能出现的标签
 _TAGS = ("外部", "内部", "全员", "@微信")
+# 标签字小、识字常只认出第一个字（真机 12-03 虚拟机 1280×800：「外部」只认出「外」，报了「搜不到群」）。
+# 只在人数后面才认这种半截标签：群名本身以「外」「内」结尾的另一个群（没有人数隔开）不会被当成它
+_TAG_HEADS = tuple(dict.fromkeys(tag[0] for tag in _TAGS if not tag.startswith("@")))
+
+
+def _suffix_pattern(norm=lambda tag: tag) -> str:
+    """群名后面的显示尾缀：人数（可带完整或半截标签），或只有完整标签。"""
+    tags = "|".join(re.escape(norm(tag)) for tag in _TAGS)
+    heads = "|".join(re.escape(norm(head)) for head in _TAG_HEADS)
+    return rf"(?:{_COUNT}\s*(?:{tags}|{heads})?|(?:{tags}))"
 
 
 # 各种横线：OCR 常把群名里的「-」认成「一」「—」等
@@ -63,8 +73,7 @@ def match_title(text: str, name: str, *, exact_name: bool = False) -> TitleMatch
         target, t = normalize(name), normalize(text)
         if not target:
             return None
-    tags = "|".join(re.escape(normalize(tag)) for tag in _TAGS)
-    m = re.fullmatch(re.escape(target) + rf"(?:{_COUNT})?(?:{tags})?", t)
+    m = re.fullmatch(re.escape(target) + _suffix_pattern(normalize) + "?", t)
     if not m:
         return None
     return TitleMatch(text, int(m.group(1)) if m.group(1) else None)
@@ -81,8 +90,7 @@ def match_truncated(text: str, name: str) -> str | None:
     免得把名字正好是它开头一截的另一个群当成它。
     """
     want = fold_punct(name)
-    tags = "|".join(re.escape(tag) for tag in _TAGS)
-    shown = re.sub(rf"\s*(?:{_COUNT})?\s*(?:{tags})?\s*$", "", fold_punct(text.strip()))
+    shown = re.sub(rf"\s*{_suffix_pattern()}?\s*$", "", fold_punct(text.strip()))
     if not shown or shown == want:
         return None
     min_len = max(6, len(want) // 2)
