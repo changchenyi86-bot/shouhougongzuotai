@@ -43,7 +43,7 @@ import { Avatar, SenderLine, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
 import { MentionText } from "./Mentions";
-import { fetchEndCheck, fetchGroupTickets, type TicketBrief } from "./tickets/api";
+import { fetchGroupTickets, type TicketBrief } from "./tickets/api";
 import TicketDialog, { TicketLine, type TicketDone } from "./tickets/TicketDialog";
 import type { TicketSource } from "./tickets/api";
 
@@ -75,8 +75,6 @@ interface TicketAsk {
   groupName: string | null;
   suggestionId: string | null;
   messageIds: string[];
-  /** 建完以后结束会话（结束会话时问题没解决） */
-  thenEnd?: boolean;
 }
 
 // 「全部」：管理员看到所有的群；技术支持看到的是自己负责的、正在处理的群，叫「我的群」免得误会
@@ -465,7 +463,6 @@ function OutboxBubble({
   /** 撤回后把内容放回输入框，改了再发 */
   onReedit: () => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
   const [recallAsk, setRecallAsk] = useState(false);
   const [alt, setAlt] = useState<ConfirmAgentError | null>(null);
   const by = task.agent_label;
@@ -515,9 +512,19 @@ function OutboxBubble({
           {task.status === "queued" && (
             <button className="link" disabled={busy} onClick={() => onAction("cancel")}>取消发送</button>
           )}
-          {needsAction && !confirming && (
+          {needsAction && !alt && (
             <>
-              <button className="link" disabled={busy} onClick={() => setConfirming(true)}>重新发送</button>
+              <button
+                className="link"
+                disabled={busy}
+                onClick={async () => {
+                  // 直接重新发；本组的号发不了时才问要不要改用别组的号
+                  const other = await onAction("resend");
+                  if (other) setAlt(other);
+                }}
+              >
+                重新发送
+              </button>
               <button className="link" disabled={busy} onClick={() => onAction("dismiss")}>
                 {task.status === "failed" ? "我已手动发送" : "不发了"}
               </button>
@@ -537,23 +544,6 @@ function OutboxBubble({
             onCancel={() => setRecallAsk(false)}
           />
         )}
-        {confirming && !alt && (
-          <div className="confirm-send" ref={reveal}>
-            <span>确认重新发送到群里？</span>
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={async () => {
-                const other = await onAction("resend");
-                if (other) setAlt(other);
-                else setConfirming(false);
-              }}
-            >
-              确认重新发送
-            </button>
-            <button disabled={busy} onClick={() => setConfirming(false)}>取消</button>
-          </div>
-        )}
         {alt && (
           <div className="confirm-send alt" ref={reveal}>
             <span>
@@ -566,12 +556,11 @@ function OutboxBubble({
               onClick={async () => {
                 await onAction("resend", alt.agentId);
                 setAlt(null);
-                setConfirming(false);
               }}
             >
               改用它发送
             </button>
-            <button disabled={busy} onClick={() => { setAlt(null); setConfirming(false); }}>取消</button>
+            <button disabled={busy} onClick={() => setAlt(null)}>取消</button>
           </div>
         )}
       </div>
@@ -595,8 +584,6 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [colleagues, setColleagues] = useState<Staff[]>([]);
   const [remind, setRemind] = useState<number | null>(null); // 分给我、还在等回复的群数
   const transferBox = useRef<HTMLDivElement>(null);
-  const [endAsk, setEndAsk] = useState<string | null>(null); // 群列表里正在确认结束的群
-  const [headAsk, setHeadAsk] = useState(false); // 会话顶部正在确认结束
   const [moreBefore, setMoreBefore] = useState(false);
   const [moreAfter, setMoreAfter] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -608,8 +595,6 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [groupTickets, setGroupTickets] = useState<TicketBrief[]>([]); // 这个群还没结的工单
   const [ticketAsk, setTicketAsk] = useState<TicketAsk | null>(null);
   const [inject, setInject] = useState<{ text: string; key: number } | null>(null); // 放进输入框的文字（回执、回复客户）
-  // 结束会话前问「问题解决了吗」：后台判断这个群要不要问
-  const [endCheck, setEndCheck] = useState<{ key: string; ask: boolean; reason: string } | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
   const [cardOpen, setCardOpenState] = useState(loadCardOpen);
   const setCardOpen = (open: boolean) => {
@@ -660,7 +645,6 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   // 打开一个群：显示最新的 50 条
   useEffect(() => {
     setNameDraft(null);
-    setHeadAsk(false);
     setTransferOpen(false);
     if (!target) return;
     setItems([]);
@@ -868,14 +852,17 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
-  // 结束会话：没回复的客户消息不再提醒，客户再发消息时这个群重新回到待处理
+  // 结束会话：点了就结束，不再二次确认。没回复的客户消息不再提醒，客户再发消息时这个群重新回到待处理。
+  // 问题没解决的，结束后在会话顶部点「转工单」照样能建
   const endGroup = async (g: ChatTarget) => {
     setBusy(true);
     try {
       const r = await endConversation(g.channel, g.group_id);
-      notify(r.closed_count ? `会话已结束，${r.closed_count} 条没回复的消息不再提醒` : "会话已结束");
-      setEndAsk(null);
-      setHeadAsk(false);
+      notify(
+        r.closed_count
+          ? `会话已结束，${r.closed_count} 条没回复的消息不再提醒。没解决的可以在会话顶部点「转工单」`
+          : "会话已结束",
+      );
       // 替别人处理的群，结束后就不归我了
       const g2 = groups.find((x) => sameGroup(x, g));
       const mine = admin || g2?.owner?.id === me.id || (sameGroup(target, g) && who.owner?.id === me.id);
@@ -938,23 +925,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       .catch(() => {});
   }, [me.status, me.id]);
 
-  // 要结束会话时先问后台：这个群有没有没解决的问题（还有客户消息没回、AI 建议建工单、AI 没答上），有就问一句
-  useEffect(() => {
-    const key = headAsk && target ? groupKey(target) : endAsk;
-    if (!key) return setEndCheck(null);
-    const i = key.indexOf(":");
-    const channel = key.slice(0, i) as Channel;
-    const group_id = key.slice(i + 1);
-    let alive = true;
-    fetchEndCheck(channel, group_id)
-      .then((r) => alive && setEndCheck({ key, ask: r.ask, reason: r.reason }))
-      .catch(() => alive && setEndCheck({ key, ask: false, reason: "" }));
-    return () => {
-      alive = false;
-    };
-  }, [endAsk, headAsk, target]);
-
-  const openTicketDialog = (source: TicketSource, g: ChatTarget, opts: { suggestionId?: string | null; messageIds?: string[]; thenEnd?: boolean } = {}) => {
+  const openTicketDialog = (source: TicketSource, g: ChatTarget, opts: { suggestionId?: string | null; messageIds?: string[] } = {}) => {
     const name = groups.find((x) => sameGroup(x, g))?.group_name ?? (sameGroup(target, g) ? groupName : null);
     setTicketAsk({
       source,
@@ -962,11 +933,10 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       groupName: name ?? null,
       suggestionId: opts.suggestionId ?? null,
       messageIds: opts.messageIds ?? [],
-      thenEnd: opts.thenEnd,
     });
   };
 
-  const ticketDone = async (ask: TicketAsk, r: TicketDone) => {
+  const ticketDone = (ask: TicketAsk, r: TicketDone) => {
     setTicketAsk(null);
     onTicketsChanged?.();
     if (sameGroup(target, ask.target)) {
@@ -974,21 +944,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       refresh();
       loadGroupTickets();
     }
-    if (ask.thenEnd) await endGroup(ask.target);
     if (r.receipt && sameGroup(target, ask.target))
-      notify(`${r.linked ? `已挂到 ${r.ticket.number}` : `已建工单 ${r.ticket.number}`}。给客户的回执已放进输入框，确认后再发`);
+      notify(`${r.linked ? `已挂到 ${r.ticket.number}` : `已建工单 ${r.ticket.number}`}。给客户的回执已放进输入框，看过按发送就发出`);
   };
-
-  useEffect(() => {
-    if (!endAsk && !headAsk) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      setEndAsk(null);
-      setHeadAsk(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [endAsk, headAsk]);
 
   const taskAction = async (task: SendTask, kind: TaskAction, agentId?: string) => {
     setBusy(true);
@@ -1162,10 +1120,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             <button
               key={v.key}
               className={view === v.key ? "on" : ""}
-              onClick={() => {
-                setView(v.key);
-                setEndAsk(null);
-              }}
+              onClick={() => setView(v.key)}
             >
               {admin ? v.label : (v.mine ?? v.label)}
             </button>
@@ -1204,7 +1159,6 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           {shown.map((g) => {
             const k = groupKey(g);
             const left = g.pending_count;
-            const asking = endAsk === k;
             // 管理员看谁在处理；其他人只在替别人处理时标出来
             // 没有进行中的会话：标「已结束」，免得以为结束不了
             const endedChip =
@@ -1227,7 +1181,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             return (
               <li
                 key={k}
-                className={`${sameGroup(target, g) ? "on" : ""} ${asking ? "asking" : ""}`}
+                className={sameGroup(target, g) ? "on" : ""}
                 onClick={() => !sameGroup(target, g) && setTarget({ channel: g.channel, group_id: g.group_id })}
               >
                 <span className={`g-avatar ${g.channel}`} aria-hidden>
@@ -1238,14 +1192,14 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     <span className={`g-name ${g.group_name ? "" : "unnamed"}`}>{groupLabel(g.group_name, g.group_id)}</span>
                     {chip}
                     <time>{shortTime(g.last_message_at)}</time>
-                    {(left > 0 || g.conversation_open) && !asking && (
+                    {(left > 0 || g.conversation_open) && (
                       <button
                         className="g-end"
                         title="结束会话"
                         disabled={busy}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEndAsk(k);
+                          endGroup(g);
                         }}
                       >
                         结束
@@ -1258,32 +1212,6 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     <span className="g-preview">{g.last_content}</span>
                     {g.pending_count > 0 && <span className="g-badge" title="待处理">{g.pending_count}</span>}
                   </div>
-                  {asking && (
-                    <div className="g-confirm" onClick={(e) => e.stopPropagation()}>
-                      {endCheck?.key === k && endCheck.ask ? (
-                        <>
-                          <span>问题解决了吗？{endCheck.reason && `（${endCheck.reason}）`}没解决的转成工单，免得随会话一起消失。</span>
-                          <button
-                            className="primary"
-                            disabled={busy}
-                            onClick={() => {
-                              setEndAsk(null);
-                              openTicketDialog("end", g, { thenEnd: true });
-                            }}
-                          >
-                            没解决，转工单
-                          </button>
-                          <button disabled={busy} onClick={() => endGroup(g)}>已解决，结束</button>
-                        </>
-                      ) : (
-                        <>
-                          <span>{left > 0 ? `还有 ${left} 条没处理完，结束后不再提醒` : "消息都处理完了，结束这次会话？"}</span>
-                          <button className="primary" disabled={busy || endCheck?.key !== k} onClick={() => endGroup(g)}>结束会话</button>
-                        </>
-                      )}
-                      <button disabled={busy} onClick={() => setEndAsk(null)}>取消</button>
-                    </div>
-                  )}
                 </div>
               </li>
             );
@@ -1363,9 +1291,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   转工单
                 </button>
                 <button
-                  disabled={busy || (openCount === 0 && !who.open) || headAsk}
-                  title={openCount || who.open ? "结束这个会话" : "没有进行中的会话"}
-                  onClick={() => setHeadAsk(true)}
+                  disabled={busy || (openCount === 0 && !who.open)}
+                  title={
+                    openCount || who.open
+                      ? `结束这个会话${unsent > 0 ? `（没发出去的 ${unsent} 条回复不再发送）` : ""}；客户再发消息会重新回到待处理`
+                      : "没有进行中的会话"
+                  }
+                  onClick={() => endGroup(target)}
                 >
                   结束会话
                 </button>
@@ -1401,38 +1333,6 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 )}
               </div>
             </div>
-            {headAsk && endCheck?.key === groupKey(target) && endCheck.ask ? (
-              <div className="confirm-send end-confirm">
-                <span>
-                  问题解决了吗？{endCheck.reason && `（${endCheck.reason}）`}没解决的转成工单，有人负责、有时限跟进，不会随会话一起消失。
-                </span>
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() => {
-                    setHeadAsk(false);
-                    openTicketDialog("end", target, {
-                      suggestionId: focus?.suggestion?.id ?? null,
-                      messageIds: focus ? focusRound.map((m) => m.id) : [],
-                      thenEnd: true,
-                    });
-                  }}
-                >
-                  没解决，转工单
-                </button>
-                <button disabled={busy} onClick={() => endGroup(target)}>已解决，结束会话</button>
-                <button disabled={busy} onClick={() => setHeadAsk(false)}>取消</button>
-              </div>
-            ) : headAsk && (
-              <div className="confirm-send end-confirm">
-                <span>
-                  {openCount > 0 ? `还有 ${openCount} 条没处理完，结束后不再提醒` : "消息都处理完了，结束这次会话"}
-                  {unsent > 0 && `，其中没发出去的 ${unsent} 条回复不再发送`}；客户再发消息会重新回到待处理。
-                </span>
-                <button className="primary" disabled={busy || endCheck?.key !== groupKey(target)} onClick={() => endGroup(target)}>结束会话</button>
-                <button disabled={busy} onClick={() => setHeadAsk(false)}>取消</button>
-              </div>
-            )}
             {groupTickets.length > 0 && (
               <div className="tk-banner">
                 <span>这个群有 {groupTickets.length} 张没结的工单：</span>

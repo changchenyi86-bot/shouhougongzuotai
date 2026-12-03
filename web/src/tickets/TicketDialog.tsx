@@ -47,7 +47,7 @@ const EMPTY: TicketDraft = {
 
 export interface TicketDone {
   ticket: TicketDetail;
-  /** 给客户的回执草稿（会话里建单时放进输入框，人工确认后才发） */
+  /** 给客户的回执草稿（会话里建单时放进输入框，同事看过按发送才发） */
   receipt: string;
   /** 挂到了已有工单下，没有新建 */
   linked: boolean;
@@ -460,7 +460,7 @@ export default function TicketDialog(props: Props) {
               <p className="tk-warn">还要补：{missing.join("、")}。可以先保存、问清楚客户再补；提到 EP 前必须补齐。</p>
             )}
             {!manual && draft.receipt && (
-              <p className="muted tk-src">保存后，给客户的回执草稿会放进回复框：「{draft.receipt}」确认后再发。</p>
+              <p className="muted tk-src">保存后，给客户的回执草稿会放进回复框：「{draft.receipt}」看过按发送就发出。</p>
             )}
             <div className="dialog-actions">
               <button disabled={busy} onClick={onClose}>取消</button>

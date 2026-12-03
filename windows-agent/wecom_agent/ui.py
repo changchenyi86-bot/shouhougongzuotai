@@ -103,12 +103,29 @@ class FocusLost(WindowBlocked):
         self.who = who
 
 
+class GroupAmbiguous(UIError):
+    """搜出几个同名的群，分不清是哪个。再试也一样，工作台不自动重试。"""
+
+
+class NameTruncated(UIError):
+    """搜索结果里群名显示不全，要调宽窗口重新校准。再试也一样，工作台不自动重试。"""
+
+
+class StrayWindow(UIError):
+    """点开搜索结果后企业微信弹出了别的窗口（真机 12-03：「全局搜索」大窗口盖住了聊天标题）。"""
+
+
 def failure_reason(exc: Exception) -> str | None:
-    """回报给工作台的失败种类。group_not_found：这个号搜不到这个群；wecom_unavailable：企业微信现在操作不了。"""
+    """回报给工作台的失败种类。group_not_found：这个号搜不到这个群；wecom_unavailable：企业微信现在操作不了；
+    ambiguous_group / name_truncated：同名群、群名显示不全，再试也一样（工作台不自动重试）。"""
     if isinstance(exc, GroupNotFound):
         return "group_not_found"
     if isinstance(exc, WeComUnavailable):
         return "wecom_unavailable"
+    if isinstance(exc, GroupAmbiguous):
+        return "ambiguous_group"
+    if isinstance(exc, NameTruncated):
+        return "name_truncated"
     return None
 
 
@@ -360,6 +377,12 @@ def list_popups(pid: int, main_hwnd: int) -> dict[int, tuple[str, tuple[int, int
 
     user32.EnumWindows(WNDENUMPROC(callback), 0)
     return found
+
+
+def close_window(hwnd: int) -> None:
+    """让企业微信自己的一个小窗口关掉（和点它右上角的关闭一样）。"""
+    if user32.IsWindow(hwnd):
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
 
 
 def popup_box(hwnds: list[int]) -> tuple[int, int, int, int] | None:
@@ -1054,6 +1077,14 @@ class WeComDriver:
         self._keys("esc")
 
     def open_group(self, name: str) -> Rect:
+        try:
+            return self._open_group(name)
+        except StrayWindow as exc:
+            log.warning("%s，重新搜索、打开一次", exc)
+            self._mark("关掉弹出的窗口")
+            return self._open_group(name)
+
+    def _open_group(self, name: str) -> Rect:
         self._header_seen = None
         rect = self.window()
         self._mark("窗口")
@@ -1071,17 +1102,38 @@ class WeComDriver:
                 raise WeComUnavailable(f"在企业微信里搜索「{name}」没有任何反应（可能被别的窗口挡住、弹出了提示框、"
                                        "掉线或卡住了），未发送。请到发送电脑上看一下企业微信")
             if cut := truncated_name(self._result_texts, name):
-                raise UIError(f"搜索结果里群名显示不全（只看到「{cut}」），无法确认是不是「{name}」，未发送。"
+                raise NameTruncated(f"搜索结果里群名显示不全（只看到「{cut}」），无法确认是不是「{name}」，未发送。"
                               "请在发送电脑的 config.ini 里把 window_width 调大后重新校准")
             raise GroupNotFound(f"在企业微信里搜不到群「{name}」（这个号可能不在这个群里，或群名改了），未发送")
         if len(hits) > 1:
             self._search_failed()
-            raise UIError(f"搜索「{name}」有 {len(hits)} 个同名结果，无法确定是哪个群，未发送")
+            raise GroupAmbiguous(f"搜索「{name}」有 {len(hits)} 个同名结果，无法确定是哪个群，未发送")
+        popups = self._popups()
         self.gui.click(*hits[0].center)
-        self._wait_header(rect, name)
+        try:
+            self._wait_header(rect, name)
+        except UIError:
+            stray = {h: v for h, v in self._popups().items() if h not in popups}
+            if not stray:
+                raise
+            # 点开后多出了窗口（如「全局搜索」）盖住了聊天：留下截图，关掉它，由 open_group 重新打开一次
+            shot = save_screen("stray")
+            log.warning("点开搜索结果后企业微信弹出了别的窗口：%s（截图 %s），关掉后重新打开",
+                        "；".join(f"{cls}{box}" for cls, box in stray.values()), shot)
+            self._close_stray(stray)
+            raise StrayWindow("点开搜索结果后，企业微信弹出了别的窗口（如「全局搜索」）盖住了聊天，已经关掉，未发送")
         time.sleep(0.1)  # 标题换过来了，稍等输入框也换好
         self._mark("打开群")
         return rect
+
+    def _close_stray(self, stray: dict[int, tuple[str, tuple[int, int, int, int]]]) -> None:
+        """关掉点开搜索结果后多出来的企业微信窗口：先按 Esc（它刚弹出来，键盘在它那里），没关掉再让它自己关。"""
+        self._keys("esc")
+        time.sleep(0.3)
+        for hwnd in stray:
+            if hwnd in self._popups():
+                close_window(hwnd)
+        time.sleep(0.3)
 
     # ---- 撤回 ----
 

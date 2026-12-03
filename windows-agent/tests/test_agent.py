@@ -22,6 +22,19 @@ def test_match_title_exact_with_count_and_tags():
     assert match_title("", "") is None
 
 
+def test_exact_title_ignores_full_width_punctuation_only():
+    # 真机 12-03：识字把「BD&BI」认成「BD＆BI」、括号认成全角，逐字核对对不上，报了「搜不到群」
+    name = "广州公交-网易-BD&BI-支持"
+    assert match_title("广州公交-网易-BD＆BI-支持（48）外部", name, exact_name=True).member_count == 48
+    assert match_title("广州公交－网易—BD&BI-支持(48)", name, exact_name=True)
+    assert match_title("某客户(北京)项目群", "某客户（北京）项目群", exact_name=True)
+    # 数字、字母、空格、汉字仍逐字比：名字相近的群不能当成同一个
+    for text in ("测试１群(3)", "测试 1群(3)", "测试l群(3)"):
+        assert match_title(text, "测试1群", exact_name=True) is None
+    assert match_title("广州公交-网易-ＢＤ&BI-支持(48)", name, exact_name=True) is None
+    assert match_title("某客户一期群(3)", "某客户-期群", exact_name=True) is None
+
+
 def test_find_title_split_and_require_count():
     assert find_title(["某客户群", "(12)"], "某客户群", require_count=True).member_count == 12
     assert find_title(["某客户群"], "某客户群", require_count=True) is None  # 同名的个人聊天没有人数

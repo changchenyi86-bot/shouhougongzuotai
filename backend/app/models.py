@@ -208,6 +208,8 @@ class SendTask(Base):
     team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
     tried_agents: Mapped[list | None] = mapped_column(JSON)
     handoff: Mapped[str | None] = mapped_column(Text)
+    auto_retries: Mapped[int | None] = mapped_column(Integer, default=0, comment="确定没发出后自动重试了几次")
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="自动重试：到这个时间才交给发送程序")
     error: Mapped[str | None] = mapped_column(Text)
     warning: Mapped[str | None] = mapped_column(Text, comment="发出去了、但有没做到的（如有人没 @ 上）")
     timed_out: Mapped[bool] = mapped_column(Boolean, default=False, comment="发送中超时、结果未知")

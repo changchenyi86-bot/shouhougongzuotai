@@ -230,6 +230,9 @@ class Settings(BaseSettings):
     send_result_timeout_minutes: int = 3  # 发送中超过这个时间没回报结果，标记为结果未知
     send_agent_forget_days: int = 7
     send_agent_offline_seconds: int = 60  # 超过这个时间没有心跳视为离线
+    # 确定什么都没发出的失败（窗口被挡、没认出标题等），同组又没有别的号能发时，隔一会儿自动再试几次
+    send_auto_retries: int = 2
+    send_auto_retry_seconds: float = 20  # 第 n 次重试前等 n 倍这么久
 
     @field_validator("wecom_archive_skip_key_versions", mode="before")
     @classmethod

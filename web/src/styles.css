@@ -613,35 +613,6 @@ input.group-search {
 @media (hover: none) {
   .g-end { display: inline-block; }
 }
-.group-list li.asking { background: var(--active); cursor: default; }
-.g-confirm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--panel);
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-.g-confirm span { flex-basis: 100%; }
-.g-confirm button {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--text);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.g-confirm button:hover:not(:disabled) { background: var(--hover); }
-.g-confirm button.primary { background: var(--primary-bg); border-color: transparent; color: var(--on-accent); }
-.g-confirm button.primary:hover:not(:disabled) { background: var(--primary-bg); filter: brightness(1.08); }
 
 /* 聊天区 */
 .chat-head {
@@ -758,7 +729,6 @@ input.group-search {
 .people .nm small { font-weight: 400; color: var(--text-3); }
 .people .meta { margin-left: auto; font-size: 12px; color: var(--text-3); white-space: nowrap; }
 .team-tag { font-size: 11.5px; color: var(--text-2); background: var(--hover); border-radius: 5px; padding: 1px 6px; }
-.end-confirm { margin: 0; border-width: 0 0 1px; border-radius: 0; padding: 8px 16px 8px 20px; flex: none; }
 .chat-head .name-edit button { flex: none; white-space: nowrap; }
 
 .chat-list { flex: 1; overflow-y: auto; padding: 12px 20px 20px; background: var(--sunken); }
@@ -1150,7 +1120,7 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 .outbox .confirm-send { max-width: 68%; }
 .send-error { color: var(--danger); font-size: 13px; }
 
-/* 确认发送条 */
+/* 提示条（改用别组的号发送、撤回、重新发送时用） */
 .confirm-send {
   display: flex;
   flex-wrap: wrap;
@@ -1168,6 +1138,8 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 /* 本组的号发不了、要改用别组的号：用提醒色，和平常的确认条区分开 */
 .confirm-send.alt { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 28%, transparent); }
 .confirm-send.alt .confirm-warn { display: block; margin-top: 2px; color: var(--warn); }
+/* 发送前的提醒（不拦着发）：@ 的人群里有同名的 */
+.composer-warn { margin: 8px 0 0; font-size: 12.5px; color: var(--warn); }
 
 /* 输入框下方：这个群由哪个企业微信号发 */
 .send-route {
@@ -1740,8 +1712,6 @@ mark.mention {
   .transfer-pop { width: min(340px, calc(100vw - 40px)); }
   .chat-head .back { display: inline; }
   .chat-head .msg-count, .chat-head .tag { display: none; }
-  .end-confirm { padding: 10px 14px; }
-  .end-confirm span { flex-basis: 100%; }
   .chat-head .name-edit input { width: 100%; }
   .chat-head .name-edit { flex: 1 1 auto; }
   .chat-list { padding: 10px 14px 16px; }
