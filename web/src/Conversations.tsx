@@ -921,7 +921,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   useEffect(() => {
     if (me.status !== "online") return;
     fetchGroups("todo")
-      .then((g) => setRemind(g.filter((x) => x.assignee?.id === me.id).length || null))
+      .then((g) => setRemind(g.filter((x) => x.assignee?.id === me.id && x.pending_count > 0).length || null))
       .catch(() => {});
   }, [me.status, me.id]);
 
@@ -1177,7 +1177,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 ? <span className="who-chip started" title="你主动发起的会话，客户回复也先到你这里">我发起</span>
                 : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id
                   ? <span className="who-chip">替{g.owner.name}</span>
-                  : endedChip;
+                  : g.conversation_open && g.assignee?.id === me.id && left === 0
+                    ? (
+                      <span className="who-chip ended" title="客户的消息都处理完了，会话还没结束。问题解决了就点「结束」">
+                        已回复
+                      </span>
+                    )
+                    : endedChip;
             return (
               <li
                 key={k}

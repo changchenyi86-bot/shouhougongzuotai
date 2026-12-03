@@ -15,7 +15,7 @@ from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, require_admin
 from app.db import get_session
-from app.models import (Attachment, Channel, Conversation, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
+from app.models import (Attachment, Channel, Conversation, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
                         Message, MessageType, SendStatus, SendTask,
                         Staff, Suggestion, SuggestionStatus)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationStartOut, DirectoryGroupOut, EndIn,
@@ -69,6 +69,8 @@ def list_groups(
 ) -> list[GroupOut]:
     """有消息的群，最近有消息的在前。管理员看全部；其他人只看自己负责的群和正在替别人处理的群。
 
+    view=todo：待处理。分给我、还没结束的会话都在（客户消息都回完了也在，等我结束）；
+    有没回复的客户消息、没发出去的回复的排在前面。管理员另外还看所有有待处理消息的群。
     view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
     """
     stats = (
@@ -127,7 +129,15 @@ def list_groups(
     if q:
         result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()]
     if view == "todo":
-        result = [g for g in result if g.pending_count]
+        admin = staff.role == Role.ADMIN
+
+        def todo(g: GroupOut) -> bool:
+            if g.conversation_open and g.assignee is not None and g.assignee.id == staff.id:
+                return True
+            # 别人正在处理的群不算我的待处理；没有会话却还有待处理消息的（早期遗留）照样算
+            return bool(g.pending_count) and (admin or not g.conversation_open)
+
+        result = sorted((g for g in result if todo(g)), key=lambda g: g.pending_count == 0)
     elif view == "unassigned":
         result = [g for g in result if g.conversation_open and g.assignee is None]
     return result[:limit]

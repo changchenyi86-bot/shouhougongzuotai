@@ -324,3 +324,36 @@ def test_assign_waiting_spreads_a_batch(client):
         assert routing.assign_waiting(s) == 4
     who = [_assignee(client, g) for g in ("wrS1", "wrS2", "wrS3", "wrS4")]
     assert sorted(who) == ["姜瑜", "姜瑜", "宋奔", "宋奔"]
+
+
+def _todo_ids(c):
+    return [g["group_id"] for g in c.get("/api/groups", params={"view": "todo"}).json()]
+
+
+def test_todo_has_all_my_open_conversations(client, monkeypatch):
+    """待处理：分给我、没结束的会话都在（回完了也在），没回复的排前面；别人正在处理的不在。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    jy, jy_c = _member(client, "姜瑜", "BI 组")
+    sb, sb_c = _member(client, "宋奔", "BI 组")
+    _owner(client, "wrA", jy)
+    _owner(client, "wrB", jy)
+    _owner(client, "wrC", jy)
+    _msg(client, "wrA")
+    _msg(client, "wrB")
+    # 姜瑜离开时 wrC 来的消息分给了宋奔
+    jy_c.put("/api/auth/me/status", json={"status": "away"})
+    _msg(client, "wrC")
+    jy_c.put("/api/auth/me/status", json={"status": "online"})
+    assert _assignee(client, "wrC") == "宋奔"
+    # wrA 的消息处理完了（标无需回复），会话没结束：还在待处理，排在有没回复消息的 wrB 后面
+    sid = next(i["suggestion"]["id"] for i in jy_c.get("/api/conversation", params={"channel": "wecom", "group_id": "wrA"}).json()["items"]
+               if i["suggestion"])
+    assert jy_c.post(f"/api/suggestions/{sid}/dismiss", json={}).status_code == 200
+    assert _group(jy_c, "wrA")["pending_count"] == 0
+    assert _todo_ids(jy_c) == ["wrB", "wrA"]
+    assert _todo_ids(sb_c) == ["wrC"]  # 宋奔替姜瑜处理的在宋奔这里，不在姜瑜的待处理
+    # 结束以后就不在待处理了
+    assert _end(jy_c, "wrA").status_code == 201
+    assert _todo_ids(jy_c) == ["wrB"]
+    # 管理员照旧看所有有待处理消息的群
+    assert set(_todo_ids(client)) == {"wrB", "wrC"}
