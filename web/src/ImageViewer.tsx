@@ -11,13 +11,19 @@ import {
 import { createPortal } from "react-dom";
 import { attachmentUrl, type Attachment } from "./api";
 
-type Open = (att: Attachment, gallery?: Attachment[]) => void;
+/**
+ * 能在浮窗里看的图：工作台的附件（按 id 取），或者外部的公开图片（url，如帮助文档里的截图）。
+ * 所有图片点开都用这个浮窗，不另开浏览器窗口。
+ */
+export type Viewable = Pick<Attachment, "id" | "filename"> & { url?: string };
+
+type Open = (att: Viewable, gallery?: Viewable[]) => void;
 
 const ViewerCtx = createContext<Open | null>(null);
 /** 当前页面上可以左右切换的一组图片（如一个群的聊天记录里的全部图片）。 */
-const GalleryCtx = createContext<Attachment[]>([]);
+const GalleryCtx = createContext<Viewable[]>([]);
 
-export function ImageGallery({ images, children }: { images: Attachment[]; children: ReactNode }) {
+export function ImageGallery({ images, children }: { images: Viewable[]; children: ReactNode }) {
   return <GalleryCtx.Provider value={images}>{children}</GalleryCtx.Provider>;
 }
 
@@ -35,7 +41,7 @@ export function useImageViewer(): Open {
 }
 
 export function ImageViewerProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<{ images: Attachment[]; index: number } | null>(null);
+  const [state, setState] = useState<{ images: Viewable[]; index: number } | null>(null);
   const open = useCallback<Open>((att, gallery = [att]) => {
     setState({ images: gallery, index: Math.max(0, gallery.findIndex((a) => a.id === att.id)) });
   }, []);
@@ -65,7 +71,7 @@ type View = { s: number; x: number; y: number };
 const FIT: View = { s: 1, x: 0, y: 0 };
 
 function Viewer({ images, index, onIndex, onClose }: {
-  images: Attachment[];
+  images: Viewable[];
   index: number;
   onIndex: (i: number) => void;
   onClose: () => void;
@@ -225,11 +231,11 @@ function Viewer({ images, index, onIndex, onClose }: {
         }}
       >
         {!loaded && !failed && <span className="viewer-note">加载中…</span>}
-        {failed && <span className="viewer-note">图片加载失败，可以下载后查看</span>}
+        {failed && <span className="viewer-note">{att.url ? "图片加载失败" : "图片加载失败，可以下载后查看"}</span>}
         <img
           key={att.id}
           ref={img}
-          src={attachmentUrl(att.id)}
+          src={att.url ?? attachmentUrl(att.id)}
           alt={att.filename}
           draggable={false}
           onLoad={() => setLoadedId(att.id)}
@@ -265,9 +271,12 @@ function Viewer({ images, index, onIndex, onClose }: {
         <button className="viewer-btn" onClick={() => setView(FIT)} disabled={atFit} title="适应窗口（0）" aria-label="适应窗口">
           <svg viewBox="0 0 20 20" aria-hidden><path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4" /></svg>
         </button>
-        <a className="viewer-btn" href={attachmentUrl(att.id, true)} title="下载" aria-label="下载">
-          <svg viewBox="0 0 20 20" aria-hidden><path d="M10 3.5v9M6 9l4 4 4-4M4 16.5h12" /></svg>
-        </a>
+        {/* 外部图片（帮助文档截图）跨域下载不了，不放下载按钮 */}
+        {!att.url && (
+          <a className="viewer-btn" href={attachmentUrl(att.id, true)} title="下载" aria-label="下载">
+            <svg viewBox="0 0 20 20" aria-hidden><path d="M10 3.5v9M6 9l4 4 4-4M4 16.5h12" /></svg>
+          </a>
+        )}
       </div>
     </div>
   );

@@ -149,6 +149,8 @@ export default function Composer(props: Props) {
   const [route, setRoute] = useState<SendRoute | null>(null);
   const [alt, setAlt] = useState<AltAgent | null>(null);
   const [dragging, setDragging] = useState(false);
+  // 建议卡上的文档截图默认随回复发出，这里记技术支持点了「不发这张」的（按图片地址）
+  const [skipDocs, setSkipDocs] = useState<Set<string>>(() => new Set());
   const [sendKey, setSendKey] = useState<SendKey>(loadSendKey);
   const [keyMenu, setKeyMenu] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -573,13 +575,30 @@ export default function Composer(props: Props) {
     else setConfirming(true);
   };
 
+  /** 这条建议要随回复发出的文档截图：卡上挑好的，去掉点了「不发这张」的 */
+  const docImagesOf = (item: InboxItem | null): DocImage[] =>
+    (item?.suggestion?.images ?? []).filter((img) => !skipDocs.has(img.url));
+
+  /** 建议卡上点「不发这张」/「发这张」：回复已经填进输入框的，输入框里的图跟着去掉或加上 */
+  const toggleDocImage = (img: DocImage) => {
+    const skip = !skipDocs.has(img.url);
+    setSkipDocs((prev) => {
+      const next = new Set(prev);
+      if (skip) next.add(img.url);
+      else next.delete(img.url);
+      return next;
+    });
+    if (skip) setFiles((prev) => prev.filter((f) => f.from !== img.url));
+    else if (linked?.suggestion?.id === focus?.suggestion?.id && basis) addDocImages([img]);
+  };
+
   /**
    * 采纳：建议填进输入框（开头 @ 提问的客户），光标放到最后，可以再改，按发送键走原来的确认发送。
-   * 建议卡上挑好的文档截图一起带上（和售后数字人一样默认配图），不要的在输入框上方点 × 去掉。
+   * 建议卡上的文档截图默认一起带上（和售后数字人一样配图），不要的在卡上点「不发这张」或在输入框上方点 × 去掉。
    */
   const applySuggestion = (item: InboxItem) => {
     const content = withAt(item.suggestion?.content ?? "", item);
-    addDocImages(item.suggestion?.images ?? [], true);
+    addDocImages(docImagesOf(item), true);
     setText(content);
     setLinked(item);
     setBasis("suggestion");
@@ -596,6 +615,7 @@ export default function Composer(props: Props) {
 
   const fillFromChat = (content: string) => {
     if (!focus) return;
+    addDocImages(docImagesOf(focus), true);
     setText(withAt(content, focus));
     setLinked(focus);
     setBasis("chat");
@@ -813,8 +833,12 @@ export default function Composer(props: Props) {
                   {s.images && s.images.length > 0 && (
                     <DocImages
                       images={s.images}
-                      added={new Set(files.filter((f) => f.from && !f.error).map((f) => f.from!))}
-                      onAdd={(img) => addDocImages([img])}
+                      skipped={skipDocs}
+                      onToggle={toggleDocImage}
+                      onView={(img) => {
+                        const list = s.images!.map((x) => ({ id: x.url, filename: x.section || x.doc_title, url: x.url }));
+                        viewImage(list.find((x) => x.url === img.url)!, list);
+                      }}
                     />
                   )}
                 </div>
@@ -1186,24 +1210,36 @@ function ProductLine({ s, busy, onChange }: { s: Suggestion; busy: boolean; onCh
 }
 
 
-/** 建议卡：依据文档里的截图（和售后数字人一样配图），点“加入回复”随回复一起发。截图不会交给 AI。 */
-function DocImages({ images, added, onAdd }: { images: DocImage[]; added: Set<string>; onAdd: (img: DocImage) => void }) {
+/**
+ * 建议卡：依据文档里的截图（和售后数字人一样配图），默认随回复一起发出，不要的点「不发这张」。
+ * 点图在当前页面的浮窗里看大图。截图不会交给 AI。
+ */
+function DocImages({ images, skipped, onToggle, onView }: {
+  images: DocImage[];
+  skipped: Set<string>;
+  onToggle: (img: DocImage) => void;
+  onView: (img: DocImage) => void;
+}) {
+  const kept = images.filter((img) => !skipped.has(img.url)).length;
   return (
     <div className="doc-images">
-      <p className="doc-images-head">文档截图 · 点「采纳」会一起带上，发送前可以去掉</p>
+      <p className="doc-images-head">
+        文档截图 · {kept ? `${kept} 张会随回复一起发出，不要的点「不发这张」` : "都不发，要发的点「发这张」"}
+      </p>
       <div className="doc-images-row">
         {images.map((img) => {
-          const isAdded = added.has(img.url);
+          const skip = skipped.has(img.url);
           return (
-            <figure key={img.url} className="doc-image">
-              <a href={img.url} target="_blank" rel="noreferrer" title="打开原图">
+            <figure key={img.url} className={`doc-image ${skip ? "skipped" : ""}`}>
+              <button type="button" className="doc-image-view" title="点击查看大图" onClick={() => onView(img)}>
                 <img src={img.url} alt={img.section || img.doc_title} loading="lazy" referrerPolicy="no-referrer" />
-              </a>
+                {!skip && <span className="doc-image-on" aria-label="会随回复发出">✓</span>}
+              </button>
               <figcaption title={`${img.ref} ${img.doc_title}${img.section ? ` · ${img.section}` : ""}`}>
                 {img.section || img.doc_title}
               </figcaption>
-              <button type="button" className="link" disabled={isAdded} onClick={() => onAdd(img)}>
-                {isAdded ? "已加入回复" : "加入回复"}
+              <button type="button" className="link" onClick={() => onToggle(img)}>
+                {skip ? "发这张" : "不发这张"}
               </button>
             </figure>
           );

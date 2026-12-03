@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { attachmentUrl, uploadAttachment } from "../api";
 import { clipboardFiles } from "../clipboard";
+import { useImageViewer } from "../ImageViewer";
 import type { TicketAttachment } from "./api";
 
 /** 截图粘贴进来都叫 image.png，按时间改个好认的名字 */
@@ -105,20 +106,30 @@ export function FileChips({
   hint?: ReactNode;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  // 图片点开在当前页面的浮窗里看（可以左右切换），文件照旧下载
+  const viewImage = useImageViewer();
+  const images = files.filter((a) => a.mime.startsWith("image/")).map((a) => ({ id: a.id, filename: a.file_name }));
+  const view = (a: TicketAttachment) => viewImage({ id: a.id, filename: a.file_name }, images);
   return (
     <div className="tk-files">
       {files.map((a) => (
         <span key={a.id} className="chip tk-file" title={a.file_name}>
           {a.mime.startsWith("image/") ? (
-            <a href={attachmentUrl(a.id)} target="_blank" rel="noreferrer" className="tk-file-thumb">
+            <button type="button" className="tk-file-thumb" title="点击查看大图" onClick={() => view(a)}>
               <img src={attachmentUrl(a.id)} alt="" />
-            </a>
+            </button>
           ) : (
             <span className="tk-file-ext">{(a.file_name.split(".").pop() || "文件").slice(0, 4)}</span>
           )}
-          <a className="tk-file-name" href={attachmentUrl(a.id, !a.mime.startsWith("image/"))} target="_blank" rel="noreferrer">
-            {a.file_name}
-          </a>
+          {a.mime.startsWith("image/") ? (
+            <button type="button" className="link tk-file-name" onClick={() => view(a)}>
+              {a.file_name}
+            </button>
+          ) : (
+            <a className="tk-file-name" href={attachmentUrl(a.id, true)}>
+              {a.file_name}
+            </a>
+          )}
           {onRemove && (!canRemove || canRemove(a.id)) && (
             <button type="button" className="link" title="去掉这个" onClick={() => onRemove(a.id)}>
               ×

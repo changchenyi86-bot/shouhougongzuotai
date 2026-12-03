@@ -208,6 +208,9 @@
 .tk-msg-text { white-space: pre-wrap; min-width: 0; }
 .tk-atts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .tk-atts img { display: block; width: 120px; height: 84px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+/* 工单截图：点开在浮窗里看大图 */
+.tk-att-view { padding: 0; border: 0; background: none; cursor: zoom-in; }
+.tk-att-view:hover img { border-color: var(--accent); }
 .tk-links { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; font-size: 13px; }
 .tk-link { display: inline-flex; gap: 6px; align-items: center; }
 .tk-link .link { margin: 0; }
@@ -396,7 +399,8 @@ button.chip-status.tk:hover { border-color: currentColor; }
 .tk-attach { display: flex; flex-direction: column; gap: 6px; }
 .tk-attach-label { font-size: 12.5px; color: var(--text-2); }
 .tk-file { max-width: 260px; gap: 6px; padding-left: 4px; }
-.tk-file .tk-file-thumb { display: inline-flex; flex: none; }
+.tk-file .tk-file-thumb { display: inline-flex; flex: none; padding: 0; border: 0; background: none; cursor: zoom-in; }
+button.tk-file-name { margin: 0; color: inherit; font-size: inherit; text-align: left; }
 .tk-files .tk-file img { width: 28px; height: 28px; border-radius: 4px; border: 1px solid var(--border); background: #fff; }
 .tk-file-ext { flex: none; display: inline-grid; place-items: center; min-width: 28px; height: 22px; padding: 0 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text); font-size: 10.5px; font-weight: 600; text-transform: uppercase; }
 .tk-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: none; }
