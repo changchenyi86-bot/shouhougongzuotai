@@ -21,6 +21,7 @@ import {
   type Attachment,
   type Channel,
   type ConversationEnd,
+  type ConversationStart,
   type CustomerCard as CustomerCardData,
   type Group,
   type GroupView,
@@ -37,9 +38,10 @@ import CustomerCard from "./CustomerCard";
 import { ImageGallery } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
-import { MessageSquareQuote } from "lucide-react";
+import { MessageSquarePlus, MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
+import StartPicker from "./StartPicker";
 import { MentionText } from "./Mentions";
 import { fetchEndCheck, fetchGroupTickets, type TicketBrief } from "./tickets/api";
 import TicketDialog, { TicketLine, type TicketDone } from "./tickets/TicketDialog";
@@ -77,10 +79,11 @@ interface TicketAsk {
   thenEnd?: boolean;
 }
 
-const VIEWS: { key: GroupView; label: string; admin?: boolean }[] = [
+// 「全部」：管理员看到所有的群；技术支持看到的是自己负责的、正在处理的群，叫「我的群」免得误会
+const VIEWS: { key: GroupView; label: string; mine?: string; admin?: boolean }[] = [
   { key: "todo", label: "待处理" },
   { key: "unassigned", label: "待分配", admin: true },
-  { key: "all", label: "全部" },
+  { key: "all", label: "全部", mine: "我的群" },
 ];
 
 /** 这个群当前由谁负责、谁在处理 */
@@ -88,12 +91,20 @@ interface Who {
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
   open: boolean;
+  /** 进行中的会话是谁主动发起的 */
+  startedBy: string | null;
 }
-const NOBODY: Who = { owner: null, assignee: null, open: false };
-const whoOf = (c: { owner: StaffBrief | null; assignee: StaffBrief | null; conversation_open: boolean }): Who => ({
+const NOBODY: Who = { owner: null, assignee: null, open: false, startedBy: null };
+const whoOf = (c: {
+  owner: StaffBrief | null;
+  assignee: StaffBrief | null;
+  conversation_open: boolean;
+  started_by?: string | null;
+}): Who => ({
   owner: c.owner,
   assignee: c.assignee,
   open: c.conversation_open,
+  startedBy: c.conversation_open ? (c.started_by ?? null) : null,
 });
 const OPEN: Suggestion["status"][] = ["generating", "ready", "failed"];
 
@@ -242,9 +253,11 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
   if (who.open && assignee) {
     const text =
       assignee.id === me.id
-        ? owner && owner.id !== me.id
-          ? `替${owner.name}处理`
-          : "我在处理"
+        ? who.startedBy === me.name
+          ? "我发起的会话"
+          : owner && owner.id !== me.id
+            ? `替${owner.name}处理`
+            : "我在处理"
         : `${assignee.name} 处理中`;
     return <span className="owner-chip" title={ownerText}>{text}</span>;
   }
@@ -255,6 +268,18 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
       </span>
     );
   return <span className="owner-chip">{owner ? ownerText : "没有负责人"}</span>;
+}
+
+/** 聊天记录里的分隔线：会话结束、主动发起会话 */
+type Mark = { id: string; at: string; end?: ConversationEnd; start?: ConversationStart };
+
+function MarkSep({ mark }: { mark: Mark }) {
+  if (mark.end) return <EndSep end={mark.end} />;
+  return (
+    <div className="end-sep start">
+      <span>{mark.start!.started_by} 发起了会话 · {endTime(mark.at)}</span>
+    </div>
+  );
 }
 
 function EndSep({ end }: { end: ConversationEnd }) {
@@ -563,6 +588,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [items, setItems] = useState<InboxItem[]>([]);
   const [outbox, setOutbox] = useState<SendTask[]>([]);
   const [ends, setEnds] = useState<ConversationEnd[]>([]);
+  const [starts, setStarts] = useState<ConversationStart[]>([]);
+  const [picking, setPicking] = useState(false); // 正在选群发起会话
   const [who, setWho] = useState<Who>(NOBODY);
   const [transferOpen, setTransferOpen] = useState(false);
   const [colleagues, setColleagues] = useState<Staff[]>([]);
@@ -639,6 +666,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setItems([]);
     setOutbox([]);
     setEnds([]);
+    setStarts([]);
     setWho(NOBODY);
     setFocusId(null);
     setLoading(true);
@@ -648,6 +676,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setItems(c.items);
         setOutbox(c.outbox);
         setEnds(c.ends);
+        setStarts(c.starts ?? []);
         setWho(whoOf(c));
         setMoreBefore(c.has_more_before);
         setMoreAfter(c.has_more_after);
@@ -696,6 +725,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       if (el) scrollPlan.current = { kind: "keep", height: el.scrollHeight, top: el.scrollTop };
       setItems((prev) => [...c.items, ...prev]);
       setEnds(c.ends);
+      setStarts(c.starts ?? []);
       setMoreBefore(c.has_more_before);
     } catch (e) {
       notify(`加载失败：${(e as Error).message}`);
@@ -709,6 +739,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       setItems((prev) => [...prev, ...c.items]);
       setOutbox(c.outbox);
       setEnds(c.ends);
+      setStarts(c.starts ?? []);
       setMoreAfter(c.has_more_after);
     } catch (e) {
       notify(`加载失败：${(e as Error).message}`);
@@ -736,6 +767,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setItems((prev) => [...prev.slice(0, start), ...fresh]);
         setOutbox(c.outbox);
         setEnds(c.ends);
+        setStarts(c.starts ?? []);
         setWho(whoOf(c));
         if (!moreAfter) setMoreAfter(c.has_more_after);
       } catch (e) {
@@ -1101,11 +1133,15 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
 
   // 会话结束的分隔线放在结束前的最后一条消息后面；落在已加载范围之外的不显示
   const endsAt = useMemo(() => {
-    const before: ConversationEnd[] = [];
-    const after = new Map<number, ConversationEnd[]>();
+    const before: Mark[] = [];
+    const after = new Map<number, Mark[]>();
     if (!items.length) return { before, after };
-    for (const e of ends) {
-      const t = ms(e.ended_at);
+    const marks: Mark[] = [
+      ...ends.map((e) => ({ id: e.id, at: e.ended_at, end: e })),
+      ...starts.map((s) => ({ id: `start-${s.id}`, at: s.started_at, start: s })),
+    ].sort((a, b) => ms(a.at) - ms(b.at));
+    for (const e of marks) {
+      const t = ms(e.at);
       if (t < ms(items[0].message.sent_at)) {
         if (!moreBefore) before.push(e);
         continue;
@@ -1116,7 +1152,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       after.set(i, [...(after.get(i) ?? []), e]);
     }
     return { before, after };
-  }, [ends, items, moreBefore, moreAfter]);
+  }, [ends, starts, items, moreBefore, moreAfter]);
 
   return (
     <div className={`chat-layout ${target && cardOpen ? "with-card" : ""}`}>
@@ -1131,7 +1167,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 setEndAsk(null);
               }}
             >
-              {v.label}
+              {admin ? v.label : (v.mine ?? v.label)}
             </button>
           ))}
         </div>
@@ -1141,7 +1177,17 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             <button className="link" aria-label="知道了" onClick={() => setRemind(null)}>知道了</button>
           </div>
         )}
-        <input className="group-search" placeholder="搜索群名" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <div className="group-search-row">
+          <input className="group-search" placeholder="搜索群名" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <button
+            className="start-btn"
+            title="主动给一个群发消息：选群后发出第一条，就开始一个新会话，由你跟进"
+            onClick={() => setPicking(true)}
+          >
+            <MessageSquarePlus size={15} aria-hidden />
+            发起会话
+          </button>
+        </div>
         {error && !target && <p className="error pad">加载失败：{error}</p>}
         {shown.length === 0 && (
           <p className="empty pad">
@@ -1170,12 +1216,14 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             const chip = admin
               ? g.conversation_open
                 ? g.assignee
-                  ? <span className="who-chip">{g.assignee.name}</span>
+                  ? <span className="who-chip" title={g.started_by ? `${g.started_by} 主动发起的会话` : undefined}>{g.assignee.name}</span>
                   : <span className="who-chip warn">待分配</span>
                 : endedChip
-              : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id
-                ? <span className="who-chip">替{g.owner.name}</span>
-                : endedChip;
+              : g.conversation_open && g.assignee?.id === me.id && g.started_by === me.name
+                ? <span className="who-chip started" title="你主动发起的会话，客户回复也先到你这里">我发起</span>
+                : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id
+                  ? <span className="who-chip">替{g.owner.name}</span>
+                  : endedChip;
             return (
               <li
                 key={k}
@@ -1411,7 +1459,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 {moreBefore && <button className="load-more" onClick={loadOlder}>加载更早的消息</button>}
                 {!loading && !moreBefore && items.length > 0 && <p className="chat-start">已经是最早的消息</p>}
                 {endsAt.before.map((e) => (
-                  <EndSep key={e.id} end={e} />
+                  <MarkSep key={e.id} mark={e} />
                 ))}
                 {items.map(({ message: m, suggestion }, i) => (
                   <div key={m.id}>
@@ -1491,7 +1539,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       </div>
                     )}
                     {endsAt.after.get(i)?.map((e) => (
-                      <EndSep key={e.id} end={e} />
+                      <MarkSep key={e.id} mark={e} />
                     ))}
                   </div>
                 ))}
@@ -1521,6 +1569,12 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 onOpenKnowledge={onOpenKnowledge}
                 notify={notify}
               />
+            )}
+            {!loading && !who.open && items.length > 0 && openCount === 0 && (
+              <div className="start-tip">
+                <MessageSquarePlus size={15} aria-hidden />
+                <span>这个群现在没有进行中的会话。直接在下面发消息，就会重新发起会话，由你跟进，客户回复也先到你这里。</span>
+              </div>
             )}
             <Composer
               key={`${target.channel}:${target.group_id}`}
@@ -1561,6 +1615,20 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           </>
         )}
       </section>
+      {picking && (
+        <StartPicker
+          me={me}
+          onClose={() => setPicking(false)}
+          onPicked={(g) => {
+            setPicking(false);
+            setView("all");
+            setSearch("");
+            setTarget({ channel: g.channel, group_id: g.group_id });
+            loadGroups();
+          }}
+          notify={notify}
+        />
+      )}
       {ticketAsk && (
         <TicketDialog
           me={me}

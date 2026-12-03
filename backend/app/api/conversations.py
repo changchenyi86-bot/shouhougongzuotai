@@ -18,8 +18,8 @@ from app.db import get_session
 from app.models import (Attachment, Channel, Conversation, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
                         Message, MessageType, SendStatus, SendTask,
                         Staff, Suggestion, SuggestionStatus)
-from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, EndIn, GroupNameIn, GroupNameOut, GroupOut,
-                         LineOwnerIn,
+from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationStartOut, DirectoryGroupOut, EndIn,
+                         GroupNameIn, GroupNameOut, GroupOut, LineOwnerIn,
                          InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, StaffBrief, SuggestionOut)
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
@@ -63,7 +63,7 @@ def list_groups(
     view: Literal["todo", "unassigned", "all"] = "all",
     channel: Channel | None = None,
     q: str | None = Query(None, max_length=100, description="按群名搜索"),
-    limit: int = Query(200, ge=1, le=500),
+    limit: int = Query(500, ge=1, le=1000),
     staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> list[GroupOut]:
@@ -110,15 +110,7 @@ def list_groups(
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
     line_owners = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))}
     manual_products = {(p.channel, p.group_id): p.products for p in session.scalars(select(GroupProduct))}
-    open_convs = {(c.channel, c.group_id): c for c in session.scalars(
-        select(Conversation).where(Conversation.ended_at.is_(None)))}
-    # 没有进行中会话的群，标出最近一次是谁、什么时候结束的（免得以为结束不了）
-    last_end = (select(Conversation.channel, Conversation.group_id, func.max(Conversation.ended_at).label("at"))
-                .where(Conversation.ended_at.is_not(None)).group_by(Conversation.channel, Conversation.group_id)
-                .subquery())
-    ended = {(c.channel, c.group_id): c for c in session.scalars(select(Conversation).join(
-        last_end, and_(Conversation.channel == last_end.c.channel, Conversation.group_id == last_end.c.group_id,
-                       Conversation.ended_at == last_end.c.at)))}
+    open_convs, ended = _open_and_ended(session)
     for key, g in groups.items():
         g.owner = _brief(owners.get(key))
         codes = products.normalize(manual_products.get(key)) or products.by_name(g.group_name)
@@ -127,17 +119,11 @@ def list_groups(
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
         g.assignee = _brief(conv.assignee) if conv else None
+        g.started_by = conv.started_by if conv else None
         if conv is None and key in ended:
             g.ended_at, g.ended_by = ended[key].ended_at, ended[key].ended_by
     result = list(groups.values())
-    # 最新一条消息可能没带群名（如群名查询失败），用历史上的群名补上
-    missing = [g for g in result if not g.group_name]
-    for g in missing:
-        g.group_name = session.scalar(
-            select(Message.group_name)
-            .where(Message.channel == g.channel, Message.group_id == g.group_id, Message.group_name.is_not(None))
-            .order_by(Message.sent_at.desc()).limit(1)
-        )
+    _fill_names(session, result)
     if q:
         result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()]
     if view == "todo":
@@ -145,6 +131,88 @@ def list_groups(
     elif view == "unassigned":
         result = [g for g in result if g.conversation_open and g.assignee is None]
     return result[:limit]
+
+
+def _open_and_ended(session: Session) -> tuple[dict[tuple, Conversation], dict[tuple, Conversation]]:
+    """每个群进行中的会话；没有进行中会话的群，最近一次是谁、什么时候结束的（免得以为结束不了）。"""
+    open_convs = {(c.channel, c.group_id): c for c in session.scalars(
+        select(Conversation).where(Conversation.ended_at.is_(None)))}
+    last_end = (select(Conversation.channel, Conversation.group_id, func.max(Conversation.ended_at).label("at"))
+                .where(Conversation.ended_at.is_not(None)).group_by(Conversation.channel, Conversation.group_id)
+                .subquery())
+    ended = {(c.channel, c.group_id): c for c in session.scalars(select(Conversation).join(
+        last_end, and_(Conversation.channel == last_end.c.channel, Conversation.group_id == last_end.c.group_id,
+                       Conversation.ended_at == last_end.c.at)))}
+    return open_convs, ended
+
+
+def _fill_names(session: Session, groups: list) -> None:
+    """最新一条消息可能没带群名（如群名查询失败），用历史上的群名补上。"""
+    for g in groups:
+        if g.group_name:
+            continue
+        g.group_name = session.scalar(
+            select(Message.group_name)
+            .where(Message.channel == g.channel, Message.group_id == g.group_id, Message.group_name.is_not(None))
+            .order_by(Message.sent_at.desc()).limit(1)
+        )
+
+
+@router.get("/groups/directory", response_model=list[DirectoryGroupOut])
+def group_directory(
+    q: str | None = Query(None, max_length=100, description="按群名搜索"),
+    limit: int = Query(500, ge=1, le=1000),
+    session: Session = Depends(get_session),
+) -> list[DirectoryGroupOut]:
+    """发起会话时选群：工作台收到过消息的所有群（不只分给自己的），最近有消息的在前，
+    带负责人、谁在处理、最近一次什么时候结束。只有群名等概况，不含聊天内容。"""
+    last = (select(Message.channel, Message.group_id, func.max(Message.sent_at).label("last_at"))
+            .group_by(Message.channel, Message.group_id).subquery())
+    rows = session.execute(
+        select(Message.channel, Message.group_id, Message.group_name, Message.is_external_group, last.c.last_at)
+        .join(last, and_(Message.channel == last.c.channel, Message.group_id == last.c.group_id,
+                         Message.sent_at == last.c.last_at))
+        .order_by(last.c.last_at.desc(), Message.id)
+    )
+    groups: dict[tuple, DirectoryGroupOut] = {}
+    for channel, group_id, name, external, last_at in rows:
+        groups.setdefault((channel, group_id), DirectoryGroupOut(
+            channel=channel, group_id=group_id, group_name=name, is_external_group=external, last_message_at=last_at))
+    result = list(groups.values())
+    _fill_names(session, result)
+    if q:
+        result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()]
+    result = result[:limit]
+    owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
+    open_convs, ended = _open_and_ended(session)
+    for g in result:
+        key = (g.channel, g.group_id)
+        g.owner = _brief(owners.get(key))
+        conv = open_convs.get(key)
+        g.conversation_open = conv is not None
+        g.assignee = _brief(conv.assignee) if conv else None
+        if conv is None and key in ended:
+            g.ended_at, g.ended_by = ended[key].ended_at, ended[key].ended_by
+    return result
+
+
+@router.post("/conversations/start", response_model=ConversationStartOut, status_code=status.HTTP_201_CREATED)
+def start_conversation(body: EndIn, staff: Staff = Depends(current_staff),
+                       session: Session = Depends(get_session)) -> Conversation:
+    """主动发起会话：群里没有进行中的会话就开一个归自己；有、但还没分给人的，接过来。
+
+    发起后这个群出现在自己的群列表里，客户回复也先到自己这里（不再按分流规则分）。别人正在处理时返回 409。
+    """
+    exists = session.scalar(
+        select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1))
+    if exists is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
+    try:
+        conv = routing.start(session, staff, body.channel, body.group_id)
+    except routing.Busy as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    session.commit()
+    return conv
 
 
 @router.put("/groups/owner", status_code=status.HTTP_204_NO_CONTENT)
@@ -308,9 +376,10 @@ def conversation(
     send_queue.expire_stale(session)
     outbox = _outbox(session, channel, group_id)
     conv = routing.current(session, channel, group_id)
-    extra = dict(outbox=outbox, ends=_ends(session, channel, group_id),
+    extra = dict(outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
                  owner=_brief(routing.owner_of(session, channel, group_id)),
-                 assignee=_brief(conv.assignee) if conv else None, conversation_open=conv is not None)
+                 assignee=_brief(conv.assignee) if conv else None, conversation_open=conv is not None,
+                 started_by=conv.started_by if conv else None)
 
     if anchor:
         m = pivot(anchor)
@@ -334,6 +403,15 @@ def _ends(session: Session, channel: Channel, group_id: str, limit: int = 100) -
         .order_by(Conversation.ended_at.desc()).limit(limit)
     ).all()
     return [ConversationEndOut.model_validate(e) for e in reversed(rows)]
+
+
+def _starts(session: Session, channel: Channel, group_id: str, limit: int = 100) -> list[ConversationStartOut]:
+    rows = session.scalars(
+        select(Conversation).where(Conversation.channel == channel, Conversation.group_id == group_id,
+                                   Conversation.started_by.is_not(None))
+        .order_by(Conversation.opened_at.desc()).limit(limit)
+    ).all()
+    return [ConversationStartOut.model_validate(c) for c in reversed(rows)]
 
 
 def _outbox(session: Session, channel: Channel, group_id: str) -> list[SendTaskOut]:
@@ -375,6 +453,7 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
     """在会话里发消息（文字、图片、文件），由电脑端发送程序自动发到群里。
 
     带 suggestion_id 时表示回复那条客户消息：该建议记为已采纳（内容和 AI 建议不同时记为修改后采纳）。
+    群里没有进行中的会话时，发出就是主动发起一次会话，归发消息的人（发不出去就不算）。
     """
     routing.ensure_access(session, staff, body.channel, body.group_id)
     content = body.content.strip()
@@ -409,6 +488,11 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
     except send_queue.SendRejected as exc:
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc
+    if routing.current(session, body.channel, body.group_id) is None:
+        try:
+            routing.start(session, staff, body.channel, body.group_id)  # 发得出去才算发起
+        except routing.Busy:
+            pass  # 客户的消息刚好同时进来、会话已经分给了别人：消息照发，会话归那个人
     session.commit()
     send_queue.kick(task)
     if sug is not None:

@@ -8,6 +8,8 @@
 - 管理员不接会话（只分配）：负责人是管理员的群，按同组技术支持分——先挑在线的，都不在线就给手上最少的；
   组里没有技术支持就等管理员分配。管理员手动把会话转给自己不受影响。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
+- 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
+  别人正在处理的群不能发起，要请他转过来。
 """
 
 import uuid
@@ -128,6 +130,35 @@ def open_conversation(session: Session, channel: Channel, group_id: str, at: dat
         # 同一个群的两条消息同时进来：另一边已经开了会话
         session.rollback()
         conv = current(session, channel, group_id)
+    return conv
+
+
+class Busy(Exception):
+    """群里有进行中的会话，别人在处理，不能再发起。"""
+
+    def __init__(self, assignee: Staff):
+        super().__init__(f"{assignee.name} 正在处理这个群，请他转给你")
+        self.assignee = assignee
+
+
+def start(session: Session, staff: Staff, channel: Channel, group_id: str) -> Conversation:
+    """技术支持主动发起会话：群里没有进行中的会话就开一个归自己；有、但还没分给人的，接过来。
+
+    别人正在处理时抛 Busy。不提交，由调用方 commit（发消息时和发送任务一起提交，发不出去就一起撤销）。
+    """
+    conv = current(session, channel, group_id, lock=True)
+    if conv is None:
+        conv = Conversation(channel=channel, group_id=group_id, opened_at=_now(), started_by=staff.name)
+        assign(conv, staff)
+        try:
+            with session.begin_nested():  # 同一个群同时有人发起、或客户刚好发来消息：以先开的为准
+                session.add(conv)
+        except IntegrityError:
+            conv = current(session, channel, group_id, lock=True)
+    if conv.assignee_id is None:
+        assign(conv, staff)
+    elif conv.assignee_id != staff.id:
+        raise Busy(conv.assignee)
     return conv
 
 

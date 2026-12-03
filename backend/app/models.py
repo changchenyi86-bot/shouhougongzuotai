@@ -403,6 +403,7 @@ class Conversation(Base):
     """群里的一次会话。
 
     客户发来要处理的消息、这个群又没有进行中的会话时开始，按分流规则分给一个人处理；
+    技术支持也可以主动发起（started_by），会话直接归发起的人，客户回复也先到他那里。
     技术支持结束会话时结束，群里还没回复的客户消息随会话结束。之后客户再发消息，就是新的一次会话。
     """
 
@@ -425,6 +426,7 @@ class Conversation(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="为空表示进行中")
     ended_by: Mapped[str | None] = mapped_column(String(64), comment="谁结束的")
     closed_count: Mapped[int] = mapped_column(default=0, comment="随会话结束的未回复客户消息数")
+    started_by: Mapped[str | None] = mapped_column(String(64), comment="技术支持主动发起的：谁发起的；客户先发的为空")
     assignee: Mapped["Staff | None"] = relationship(lazy="selectin")
 
 
