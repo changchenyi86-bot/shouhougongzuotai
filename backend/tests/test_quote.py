@@ -158,3 +158,27 @@ def test_landed_with_quote(sending, mode, archived):
         _archive(s, "yiyongjie", archived, datetime.now(timezone.utc) + timedelta(seconds=1), 1)
         found = send_queue.landed(s, [t])[t.id]
         assert found.complete and found.messages[0].content == archived
+
+
+@pytest.mark.parametrize("content,expected", [
+    ("「张三：报表打不开」\n- - - - - - - - - - - - - - -\n清一下缓存", ("张三", "报表打不开", "清一下缓存")),
+    ("回复: 报表打不开\n- - - - - - - - - - - - - - - - - -\n清一下缓存", (None, "报表打不开", "清一下缓存")),
+    ('这是一条引用/回复消息：\n"李四：\n报表打不开"\n------\n清一下缓存', ("李四", "报表打不开", "清一下缓存")),
+    # 引用套引用：按最后一条分隔线拆，被引用的那条只取它自己的回复
+    ("「张三：「李四：原话」\n- - - - - - - - - - - - - - -\n中间的回复」\n- - - - - - - - - - - - - - -\n最后的回复",
+     ("张三", "中间的回复", "最后的回复")),
+    ("第一段\n------\n第二段", None),  # 普通消息里的分隔线
+    ("「张三：报表打不开」\n- - - - - - - - - - - - - - -\n", None),  # 没有回复
+    ("普通的一句话", None),
+])
+def test_split_quote(content, expected):
+    assert quotes.split_quote(content) == expected
+
+
+def test_agent_gets_own_reply_of_quoted_quote(sending):
+    # 引用的那条自己就是引用回复：群里气泡上只显示回复部分，发送电脑按回复部分去找
+    _online(sending)
+    mid = _msg(sending, content="「李四：报表打不开」\n- - - - - - - - - - - - - - -\n是哪个报表？")
+    assert _send(sending, mid).json()["quote"]["summary"] == "是哪个报表？"
+    task = _claim(sending, ["mentions", "recall", "quote"])
+    assert task["quote"]["content"] == "是哪个报表？" and task["quote"]["prefix"].startswith("「张三：是哪个报表？」")

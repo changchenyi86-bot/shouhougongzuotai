@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Message, SenderKind } from "./api";
 
 /** 聊天记录里显示的发送人名字：群里的昵称；拿不到时客户显示 ID 末尾几位，员工显示账号。 */
@@ -33,7 +34,7 @@ export function Avatar({ name, customer }: { name: string | null; customer: bool
 }
 
 /** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信）、时间。 */
-export function SenderLine({ name, kind, time }: { name: string; kind: SenderKind; time: string }) {
+export function SenderLine({ name, kind, time, children }: { name: string; kind: SenderKind; time: string; children?: ReactNode }) {
   const src = SOURCE[kind];
   return (
     <div className="who">
@@ -44,6 +45,7 @@ export function SenderLine({ name, kind, time }: { name: string; kind: SenderKin
         </span>
       </span>
       <time>{time}</time>
+      {children}
     </div>
   );
 }

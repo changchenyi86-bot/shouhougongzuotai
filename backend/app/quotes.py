@@ -17,6 +17,48 @@ class QuoteError(Exception):
     pass
 
 
+# 群里收到的引用回复（会话存档里只有文字，引用拼在前面）：
+#   微信用户「名字：原话」、企业微信电脑端「回复: 原话」、企业微信手机端「这是一条引用/回复消息：\n"名字：\n原话"」，
+#   下面一条分隔线（一串「- 」或「------」），再下面是回复。和网页上 quoteText.ts 的认法一致。
+_DIVIDER = re.compile(r"^[ \t]*(?:-[ \t]*){6,}$")
+_MOBILE_HEAD = re.compile(r"^这是一条引用/回复消息[：:]\s*")
+
+
+def _head(text: str) -> tuple[str | None, str] | None:
+    text = text.strip()
+    if m := re.fullmatch(r"「([^：:\n「」]{1,40})[：:]([\s\S]*)」", text):
+        return m.group(1).strip(), m.group(2).strip()
+    if m := re.fullmatch(r"回复[：:]\s?([\s\S]+)", text):
+        return None, m.group(1).strip()
+    if _MOBILE_HEAD.match(text):
+        body = re.sub(r"[\"”]$", "", re.sub(r"^[\"“]", "", _MOBILE_HEAD.sub("", text)))
+        if m := re.fullmatch(r"([^：:\n]{1,40})[：:]\n([\s\S]*)", body):
+            return m.group(1).strip(), m.group(2).strip()
+        return None, body.strip()
+    return None
+
+
+def split_quote(content: str) -> tuple[str | None, str, str] | None:
+    """认出引用回复：返回（引用了谁，被引用的话，回复）；不是引用回复返回 None。引用套引用按最后一条分隔线拆。"""
+    lines = (content or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for i in range(len(lines) - 1, 0, -1):
+        if not _DIVIDER.match(lines[i]):
+            continue
+        head = _head("\n".join(lines[:i]))
+        reply = "\n".join(lines[i + 1:]).strip()
+        if not head or not reply:
+            return None
+        inner = split_quote(head[1])
+        return head[0], inner[2] if inner else head[1], reply
+    return None
+
+
+def own_text(content: str) -> str:
+    """消息本身说的话：引用回复只取回复部分（群里气泡上显示的就是这部分）。"""
+    parsed = split_quote(content)
+    return parsed[2] if parsed else (content or "")
+
+
 def who(msg: Message) -> str:
     return (msg.sender_name or "").strip() or "群成员"
 
@@ -24,7 +66,7 @@ def who(msg: Message) -> str:
 def summary(msg: Message, limit: int = SUMMARY_CHARS) -> str:
     """被引用消息的一句话摘要：文字压成一行、太长截断；图片、文件等用「[图片]」「[文件] 名字」。"""
     if msg.msg_type == MessageType.TEXT:
-        text = re.sub(r"\s+", " ", msg.content or "").strip()
+        text = re.sub(r"\s+", " ", own_text(msg.content or "")).strip()
     elif msg.msg_type == MessageType.FILE:
         name = msg.attachment.filename if msg.attachment else re.sub(r"^\[文件\]\s*", "", msg.content or "")
         text = f"[文件] {name.strip()}"

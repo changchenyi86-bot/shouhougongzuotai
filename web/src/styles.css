@@ -1418,6 +1418,79 @@ button.chip-status.merged:hover { color: var(--accent-text); }
   align-items: center;
 }
 .reply-to .link { margin: 0 0 0 auto; font-size: 16px; }
+
+/* 引用回复：输入框上方的「引用 谁：说了什么」 */
+.quote-to {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 8px;
+  padding: 6px 8px 6px 10px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--hover);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.quote-to-tag { flex: none; color: var(--accent-text); font-weight: 600; }
+.quote-to-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-to-text b { color: var(--text); font-weight: 600; }
+.quote-to-note { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
+.quote-to .link { flex: none; margin: 0 0 0 auto; font-size: 16px; }
+@media (max-width: 720px) { .quote-to-note { display: none; } }
+
+/* 聊天里的引用回复：气泡下面一块灰色的「谁：原话」，点一下跳到原消息 */
+.quote-ref {
+  display: flex;
+  max-width: 68%;
+  min-width: 0;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+.quote-ref-who { flex: none; color: var(--text-3); }
+.quote-ref-text {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+button.quote-ref { cursor: pointer; }
+button.quote-ref:hover { background: var(--active); color: var(--text); }
+button.quote-ref:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* 昵称那一行的「引用」：鼠标移到这条消息上才出现 */
+.quote-btn {
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .15s;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.quote-btn:hover { color: var(--accent-text); background: var(--hover); }
+.bubble-row:hover .quote-btn, .quote-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .quote-btn { opacity: .7; } }
+/* 点引用块跳过去的那条：闪一下 */
+.bubble-row.flash { animation: quote-flash 1.8s ease-out; }
+@keyframes quote-flash { 0%, 35% { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--ai-border); } }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .chip {
   display: inline-flex;

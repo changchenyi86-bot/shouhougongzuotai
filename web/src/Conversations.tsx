@@ -26,6 +26,7 @@ import {
   type GroupView,
   type InboxItem,
   type Message,
+  type QuoteBrief,
   type SendTask,
   type Staff,
   type StaffBrief,
@@ -34,7 +35,8 @@ import {
 import Composer from "./Composer";
 import CustomerCard from "./CustomerCard";
 import { ImageGallery } from "./ImageViewer";
-import MessageBody, { AttachmentView, isImage } from "./MessageBody";
+import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
+import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
 import { Avatar, SenderLine, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import { MentionText } from "./Mentions";
@@ -466,6 +468,7 @@ function OutboxBubble({
             <MentionText text={task.content} mentions={task.mentions} />
           </div>
         )}
+        {task.quote && <QuoteRef who={task.quote.sender_name} text={task.quote.summary} />}
         <div className="outbox-status">
           {recallBadge ?? status}
           {r.open && !recallAsk && (
@@ -975,11 +978,18 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     text: string;
     attachments: Attachment[];
     suggestionId: string | null;
+    quote?: QuoteBrief | null;
     seq: number;
   } | null>(null);
   const reedit = (t: SendTask) => {
     if (t.suggestion_id) setFocusId(t.suggestion_id);
-    setRefill((prev) => ({ text: t.content, attachments: t.attachments, suggestionId: t.suggestion_id, seq: (prev?.seq ?? 0) + 1 }));
+    setRefill((prev) => ({
+      text: t.content,
+      attachments: t.attachments,
+      suggestionId: t.suggestion_id,
+      quote: t.quote ?? null,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
   };
 
   const reopenOne = async (s: Suggestion) => {
@@ -1004,6 +1014,24 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
 
   // 待回复的客户消息：默认处理最新的一条，点气泡上的标签可以换
   const open = useMemo(() => items.filter((i) => i.suggestion && OPEN.includes(i.suggestion.status)), [items]);
+
+  // 引用回复：点某条消息的「引用」，放到输入框上方；是待回复的客户消息就顺便切到它
+  const [quoteReq, setQuoteReq] = useState<{ quote: QuoteBrief; seq: number } | null>(null);
+  const quoteMessage = (m: Message, suggestion?: Suggestion | null) => {
+    setQuoteReq((prev) => ({ quote: briefOf(m, senderName(m)), seq: (prev?.seq ?? 0) + 1 }));
+    if (suggestion && open.some((i) => i.suggestion?.id === suggestion.id)) setFocusId(suggestion.id);
+  };
+  // 点引用块：在已加载的聊天记录里找到被引用的那条，滚过去闪一下
+  const jumpToQuoted = (q: ParsedQuote, from: Message) => {
+    const found = findQuoted(items.map((i) => i.message), q, from.sent_at);
+    const el = found && document.getElementById(`m-${found.id}`);
+    if (!el) return notify("被引用的那条不在已加载的聊天记录里，可以往上加载更早的消息再找");
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("flash");
+    void el.offsetWidth; // 连点两次也重新闪
+    el.classList.add("flash");
+    window.setTimeout(() => el.classList.remove("flash"), 1800);
+  };
   // 工作台发出的消息在聊天记录里认出来了：撤回等放在那条消息下面（under：消息 id → 任务），不再单独显示一份；
   // 只认出一部分的（比如文字回来了、图片还没回来）先照旧单独显示，已回来的那几条先不显示（hidden）
   const sentCopies = useMemo(() => {
@@ -1019,6 +1047,20 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
     return { under, hidden, bubbles: outbox.filter((t) => !t.landed) };
   }, [items, outbox]);
+  // 企业微信电脑端的引用只写「回复: 原话」不带名字：工作台发的按发送记录，别的在聊天记录里找到原消息，补上是谁
+  const quoteWho = useMemo(() => {
+    const out = new Map<string, string>();
+    const messages = items.map((i) => i.message);
+    for (const m of messages) {
+      const q = m.msg_type === "text" ? parseQuote(m.content) : null;
+      if (!q || q.who) continue;
+      const quoted = sentCopies.under.get(m.id)?.quote?.sender_name;
+      const found = quoted ? null : findQuoted(messages, q, m.sent_at);
+      const who = quoted ?? (found && senderName(found));
+      if (who) out.set(m.id, who);
+    }
+    return out;
+  }, [items, sentCopies]);
   // 这个群聊天记录里的全部图片（含正在发的），看大图时可以左右切换
   const chatImages = useMemo(
     () =>
@@ -1382,13 +1424,35 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       >
                         <Avatar name={m.sender_name} customer={m.from_customer} />
                         <div className="msg-col">
-                          <SenderLine name={senderName(m)} kind={m.sender_kind} time={hm(m.sent_at)} />
+                          <SenderLine name={senderName(m)} kind={m.sender_kind} time={hm(m.sent_at)}>
+                            {canAutoSend(target.channel) && !m.recalled_at && (
+                              <button
+                                type="button"
+                                className="quote-btn"
+                                title={`引用这条消息回复，发到群里会显示成${CHANNEL_LABEL[target.channel]}的引用`}
+                                onClick={() => quoteMessage(m, suggestion)}
+                              >
+                                引用
+                              </button>
+                            )}
+                          </SenderLine>
                           {m.recalled_at && (
                             <span className="recalled-tag" title={`${hm(m.recalled_at)} 在群里撤回了，群里已经看不到这条`}>
                               已撤回
                             </span>
                           )}
-                          <MessageBody message={m} onChanged={() => refresh()} />
+                          <MessageBody
+                            message={m}
+                            onChanged={() => refresh()}
+                            quoteWho={quoteWho.get(m.id)}
+                            onJumpQuote={(q) => jumpToQuoted(q, m)}
+                          />
+                          {(() => {
+                            // 钉钉、飞书的真引用在聊天记录里只有回复的字：引用的是哪条按发送记录补上
+                            const t = sentCopies.under.get(m.id);
+                            if (!t?.quote || (m.msg_type === "text" && parseQuote(m.content))) return null;
+                            return <QuoteRef who={t.quote.sender_name} text={t.quote.summary} />;
+                          })()}
                           {suggestion?.status === "merged" ? (
                             <MergedChip
                               target={mergedTarget(suggestion, sugById)}
@@ -1489,6 +1553,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               onOpenTicket={onOpenTicket}
               refill={refill}
               onRefilled={() => setRefill(null)}
+              quoteReq={quoteReq}
+              onQuoted={() => setQuoteReq(null)}
             />
           </>
         )}

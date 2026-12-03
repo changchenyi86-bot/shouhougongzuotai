@@ -16,7 +16,7 @@ from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, require_admin
 from app.db import get_session
 from app.models import (Attachment, Channel, Conversation, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
-                        Message, SendStatus, SendTask,
+                        Message, MessageType, SendStatus, SendTask,
                         Staff, Suggestion, SuggestionStatus)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, EndIn, GroupNameIn, GroupNameOut, GroupOut,
                          LineOwnerIn,
@@ -102,7 +102,7 @@ def list_groups(
             continue
         groups[key] = GroupOut(channel=m.channel, group_id=m.group_id, group_name=m.group_name,
                                is_external_group=m.is_external_group, last_message_at=m.sent_at,
-                               last_content=m.content, message_count=total,
+                               last_content=quotes.own_text(m.content) if m.msg_type == MessageType.TEXT else m.content, message_count=total,
                                pending_count=pending + unlinked.get(key, 0))
     keys = routing.visible(session, staff)
     if keys is not None:

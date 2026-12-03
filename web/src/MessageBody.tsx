@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { attachmentUrl, fetchMedia, type Attachment, type Message } from "./api";
 import CopyButton from "./CopyButton";
 import { useImageViewer } from "./ImageViewer";
+import { parseQuote, type ParsedQuote } from "./quoteText";
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -229,8 +230,37 @@ const RiskTip = () => (
   </div>
 );
 
-/** 聊天气泡里的内容：文字，或群里发来的图片/文件（下载失败时可重试）。 */
-export default function MessageBody({ message: m, onChanged }: { message: Message; onChanged: () => void }) {
+/** 引用回复下面那块灰色的「谁：原话」；能找原消息时点一下跳过去 */
+export function QuoteRef({ who, text, onClick }: { who: string | null; text: string; onClick?: () => void }) {
+  const body = (
+    <>
+      <span className="quote-ref-who">{who ? `${who}：` : "引用："}</span>
+      <span className="quote-ref-text">{text}</span>
+    </>
+  );
+  return onClick ? (
+    <button type="button" className="quote-ref" onClick={onClick} title="跳到被引用的那条消息">
+      {body}
+    </button>
+  ) : (
+    <div className="quote-ref">{body}</div>
+  );
+}
+
+/** 聊天气泡里的内容：文字（引用回复显示成回复加下面一块引用），或群里发来的图片/文件（下载失败时可重试）。 */
+export default function MessageBody({
+  message: m,
+  onChanged,
+  quoteWho,
+  onJumpQuote,
+}: {
+  message: Message;
+  onChanged: () => void;
+  /** 引用里没写名字时（企业微信电脑端的引用），从别处认出的被引用的人 */
+  quoteWho?: string;
+  /** 点引用块：跳到被引用的那条 */
+  onJumpQuote?: (q: ParsedQuote) => void;
+}) {
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -244,13 +274,19 @@ export default function MessageBody({ message: m, onChanged }: { message: Messag
       </>
     );
   }
-  if (m.msg_type === "text")
+  if (m.msg_type === "text") {
+    const q = parseQuote(m.content);
+    const text = q ? q.reply : m.content;
     return (
-      <div className="bubble-line">
-        <div className="bubble">{m.content}</div>
-        <CopyButton text={m.content} title="复制这条消息" />
-      </div>
+      <>
+        <div className="bubble-line">
+          <div className="bubble">{text}</div>
+          <CopyButton text={text} title="复制这条消息" />
+        </div>
+        {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
+      </>
     );
+  }
 
   const retry = async () => {
     setRetrying(true);

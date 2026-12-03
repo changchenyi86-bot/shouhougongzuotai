@@ -414,7 +414,7 @@ def agent_quote(session: Session, msg: Message, agent_id: str | None) -> AgentQu
     att = msg.attachment
     return AgentQuote(
         sender_name=quotes.who(msg), msg_type=msg.msg_type.value,
-        content=msg.content if msg.msg_type.value == "text" else "",
+        content=quotes.own_text(msg.content) if msg.msg_type.value == "text" else "",
         filename=att.filename if att and msg.msg_type.value == "file" else None,
         attachment=AttachmentOut.model_validate(att) if att and msg.msg_type.value == "image" else None,
         sent_at=msg.sent_at, from_self=bool(agent and agent.account_id and agent.account_id == msg.sender_id),
