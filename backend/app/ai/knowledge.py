@@ -362,6 +362,7 @@ _ARTICLE_IMAGE = re.compile(
     r'!\[([^\]]*)\]\(([^)]*)\)|<img\b[^>]*?\bsrc\s*=\s*["\']([^"\']+)["\'][^>]*>', re.I)
 _HTML_ALT = re.compile(r'\balt\s*=\s*["\']([^"\']*)["\']', re.I)
 _HEADING = re.compile(r'^\s{0,3}#{1,4}\s+(.+?)\s*#*\s*$')
+_FENCE = re.compile(r'^\s{0,3}(```|~~~)')
 
 
 def _image_alt(alt: str) -> str:
@@ -373,7 +374,14 @@ def _article_images(article: str, source_url: str) -> list[dict]:
     """按原文顺序记录图片、最近标题和图前同段文字。"""
     article = _FRONTMATTER.sub("", article, count=1)
     images, section, before, paragraph, group = [], "", "", [], 0
+    fence = None  # 代码块里的「# 注释」不是标题（中台文档里 shell、SQL 示例很多）
     for line in article.splitlines():
+        mark = _FENCE.match(line)
+        if mark and (fence is None or mark.group(1)[0] == fence):
+            fence = mark.group(1)[0] if fence is None else None
+            continue
+        if fence is not None:
+            continue
         heading = _HEADING.match(line)
         if heading:
             section, before, paragraph, group = heading.group(1), "", [], group + 1

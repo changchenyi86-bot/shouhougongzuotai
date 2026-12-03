@@ -420,3 +420,11 @@ def test_parse_draft_references_optional():
     assert d.references == []
     d = parse_draft('{"can_answer": true, "confidence": "high", "reply": "好", "reason": "r", "references": ["K2"]}')
     assert d.references == ["K2"]
+
+
+def test_article_images_skip_comments_in_code_blocks():
+    """代码块里的 # 注释不算标题，图仍归在真正的段落下"""
+    article = ("## 补数据\n\n先在任务列表里选中任务：\n\n```shell\n# 这是注释\nrun --date 2026\n```\n\n"
+               "![](/documents/uploads/projects/easytaskops/a.png)\n")
+    imgs = knowledge._article_images(article, "https://study.sf.163.com/documents/read/easytaskops/x.md")
+    assert [(i["section"], i["group"]) for i in imgs] == [("补数据", 1)]
