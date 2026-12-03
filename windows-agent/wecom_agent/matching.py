@@ -15,6 +15,25 @@ _TAGS = ("外部", "内部", "全员", "@微信")
 _DASHES = str.maketrans({c: "-" for c in "‐‑‒–—―−ー一"})
 
 
+# 识字常把群名里的半角标点认成全角（真机 12-03：「BD&BI」认成「BD＆BI」，括号也认成全角，3 条报了「搜不到群」）。
+# 逐字核对群名前只把标点、符号折成半角，横线统一成「-」；数字、字母、空格和汉字仍逐字比
+# （「测试１群」「测试 1群」不能当成「测试1群」，「一期」里的「一」也不能当成横线）。
+_PUNCT_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—―−"})
+
+
+def _fold_char(c: str) -> str:
+    if "\uff01" <= c <= "\uff5e":
+        half = chr(ord(c) - 0xFEE0)
+        if not half.isalnum():
+            return half
+    return c
+
+
+def fold_punct(text: str) -> str:
+    """全角标点转半角、各种横线转「-」，其余字符不变（长度不变）。"""
+    return "".join(_fold_char(c) for c in text).translate(_PUNCT_DASHES)
+
+
 def normalize(text: str) -> str:
     """全角转半角、统一横线、英文转小写、去掉空白。OCR 对这些识别不稳定，群名和识别结果按同样规则处理后再比较。"""
     text = unicodedata.normalize("NFKC", text).translate(_DASHES).lower()
@@ -35,9 +54,10 @@ def match_title(text: str, name: str, *, exact_name: bool = False) -> TitleMatch
     识字认不准的字符时会核对不过、报失败，由人手动发送。
     """
     if exact_name:
-        if not name or not text.startswith(name):
+        folded, want = fold_punct(text), fold_punct(name)
+        if not want or not folded.startswith(want):
             return None
-        # 群名逐字核对，显示尾缀里的括号、人数和标签单独处理。
+        # 群名逐字核对（标点不分全角半角），显示尾缀里的括号、人数和标签单独处理。
         target, t = "", normalize(text[len(name):])
     else:
         target, t = normalize(name), normalize(text)
