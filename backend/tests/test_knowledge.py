@@ -31,7 +31,7 @@ source_url: https://study.sf.163.com/documents/read/privatization/cjwt14
 
 ## Excel导出后，打开提示Excel文件损坏
 
-![](/documents/uploads/projects/FAQ/1.png)
+![](/documents/uploads/projects/FAQ/16778b3859c8af4b.png)
 
 原因是有重名报表，导出后同名的报告会变成同名的 sheet 导致 Excel 报错。删除或改名重名报告即可。
 """
@@ -226,6 +226,122 @@ def test_pick_images(mcp):
     assert imgs[0]["doc_title"] == "导出" and imgs[1]["ref"] == "K3"
 
 
+class ImageMCP:
+    """使用检索服务的真实返回结构，按文件和工具返回内容。"""
+
+    def __init__(self, results):
+        self.results = results
+        self.calls = []
+
+    def call(self, tool, arguments):
+        self.calls.append((tool, arguments))
+        result = self.results.get((arguments["file"], tool), {"file": arguments["file"], "count": 0, "images": []})
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    images = KnowledgeClient.images
+
+
+def image_item(file="manual.md", kind="manual", ref="K1", cited=True):
+    return knowledge.KnowledgeItem(kind=kind, branch="有数", title=file, source_id=file, ref=ref, cited=cited,
+                                   url="https://study.sf.163.com/documents/read/manual/example.md")
+
+
+def test_image_url_cleans_markdown_titles_and_angle_brackets():
+    source = "https://study.sf.163.com/documents/read/FAQ/example.md"
+    assert knowledge._image_url('  ../attachments/202211/x.png "截图.png"  ', source) == \
+        "https://study.sf.163.com/documents/uploads/projects/FAQ/202211/x.png"
+    assert knowledge._image_url("/documents/uploads/a.png '标题'", source) == \
+        "https://study.sf.163.com/documents/uploads/a.png"
+    assert knowledge._image_url(" <https://study.sf.163.com/documents/uploads/a.png> ", source) == \
+        "https://study.sf.163.com/documents/uploads/a.png"
+
+
+def test_pick_images_in_article_order_with_shuffled_captions(caplog):
+    names = ["aab2f", "aac27", "aaf83", "ab12e", "ab595", "17e74", "ab840", "ab871"]
+    words = [f"word{i}" for i in range(14)]
+    scores = [7, 14, 8, 12, 11, 10, 10, 6]
+    article = ('---\nsource_url: "https://study.sf.163.com/documents/read/manual/example.md"\n---\n'
+               '### 2. 应用场景\n\n' + '\n\n'.join(f'![](../attachments/202209/{name}.png)' for name in names))
+    images = [{"sec": "2", "sec_title": "2. 应用场景", "url":
+               f"https://study.sf.163.com/documents/uploads/projects/manual/202209/{name}.png",
+               "ocr_text": " ".join(words[:score]), "caption": "", "status": "ok"}
+              for name, score in zip(names, scores)]
+    client = ImageMCP({("manual.md", "read_article"): article,
+                       ("manual.md", "image_caption"): {"file": "manual.md", "count": 8,
+                                                           "images": images[::-1], "by_section": []}})
+    with caplog.at_level("INFO", logger=knowledge.__name__):
+        picked = knowledge.pick_images(client, [image_item()], " ".join(words))
+    assert [img["url"].rsplit("/", 1)[-1] for img in picked] == ["aab2f.png", "aac27.png", "ab12e.png"]
+    assert all(img["section"] == "2. 应用场景" for img in picked)
+    assert all(str(score) in caplog.text for score in (7, 14, 12))
+
+
+def test_pick_images_without_captions_uses_section_and_preceding_text():
+    article = '''---
+source_url: "https://study.sf.163.com/documents/read/manual/example.md"
+---
+## 无关内容
+这里介绍其他功能。
+![](../attachments/202211/other.png)
+### 数据源配置
+打开数据源，新建连接。
+![image](../attachments/202211/entry.png "入口截图")
+
+填写连接配置并保存。
+<img src="/documents/uploads/result.png" alt="结果">
+#### 其他内容
+![图片](/documents/uploads/other.png)
+'''
+    client = ImageMCP({("manual.md", "read_article"): article,
+                       ("manual.md", "image_caption"): {"file": "manual.md", "count": 0,
+                                                           "images": [], "error": "资产中未找到"}})
+    imgs = client.images(image_item())
+    assert [img["before"] for img in imgs] == ["这里介绍其他功能。", "打开数据源，新建连接。", "填写连接配置并保存。", ""]
+    assert [img["text"] for img in imgs] == ["", "", "结果", ""]
+    picked = knowledge.pick_images(client, [image_item()], "数据源配置 新建连接 填写连接配置并保存")
+    assert [img["url"].rsplit("/", 1)[-1] for img in picked] == ["entry.png", "result.png"]
+    assert picked[0]["url"] == "https://study.sf.163.com/documents/uploads/projects/manual/202211/entry.png"
+    assert all(name != "get_article_images" for name, _ in client.calls)
+
+
+def test_pick_images_fallback_faq_and_excluded_sources():
+    faq = image_item("faq.md", "faq", "K2")
+    client = ImageMCP({("faq.md", "read_article"): "File not found: faq.md",
+                       ("faq.md", "image_caption"): {"file": "faq.md", "count": 0, "images": [], "error": "无资产"},
+                       ("faq.md", "get_article_images"): {"file": "faq.md", "count": 2, "images": [
+                           {"alt": "image", "url": "/documents/uploads/a.png '标题'"},
+                           {"alt": "图片", "url": "/documents/uploads/b.png"}]}})
+    items = [image_item("ticket.md", "ticket"), image_item("bug.md", "bug"), faq,
+             image_item("uncited.md", cited=False)]
+    assert [img["url"].rsplit("/", 1)[-1] for img in knowledge.pick_images(client, items, "无关问题")] == ["a.png", "b.png"]
+    assert {args["file"] for _, args in client.calls} == {"faq.md"}
+
+
+def test_pick_images_first_reference_fills_limit_and_skips_decorations():
+    article = "## 配置操作\n\n" + "\n".join(f"![](/documents/uploads/{i}.png)" for i in range(5))
+    captions = [{"url": f"https://study.sf.163.com/documents/uploads/{i}.png", "sec_title": "配置操作",
+                 "ocr_text": "配置操作", "caption": "装饰图" if i == 0 else ""} for i in range(5)]
+    client = ImageMCP({("one.md", "read_article"): article,
+                       ("one.md", "image_caption"): {"file": "one.md", "count": 5, "images": captions}})
+    picked = knowledge.pick_images(client, [image_item("one.md"), image_item("two.md", ref="K2")], "配置操作")
+    assert [img["url"].rsplit("/", 1)[-1] for img in picked] == ["1.png", "2.png", "3.png"]
+    assert {args["file"] for _, args in client.calls} == {"one.md"}
+
+
+def test_image_fallback_cleans_caption_and_handles_failures():
+    url = "https://study.sf.163.com/documents/uploads/entry.png"
+    client = ImageMCP({("manual.md", "read_article"): knowledge.KnowledgeError("不可用"),
+                       ("manual.md", "image_caption"): {"file": "manual.md", "count": 1, "images": [
+                           {"url": f" <{url}> '标题'", "sec_title": "数据源配置", "caption": "",
+                            "ocr_text": "新建连接", "status": "ok"}]}})
+    assert [img["url"] for img in knowledge.pick_images(client, [image_item()], "数据源配置新建连接")] == [url]
+    client.results[("manual.md", "image_caption")] = knowledge.KnowledgeError("不可用")
+    client.results[("manual.md", "get_article_images")] = knowledge.KnowledgeError("不可用")
+    assert knowledge.pick_images(client, [image_item()], "数据源配置") == []
+
+
 def test_retrieve_skips_small_talk_and_unconfigured(mcp, monkeypatch):
     assert knowledge.retrieve("好的谢谢") == [] and mcp.calls == []
     monkeypatch.setattr(settings, "knowledge_mcp_url", "")
@@ -304,3 +420,11 @@ def test_parse_draft_references_optional():
     assert d.references == []
     d = parse_draft('{"can_answer": true, "confidence": "high", "reply": "好", "reason": "r", "references": ["K2"]}')
     assert d.references == ["K2"]
+
+
+def test_article_images_skip_comments_in_code_blocks():
+    """代码块里的 # 注释不算标题，图仍归在真正的段落下"""
+    article = ("## 补数据\n\n先在任务列表里选中任务：\n\n```shell\n# 这是注释\nrun --date 2026\n```\n\n"
+               "![](/documents/uploads/projects/easytaskops/a.png)\n")
+    imgs = knowledge._article_images(article, "https://study.sf.163.com/documents/read/easytaskops/x.md")
+    assert [(i["section"], i["group"]) for i in imgs] == [("补数据", 1)]
