@@ -139,6 +139,7 @@ def assign_waiting(session: Session) -> int:
         staff = pick(session, conv.channel, conv.group_id)
         if staff is not None:
             assign(conv, staff)
+            session.flush()  # 会话不自动 flush：先写进去，下一个挑「手上最少」时才算上刚分的
             moved += 1
     session.commit()
     return moved
@@ -202,6 +203,7 @@ def release(session: Session, staff: Staff) -> int:
         select(Conversation).where(Conversation.assignee_id == staff.id, Conversation.ended_at.is_(None))
     ).all():
         assign(conv, pick(session, conv.channel, conv.group_id))
+        session.flush()  # 同上：一次交出好几个时，按刚分完的人数挑下一个
         moved += 1
     from app.tickets.service import release_assigned
     release_assigned(session, staff)

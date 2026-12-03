@@ -708,6 +708,7 @@ input.group-search {
   background: var(--hover);
 }
 .who-chip.warn { color: var(--warn); background: var(--warn-soft); }
+.who-chip.ended { color: var(--text-3); background: transparent; border: 1px solid var(--border); line-height: 16px; }
 .remind-bar {
   display: flex;
   align-items: center;

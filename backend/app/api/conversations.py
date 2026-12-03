@@ -112,6 +112,13 @@ def list_groups(
     manual_products = {(p.channel, p.group_id): p.products for p in session.scalars(select(GroupProduct))}
     open_convs = {(c.channel, c.group_id): c for c in session.scalars(
         select(Conversation).where(Conversation.ended_at.is_(None)))}
+    # 没有进行中会话的群，标出最近一次是谁、什么时候结束的（免得以为结束不了）
+    last_end = (select(Conversation.channel, Conversation.group_id, func.max(Conversation.ended_at).label("at"))
+                .where(Conversation.ended_at.is_not(None)).group_by(Conversation.channel, Conversation.group_id)
+                .subquery())
+    ended = {(c.channel, c.group_id): c for c in session.scalars(select(Conversation).join(
+        last_end, and_(Conversation.channel == last_end.c.channel, Conversation.group_id == last_end.c.group_id,
+                       Conversation.ended_at == last_end.c.at)))}
     for key, g in groups.items():
         g.owner = _brief(owners.get(key))
         codes = products.normalize(manual_products.get(key)) or products.by_name(g.group_name)
@@ -120,6 +127,8 @@ def list_groups(
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
         g.assignee = _brief(conv.assignee) if conv else None
+        if conv is None and key in ended:
+            g.ended_at, g.ended_by = ended[key].ended_at, ended[key].ended_by
     result = list(groups.values())
     # 最新一条消息可能没带群名（如群名查询失败），用历史上的群名补上
     missing = [g for g in result if not g.group_name]
