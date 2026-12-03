@@ -13,18 +13,20 @@ const PROFILES: CustomerProfile[] = [
     sales: "王五",
     purchased: ["有数BI", "知数"],
     business_status: "售后",
-    maintenance: [{ line: "BI", label: "有数BI", status: "在保", structure: "1在保", next_expire: day(-75), expire: day(-75) }],
+    maintenance: [{ line: "BI", label: "有数BI", status: "在保", structure: null, next_expire: day(-75), expire: day(-75), source: "任务表" }],
     environments: [
       {
         product: "有数BI",
         tech_support: "姜瑜",
         ops_support: "唐已杰",
+        tech_source: "任务表",
+        ops_source: "任务表",
         instances: [
           { env: "生产", version: "V10.0-Update09", confirmed_at: day(12) },
           { env: "测试", version: "V10.0-Update10", confirmed_at: null },
         ],
       },
-      { product: "知数", tech_support: "姜瑜", ops_support: null, instances: [] },
+      { product: "知数", tech_support: "姜瑜", ops_support: null, tech_source: "任务表", instances: [] },
     ],
     cluster_type: null,
     synced_at: today,
@@ -37,12 +39,14 @@ const PROFILES: CustomerProfile[] = [
     sales: "赵六",
     purchased: ["数开平台", "知数"],
     business_status: "过保",
-    maintenance: [{ line: "BD", label: "数据中台", status: "过期", structure: "2过期", next_expire: null, expire: day(40) }],
+    maintenance: [{ line: "BD", label: "数据中台", status: "过期", structure: null, next_expire: null, expire: day(40), source: "任务表" }],
     environments: [
       {
         product: "数据中台",
         tech_support: "陆宣任",
         ops_support: "唐已杰",
+        tech_source: "任务表",
+        ops_source: "运维门户",
         instances: [
           { env: "生产", version: "EasyData-V9.0-Update14", confirmed_at: day(30) },
           { env: "测试", version: null, confirmed_at: null },
@@ -60,8 +64,8 @@ const PROFILES: CustomerProfile[] = [
     sales: "钱七",
     purchased: ["知数"],
     business_status: "售后",
-    maintenance: [{ line: "BI", label: "有数BI", status: "半过期", structure: "1在保+1过期", next_expire: day(-200), expire: day(-200) }],
-    environments: [{ product: "知数", tech_support: "宋奔", ops_support: null, instances: [{ env: "生产", version: "V10.3", confirmed_at: null }] }],
+    maintenance: [{ line: "BI", label: "有数BI", status: "半过期", structure: "1在保+1过期", next_expire: day(-200), expire: day(-200), source: "维保总览" }],
+    environments: [{ product: "知数", tech_support: "宋奔", ops_support: null, tech_source: "运维门户", instances: [{ env: "生产", version: "V10.3", confirmed_at: null }] }],
     cluster_type: null,
     synced_at: today,
   },
@@ -98,7 +102,9 @@ let seq = 0;
 function card(groupId: string, groupName: string | null): CustomerCard {
   const link = LINKS[groupId] ?? { customer: null, source: null, candidates: [], updated_by: null };
   const profile = PROFILES.find((p) => p.name === link.customer) ?? null;
-  const alerts = (profile?.maintenance ?? []).filter((m) => m.status === "过期" || m.status === "流失").map((m) => `${m.label}维保${m.status}`);
+  const alerts = (profile?.maintenance ?? [])
+    .filter((m) => m.status === "过期" || m.status === "流失")
+    .map((m) => (m.source === "任务表" ? `${m.label}维保过期：任务表里没有进行中的服务任务，最后一个任务 ${m.expire} 到期` : `${m.label}维保${m.status}`));
   const records = RECORDS[groupId] ?? [];
   return {
     group_name: groupName,

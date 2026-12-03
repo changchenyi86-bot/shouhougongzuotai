@@ -1190,6 +1190,9 @@ export interface CustomerEnv {
   product: string;
   tech_support: string | null;
   ops_support: string | null;
+  /** 技术支持、运维来自哪里：任务表 / 运维门户 */
+  tech_source?: string | null;
+  ops_source?: string | null;
   instances: CustomerEnvInstance[];
 }
 
@@ -1203,6 +1206,8 @@ export interface CustomerMaintenance {
   structure: string | null;
   next_expire: string | null;
   expire: string | null;
+  /** 来自哪里：任务表 / 维保总览 */
+  source?: string | null;
 }
 
 export interface CustomerProfile {

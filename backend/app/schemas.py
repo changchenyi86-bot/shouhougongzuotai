@@ -994,6 +994,8 @@ class CustomerEnv(BaseModel):
     product: str = Field(description="有数BI / 知数 / 指标平台 / 数据中台")
     tech_support: str | None = None
     ops_support: str | None = None
+    tech_source: str | None = Field(default=None, description="技术支持来自哪里：任务表 / 运维门户")
+    ops_source: str | None = Field(default=None, description="运维来自哪里：任务表 / 运维门户")
     instances: list[CustomerEnvInstance] = []
 
 
@@ -1004,6 +1006,7 @@ class CustomerMaintenance(BaseModel):
     structure: str | None = Field(default=None, description="如 1在保+2过期")
     next_expire: str | None = None
     expire: str | None = None
+    source: str | None = Field(default=None, description="来自哪里：任务表 / 维保总览")
 
 
 class CustomerProfileOut(BaseModel):

@@ -8,6 +8,7 @@ import {
   setCustomerLink,
   syncCustomers,
   type CustomerCard as Card,
+  type CustomerEnv,
   type CustomerNote,
   type ServiceRecord,
   type Staff,
@@ -27,6 +28,14 @@ function when(iso: string): string {
   const hm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   if (d.toDateString() === today.toDateString()) return `今天 ${hm}`;
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, "0")} ${hm}`;
+}
+
+/** 技术支持、运维来自哪里：都来自任务表时写「任务表」，混着的分开写 */
+function peopleSource(e: CustomerEnv): string {
+  const src = [e.tech_support && e.tech_source, e.ops_support && e.ops_source].filter(Boolean) as string[];
+  if (src.length === 0) return "";
+  if (new Set(src).size === 1) return src[0];
+  return `技术支持${e.tech_source}，运维${e.ops_source}`;
 }
 
 /** 维保日期在 90 天内到期标黄 */
@@ -120,7 +129,11 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
   const noCustomer = !!card && !card.link.customer && card.link.source === "manual";
   const notes = card?.notes.filter((n) => n.kind === "note") ?? [];
   const errors = card?.notes.filter((n) => n.kind === "error") ?? [];
-  const stale = card?.sync.maintenance_updated_on && daysAgo(card.sync.maintenance_updated_on) > 3;
+  // 有产品线是用维保总览补的，维保总览又好几天没更新，才提示
+  const stale =
+    card?.sync.maintenance_updated_on &&
+    daysAgo(card.sync.maintenance_updated_on) > 3 &&
+    !!card.profile?.maintenance.some((m) => m.source !== "任务表");
   const records = allRecords ?? card?.records ?? [];
 
   const form = draft && (
@@ -272,7 +285,7 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
 
             {p && (p.maintenance.length > 0 || p.business_status) && (
               <section className="cc-sec">
-                <h4 title={`来自售后系统「维保总览」${card.sync.maintenance_updated_on ? `，最后计算于 ${card.sync.maintenance_updated_on}` : ""}`}>
+                <h4 title="以任务表为准：这条产品线有进行中的服务任务就算在保，到期日取任务截止日；任务表里没有的，用售后系统「维保总览」补">
                   维保
                   {stale && <span className="cc-stale">维保总览停在 {shortDay(card.sync.maintenance_updated_on)}</span>}
                 </h4>
@@ -286,10 +299,10 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                     <div key={m.line} className="mt">
                       <span className="ln">{m.label}</span>
                       <span className={cls}>{m.status ?? "状态未知"}</span>
-                      <span className={`d ${soon(date) ? "soon" : ""}`}>
+                      <span className={`d ${soon(date) ? "due-soon" : ""}`}>
                         {!date ? "" : new Date(date).getTime() < Date.now() ? `${date} 到期` : `到 ${date}`}
                       </span>
-                      {m.structure && <small>{m.structure}</small>}
+                      <small>{[m.structure, m.source].filter(Boolean).join(" · ")}</small>
                     </div>
                   );
                 })}
@@ -300,7 +313,9 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
 
             {p && (p.environments.length > 0 || p.cluster_type) && (
               <section className="cc-sec">
-                <h4 title="来自运维门户「客户环境」和售后系统环境表；版本以运维门户确认的为准">环境</h4>
+                <h4 title="环境和版本来自运维门户「客户环境」和售后系统环境表；技术支持、运维以任务表里进行中的任务为准，任务表里没有的用运维门户补">
+                  环境
+                </h4>
                 {p.environments.map((e) => (
                   <div key={e.product} className="env">
                     <div className="p">
@@ -328,6 +343,7 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                             {e.ops_support} <small>运维</small>
                           </>
                         )}
+                        <small className="ppl-src">{peopleSource(e)}</small>
                       </div>
                     )}
                   </div>

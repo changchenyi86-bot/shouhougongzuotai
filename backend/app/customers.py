@@ -5,8 +5,10 @@
 - 群对应哪家客户：售后系统群绑定 sw_admin.biz_qiyu_chat_bind（chat_id 就是企业微信群 id）为主，
   任务表库 ops_portal_prod.wecom_customer_groups 为辅
 - 签约公司、等级、分组、销售、已购产品：sw_ticket.biz_customer_repurchase
-- 商务状态：sw_admin.biz_crm_customer_profile；按产品线的维保：sw_admin.v_fpm_customer_line
-- 环境和负责人：运维门户 customer_envs 及其下的环境实例、版本；售后系统环境表 biz_cus_env_info；
+- 技术支持、运维、维保状态和到期日：以任务表 ops_portal_prod.ops_tasks（客户服务任务）为准；
+  任务表里没有的，技术支持和运维用运维门户 customer_envs 补，维保用售后系统维保总览 sw_admin.v_fpm_customer_line 补
+- 商务状态：sw_admin.biz_crm_customer_profile
+- 环境：运维门户 customer_envs 及其下的环境实例、版本；售后系统环境表 biz_cus_env_info；
   集群类型 sw_ticket.sys_customer_cluster
 - 服务记录：sw_ticket.biz_service_record_all（七鱼时代起，每次服务一句话小结），按群增量同步
 
@@ -61,7 +63,12 @@ QUERIES = {
     "bi": "SELECT id, customer_env_id, env_type, env_name FROM ops_portal_prod.customer_env_bi_instances",
     "envinfo": "SELECT simple_name, product_name, env_type, update_version, hotfix_version FROM sw_admin.biz_cus_env_info",
     "cluster": "SELECT simple_name, cluster_type FROM sw_ticket.sys_customer_cluster",
+    # 任务表里的客户服务任务：谁是技术支持、谁是运维，这条产品线还在不在服务（金额、描述等列不取）
+    "service_tasks": "SELECT customer_name, product_type, task_role, assignee, status, customer_stage, due_at "
+                     "FROM ops_portal_prod.ops_tasks WHERE category = 'customer_service'",
 }
+SOURCE_TASKS, SOURCE_OVERVIEW, SOURCE_PORTAL = "任务表", "维保总览", "运维门户"
+LONG_TERM_YEAR = 2040  # 任务截止日在这之后的（如 2044、2099）是长期任务的占位日期，不当到期日
 RECORD_COLUMNS = ("SELECT id, chat_id, date_id, category, service_desc, solution, is_resolved, emp_name, "
                   "record_status, updated_at FROM sw_ticket.biz_service_record_all")
 
@@ -260,10 +267,106 @@ def _environments(src: dict) -> dict[str, list[dict]]:
             entry["instances"] = sorted(uniq, key=lambda i: (i["env"] != "生产", i["env"]))
             entry["tech_support"] = "、".join(entry["tech_support"]) or None
             entry["ops_support"] = "、".join(entry["ops_support"]) or None
+            entry["tech_source"] = SOURCE_PORTAL if entry["tech_support"] else None
+            entry["ops_source"] = SOURCE_PORTAL if entry["ops_support"] else None
             items.append(entry)
         order = ["有数BI", "知数", "指标平台", "数据中台"]
         out[name] = sorted(items, key=lambda x: order.index(x["product"]) if x["product"] in order else 9)
     return out
+
+
+PRODUCT_LINE = {"有数BI": "BI", "知数": "BI", "指标平台": "BI", "数据中台": "BD"}
+
+
+def _task_data(src: dict, aliases: dict[str, str] | None = None) -> dict[str, dict]:
+    """任务表里的客户服务任务 → 客户 → {people: {产品: {tech, ops}}, lines: {产品线: 维保}}。
+
+    - 技术支持、运维：进行中的任务的负责人（按产品）
+    - 维保：这条产品线有进行中的服务任务（不算售前）就是在保，到期日取这些任务里最晚的截止日；
+      只有售前任务的记为售前；没有进行中的、但有已完成的服务任务，记为过期，到期日取最后一个任务的截止日
+    - aliases：任务表里的客户名 → 售后系统简称；这样的任务同时算在两个名字下
+    """
+    aliases = aliases or {}
+    out: dict[str, dict] = {}
+    for t in src.get("service_tasks", []):
+        task_name = _text(t.get("customer_name"))
+        if not task_name:
+            continue
+        product = product_label(t.get("product_type"))
+        line = PRODUCT_LINE.get(product)
+        due = _date(t.get("due_at"))
+        running = _text(t.get("status")) == "in_progress"
+        presale = _text(t.get("customer_stage")) == "售前"
+        role = {"技术支持": "tech", "运维": "ops"}.get(_text(t.get("task_role")))
+        who = _text(t.get("assignee"))
+        for name in {task_name, aliases.get(task_name, task_name)}:
+            d = out.setdefault(name, {"people": {}, "lines": {}})
+            if running:
+                people = d["people"].setdefault(product, {"tech": [], "ops": []})
+                if role and who and who not in people[role]:
+                    people[role].append(who)
+            if line:
+                acc = d["lines"].setdefault(line, {"running": [], "presale": [], "done": []})
+                acc["presale" if running and presale else "running" if running else "done"].append(due)
+    for d in out.values():
+        lines = {}
+        for line, acc in d["lines"].items():
+            def last(dates):
+                real = [x for x in dates if x]
+                return max(real) if real else None
+            if acc["running"]:
+                status, when = "在保", last(acc["running"])
+            elif acc["presale"]:
+                status, when = "售前", last(acc["presale"])
+            elif acc["done"]:
+                status, when = "过期", last(acc["done"])
+            else:
+                continue
+            long_term = bool(when) and int(when[:4]) >= LONG_TERM_YEAR
+            lines[line] = {"line": line, "label": LINE_LABELS[line], "status": status,
+                           "structure": "长期服务任务" if long_term else None,
+                           "next_expire": None if long_term or status == "过期" else when,
+                           "expire": None if long_term else when, "source": SOURCE_TASKS}
+        d["lines"] = lines
+    return out
+
+
+def _task_aliases(src: dict) -> dict[str, str]:
+    """任务表里的客户名 → 售后系统简称：同一个群在售后系统群绑定和任务表群对照里各只有一个名字、又不一样时。"""
+    bind: dict[str, set] = {}
+    for r in src["bind"]:
+        for key in {_text(r.get("chat_id")), _text(r.get("group_id"))}:
+            if key.startswith("wr"):
+                bind.setdefault(key, set()).add(_text(r["simple_name"]))
+    tasks: dict[str, set] = {}
+    for r in src["tasks"]:
+        if _text(r.get("customer_name")):
+            tasks.setdefault(_text(r["chat_id"]), set()).add(_text(r["customer_name"]))
+    aliases = {}
+    for chat_id, names in tasks.items():
+        b = bind.get(chat_id, set())
+        if len(names) == 1 and len(b) == 1 and names != b:
+            aliases[next(iter(names))] = next(iter(b))
+    return aliases
+
+
+def _merge_people(envs: list[dict], people: dict[str, dict]) -> list[dict]:
+    """技术支持、运维以任务表为准；任务表里这个产品没有人的，用运维门户的补。"""
+    envs = [dict(e) for e in envs]
+    by_product = {e["product"]: e for e in envs}
+    for product, p in people.items():
+        e = by_product.get(product)
+        if e is None:
+            e = {"product": product, "tech_support": None, "ops_support": None, "instances": [],
+                 "tech_source": None, "ops_source": None}
+            envs.append(e)
+            by_product[product] = e
+        if p["tech"]:
+            e["tech_support"], e["tech_source"] = "、".join(p["tech"]), SOURCE_TASKS
+        if p["ops"]:
+            e["ops_support"], e["ops_source"] = "、".join(p["ops"]), SOURCE_TASKS
+    order = ["有数BI", "知数", "指标平台", "数据中台"]
+    return sorted(envs, key=lambda x: order.index(x["product"]) if x["product"] in order else 9)
 
 
 def build_profiles(src: dict, now: datetime) -> list[CustomerProfile]:
@@ -278,24 +381,29 @@ def build_profiles(src: dict, now: datetime) -> list[CustomerProfile]:
         lines.setdefault(name, []).append({
             "line": code, "label": LINE_LABELS.get(code, "产品线待定"), "status": _text(r.get("line_status")) or None,
             "structure": _text(r.get("status_struct")) or None, "next_expire": _date(r.get("next_expire_date")),
-            "expire": _date(r.get("expire_date"))})
+            "expire": _date(r.get("expire_date")), "source": SOURCE_OVERVIEW})
     envs = _environments(src)
+    task_data = _task_data(src, _task_aliases(src))
     cluster = {_text(r["simple_name"]): _cut(r.get("cluster_type"), 40) for r in src["cluster"]
                if _text(r.get("simple_name"))}
-    names = set(rep) | set(crm) | set(lines) | set(envs) | set(cluster)
+    names = set(rep) | set(crm) | set(lines) | set(envs) | set(cluster) | set(task_data)
     names |= {_text(r["simple_name"]) for r in src["bind"]} | {_text(r["customer_name"]) for r in src["tasks"]}
     names.discard("")
     profiles = []
     for name in sorted(names):
         r, c = rep.get(name, {}), crm.get(name, {})
+        t = task_data.get(name, {"people": {}, "lines": {}})
+        # 维保以任务表为准；任务表里没有这条产品线的，用维保总览补
+        maintenance = list(t["lines"].values()) + [m for m in lines.get(name, []) if m["line"] not in t["lines"]]
+        environments = _merge_people(envs.get(name, []), t["people"])
         profiles.append(CustomerProfile(
             name=name[:100], companies=_split(r.get("cus_company")) or None,
             level=_cut(r.get("vip_level"), 20), industry=_cut(r.get("cus_industry"), 100),
             sales=_cut(_text(r.get("sale_name")) or _text(c.get("sale_name")), 60),
             purchased=_split(r.get("purchased_sku")) or None,
             business_status=_cut(c.get("bus_status"), 20),
-            maintenance=sorted(lines.get(name, []), key=lambda x: (x["line"] != "BI", x["line"])) or None,
-            environments=envs.get(name) or None, cluster_type=cluster.get(name), synced_at=now))
+            maintenance=sorted(maintenance, key=lambda x: (x["line"] != "BI", x["line"])) or None,
+            environments=environments or None, cluster_type=cluster.get(name), synced_at=now))
     return profiles
 
 
@@ -443,13 +551,18 @@ def group_lines(name: str | None) -> set[str]:
 
 
 def alerts(profile: CustomerProfile | None, lines: set[str]) -> list[str]:
-    """只给内部看的提醒：这个群对应产品线的维保过期或流失。"""
+    """只给内部看的提醒：这个群对应产品线的维保过期或流失（任务表里没有进行中的服务任务）。"""
     if profile is None:
         return []
     out = []
     relevant = [m for m in profile.maintenance or [] if not lines or m["line"] in lines]
     for m in relevant:
-        if m.get("status") in BAD_MAINTENANCE:
+        if m.get("status") not in BAD_MAINTENANCE:
+            continue
+        if m.get("source") == SOURCE_TASKS:
+            when = f"，最后一个任务 {m['expire']} 到期" if m.get("expire") else ""
+            out.append(f"{m['label']}维保过期：任务表里没有进行中的服务任务{when}")
+        else:
             out.append(f"{m['label']}维保{m['status']}")
     if not relevant and profile.business_status in BAD_BUSINESS:
         out.append(f"商务状态：{profile.business_status}")
@@ -532,6 +645,7 @@ def prompt_context(session: Session, channel: Channel, group_id: str) -> tuple[s
             lines += [f"- {e['product']}：{_env_text(e)}" for e in profile.environments]
         maint = [f"{m['label']} {m['status'] or '状态未知'}"
                  + (f"，最近到期 {m['next_expire'] or m['expire']}" if (m.get("next_expire") or m.get("expire")) else "")
+                 + (f"（{m['source']}）" if m.get("source") else "")
                  for m in profile.maintenance or []]
         if maint or profile.business_status:
             lines.append("维保：" + "；".join(maint + ([f"商务状态 {profile.business_status}"]
