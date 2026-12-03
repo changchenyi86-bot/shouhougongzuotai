@@ -24,7 +24,9 @@ class SendResult:
     warning: str | None = None  # 发出去了，但有没做到的（如有人没 @ 上），工作台会提示
     # 失败时：确定什么都没发出（一个发送键都没按过）。工作台可以放心换同组的别的号再发
     nothing_sent: bool = False
-    reason: str | None = None  # 失败的种类。group_not_found：这个号的企业微信里搜不到这个群
+    # 失败的种类。group_not_found：这个号的企业微信里搜不到这个群；
+    # wecom_unavailable：企业微信现在操作不了（被别的窗口挡住、搜索没反应），和在不在群里无关
+    reason: str | None = None
 
 
 @dataclass

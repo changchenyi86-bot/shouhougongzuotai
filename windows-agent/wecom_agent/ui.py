@@ -36,7 +36,9 @@ if sys.platform == "win32":
 
 SW_SHOW, SW_RESTORE = 5, 9
 SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
-GA_ROOTOWNER = 3
+GA_ROOT, GA_ROOTOWNER = 2, 3
+GWL_EXSTYLE, WS_EX_TOPMOST = -20, 0x0008
+COVER_RECHECK = 0.4  # 发现企业微信被挡住时，隔这么久再看一次（提示气泡之类一闪就没的窗口不算）
 MAIN_TITLE = "企业微信"
 CLIP_SENTINEL = "__wecom_agent_empty__"
 PASTE_SETTLE = 0.05  # 往剪贴板放好内容后稍等再粘贴，让系统里监听剪贴板的程序先读完
@@ -65,6 +67,26 @@ class UIError(Exception):
 
 class GroupNotFound(UIError):
     """这个号的企业微信里搜不到这个群（多半不在群里）。工作台会改派给群里的其他号。"""
+
+
+class WeComUnavailable(UIError):
+    """企业微信现在操作不了（被别的窗口挡住、搜索框没反应等），和这个号在不在群里无关。
+
+    工作台据此把这台发送电脑先当作不可用、改派给同组别的号，不会把这个号记成「不在群里」。
+    """
+
+
+class WindowBlocked(WeComUnavailable):
+    """企业微信被别的程序的窗口挡住了（真机上出现过：POPO 盖在企业微信上面，点击和打字都进了 POPO）。"""
+
+
+def failure_reason(exc: Exception) -> str | None:
+    """回报给工作台的失败种类。group_not_found：这个号搜不到这个群；wecom_unavailable：企业微信现在操作不了。"""
+    if isinstance(exc, GroupNotFound):
+        return "group_not_found"
+    if isinstance(exc, WeComUnavailable):
+        return "wecom_unavailable"
+    return None
 
 
 @dataclass
@@ -399,6 +421,45 @@ def _window_rect(hwnd: int) -> tuple[int, int, int, int]:
     return r.left, r.top, r.right - r.left, r.bottom - r.top
 
 
+def _process_name(pid: int) -> str:
+    try:
+        import psutil
+
+        name = psutil.Process(pid).name()
+    except Exception:  # noqa: BLE001
+        return "别的程序"
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def cover_at(win: Window, points: list[tuple[int, int]], topmost_only: bool = False) -> str | None:
+    """这几个屏幕位置上、最上面的窗口是不是企业微信自己的。是就返回 None；不是就返回挡住它的程序名。
+
+    只看「在最前面」不够：真机上 POPO 盖在企业微信上面，企业微信自己仍然算前台窗口，
+    点击和打字却都落进了 POPO。所以点之前看一下要点的位置上到底是谁的窗口。
+    topmost_only：只算设了置顶的窗口（平时检查状态用，普通窗口发送时会被企业微信盖过去）。
+    """
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    own = None
+    for x, y in points:
+        hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+        if not hwnd:
+            continue
+        root = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(root, ctypes.byref(pid))
+        if pid.value == win.pid:
+            continue
+        if topmost_only and not user32.GetWindowLongW(root, GWL_EXSTYLE) & WS_EX_TOPMOST:
+            continue
+        name = _process_name(pid.value)
+        own = own or _process_name(win.pid)
+        if name.lower() == own.lower():
+            continue  # 企业微信自己的另一个进程（如单独的小窗口），不算被挡住
+        return name
+    return None
+
+
 _placed: dict[int, tuple[int, int, int, int]] = {}  # 窗口上次摆好后实际停在哪（企业微信不一定接受指定的大小）
 
 
@@ -578,6 +639,7 @@ class WeComDriver:
         self._result_texts: list[str] = []
         self._result_lines: list[OcrLine] = []
         self._in_popup = False  # 这次的搜索结果是不是在搜索下拉面板里找的
+        self._search_moved = True  # 输入群名后搜索区有没有过变化
         self._pressed = False
         self._ever_pressed = False  # 这次发送有没有按过发送键（没按过 = 肯定什么都没发出去）
         self._win: Window | None = None  # 上次找到的企业微信主窗口
@@ -596,7 +658,13 @@ class WeComDriver:
         if desktop_locked():
             return False, "发送电脑的屏幕已锁定，无法操作企业微信（请设置为不锁屏）"
         win, detail = find_main_window(self.cfg)
-        return win is not None, detail
+        if win is None:
+            return False, detail
+        if win.visible and not user32.IsIconic(win.hwnd):
+            # 置顶的窗口发送时也会盖在企业微信上面，提前报出来，工作台就不会把消息派给这台
+            if who := cover_at(win, self._key_points(Rect(*_window_rect(win.hwnd))), topmost_only=True):
+                return False, f"企业微信被「{who}」的置顶窗口挡住了，发不了消息（请把{who}缩小或取消置顶）"
+        return True, detail
 
     # ---- 分步计时 ----
 
@@ -737,7 +805,26 @@ class WeComDriver:
             if win is None:
                 raise UIError(f"{detail}，未发送")
             self._win = win
-        return prepare_window(win, self.cfg)
+        rect = prepare_window(win, self.cfg)
+        self._ensure_front(rect)
+        return rect
+
+    def _key_points(self, rect: Rect) -> list[tuple[int, int]]:
+        """要点、要打字的几个位置：搜索框、输入框、聊天标题。"""
+        c = self.cfg
+        return [rect.point(c.search_x, c.search_y), rect.point(c.input_x, c.input_y),
+                rect.point((c.header_left + c.header_right) / 2, (c.header_top + c.header_bottom) / 2)]
+
+    def _ensure_front(self, rect: Rect, points: list[tuple[int, int]] | None = None) -> None:
+        """点击、粘贴之前确认这些位置上露出来的是企业微信，不是别的程序（不然字会打进别的程序里）。"""
+        points = points or self._key_points(rect)
+        who = cover_at(self._win, points)
+        if who:
+            time.sleep(COVER_RECHECK)
+            who = cover_at(self._win, points)
+        if who:
+            raise WindowBlocked(f"企业微信被「{who}」的窗口挡住了，未发送（请把{who}缩小或取消置顶，"
+                                "不要盖住企业微信；这台电脑有人在用时也会这样）")
 
     def _header_box(self, rect: Rect) -> tuple[int, int, int, int]:
         c = self.cfg
@@ -848,9 +935,11 @@ class WeComDriver:
         """
         deadline = time.monotonic() + self.cfg.search_wait
         last = None
+        self._search_moved = False  # 输入群名后搜索区有没有过任何变化（没有 = 搜索框根本没接到字）
         while True:
             time.sleep(0.08)
             view = self._search_view(rect)
+            self._search_moved = self._search_moved or self._view_differs(view, before)
             if last is not None and not self._view_differs(view, last) and self._view_differs(view, before):
                 break
             if time.monotonic() >= deadline:
@@ -866,6 +955,7 @@ class WeComDriver:
             if left > 0:
                 time.sleep(left)
             latest = self._search_view(rect)
+            self._search_moved = self._search_moved or self._view_differs(latest, before)
             if self._view_differs(latest, view):
                 view = latest
                 continue
@@ -877,6 +967,7 @@ class WeComDriver:
                 latest = self._search_view(rect)
             if not self._view_differs(latest, view):
                 break
+            self._search_moved = True
             view = latest
         self._mark("识别结果")
         if not self._in_popup and "没找到搜索面板，按整列找的结果" not in self._notes:
@@ -903,6 +994,11 @@ class WeComDriver:
         hits = self._settled_results(rect, name, before)
         if not hits:
             self._search_failed()
+            if not self._search_moved:
+                # 输入群名后搜索区一点变化都没有：搜索框没接到字（被挡住、弹了提示框、掉线或卡住），
+                # 不能据此说这个号不在群里
+                raise WeComUnavailable(f"在企业微信里搜索「{name}」没有任何反应（可能被别的窗口挡住、弹出了提示框、"
+                                       "掉线或卡住了），未发送。请到发送电脑上看一下企业微信")
             if cut := truncated_name(self._result_texts, name):
                 raise UIError(f"搜索结果里群名显示不全（只看到「{cut}」），无法确认是不是「{name}」，未发送。"
                               "请在发送电脑的 config.ini 里把 window_width 调大后重新校准")
@@ -1061,7 +1157,7 @@ class WeComDriver:
                       else str(exc).replace("未发送", "未撤回"))
             error = (f"已撤回：{'、'.join(done)}；" if done else "") + \
                     (f"未确认撤回：{'；'.join(failed)}；" if failed else "") + detail
-            return RecallResult(False, error, done, "group_not_found" if isinstance(exc, GroupNotFound) else None)
+            return RecallResult(False, error, done, failure_reason(exc))
         finally:
             self._mark("结束")
             if timing := self.timing():
@@ -1129,8 +1225,7 @@ class WeComDriver:
             shot = save_screen("failed")
             log.warning("未发送：%s（截图 %s）", exc, shot)
             prefix = f"已发出：{'、'.join(done)}；后面的没有发送。" if done else ""
-            return SendResult(False, prefix + str(exc), nothing_sent=self._nothing_sent(done),
-                              reason="group_not_found" if isinstance(exc, GroupNotFound) else None)
+            return SendResult(False, prefix + str(exc), nothing_sent=self._nothing_sent(done), reason=failure_reason(exc))
         except self.gui.FailSafeException:
             return SendResult(False, "发送被人工中止（鼠标移到了屏幕角落），请到群里确认是否已发出")
         except Exception as exc:  # noqa: BLE001  程序自身出错（如剪贴板写入失败）
@@ -1180,6 +1275,7 @@ class WeComDriver:
                 self.clip.set_image(path)
             else:
                 self.clip.set_files([path])
+            self._ensure_front(rect, [(ix, iy)])
             self.gui.click(ix, iy)
             time.sleep(0.1)
             # 核对：输入框里有东西了
@@ -1196,6 +1292,7 @@ class WeComDriver:
 
         if not content:
             return
+        self._ensure_front(rect, [(ix, iy)])  # 粘贴前确认输入框上面没有别的程序的窗口
         # 核对 1：回复确实进了输入框（而不是别处）
         if at:
             self._fill_with_mentions(rect, content, at, ix, iy)

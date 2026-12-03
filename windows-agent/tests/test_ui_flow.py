@@ -53,6 +53,8 @@ class FakeChat:
         self.recall_menu = None
         self.recall_clicks = []
         self.recall_order = []
+        self.cover = None  # 盖在企业微信上面的别的程序（如 "POPO"）；None = 没有被挡住
+        self.search_dead = False  # 搜索框点了没反应（如弹了提示框、卡住）
 
     # 鼠标键盘
     def click(self, x, y):
@@ -80,7 +82,7 @@ class FakeChat:
                     return
             self.at_query = None
         if (x, y) == RECT.point(CFG.search_x, CFG.search_y):
-            self.focus = "search"
+            self.focus = None if self.search_dead else "search"
         elif (x, y) == RECT.point(CFG.input_x, CFG.input_y):
             self.focus = "input"
         else:
@@ -246,6 +248,7 @@ def chat(monkeypatch, request):
     clock = [0.0]
     monkeypatch.setattr(ui, "desktop_locked", lambda: False)
     monkeypatch.setattr(ui, "find_main_window", lambda cfg: (types.SimpleNamespace(pid=1, hwnd=1), "ok"))
+    monkeypatch.setattr(ui, "cover_at", lambda win, points, topmost_only=False: fake.cover)
     monkeypatch.setattr(ui, "type_unicode", fake.type)
     # 真机上成员列表外面套着画阴影的窗口：打 @ 后多出来两个窗口，合起来的范围是成员列表
     shadow = (fake.at_box[0] - 10, fake.at_box[3], fake.at_box[2] + 10, fake.at_box[3] + 10)
@@ -489,6 +492,67 @@ def test_group_not_found(chat):
     assert not r.ok and "搜不到" in r.error and chat.sent == []
     # 工作台据此记下这个号不在这个群里，并放心改派给群里的别的号
     assert r.reason == "group_not_found" and r.nothing_sent
+
+
+def test_window_covered_by_other_program_types_nothing(chat):
+    # 真机上出现过：POPO 盖在企业微信上面，群名被打进了 POPO 的输入框，又被报成「搜不到群」
+    chat.cover = "POPO"
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and "POPO" in r.error and "挡住" in r.error
+    assert chat.focus is None and chat.search == "" and chat.sent == []  # 一个字都没打
+    # 不是「不在群里」：工作台先把这台当作不可用、换同组别的号，不记成不在群里
+    assert r.reason == "wecom_unavailable" and r.nothing_sent
+
+
+def test_window_covered_just_before_paste(chat, monkeypatch):
+    calls = []
+
+    def cover_at(win, points, topmost_only=False):
+        calls.append(points)
+        return "POPO" if len(calls) > 1 else None  # 打开群以后才被盖住
+
+    monkeypatch.setattr(ui, "cover_at", cover_at)
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and "POPO" in r.error and r.reason == "wecom_unavailable" and r.nothing_sent
+    assert chat.inputs.get("某客户-有数项目群", "") == "" and chat.sent == []
+    assert calls[-1] == [RECT.point(CFG.input_x, CFG.input_y)]  # 粘贴前看的是输入框那个位置
+
+
+def test_cover_that_goes_away_is_ignored(chat, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ui, "cover_at", lambda win, points, topmost_only=False: None if seen.append(1) or len(seen) > 1 else "提示气泡")
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.ok, r.error
+
+
+def test_search_box_not_responding_is_not_group_not_found(chat):
+    chat.search_dead = True
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and "没有任何反应" in r.error and "搜不到" not in r.error
+    assert r.reason == "wecom_unavailable" and r.nothing_sent and chat.sent == []
+
+
+def test_recall_when_covered(chat):
+    chat.cover = "POPO"
+    result = recall_messages(chat, [{"kind": "文字", "value": "请清理缓存"}], "请清理缓存")
+    assert not result.ok and result.reason == "wecom_unavailable" and not chat.recall_clicks
+
+
+@pytest.mark.parametrize("cover, ready", [(None, True), ("POPO", False)])
+def test_status_reports_topmost_cover(monkeypatch, cover, ready):
+    win = types.SimpleNamespace(pid=1, hwnd=1, visible=True)
+    asked = []
+    monkeypatch.setattr(ui, "desktop_locked", lambda: False)
+    monkeypatch.setattr(ui, "find_main_window", lambda cfg: (win, "企业微信已就绪"))
+    monkeypatch.setattr(ui, "user32", types.SimpleNamespace(IsIconic=lambda h: False), raising=False)
+    monkeypatch.setattr(ui, "_window_rect", lambda hwnd: (0, 0, 1000, 800))
+    monkeypatch.setattr(ui, "cover_at", lambda w, points, topmost_only=False: asked.append(topmost_only) or cover)
+    driver = WeComDriver.__new__(WeComDriver)
+    driver.cfg = CFG
+    ok, detail = driver.status()
+    assert ok is ready and asked == [True]  # 平时只算置顶的窗口：普通窗口发送时会被企业微信盖过去
+    if not ready:
+        assert "POPO" in detail and "置顶" in detail
 
 
 def test_person_with_same_name_rejected(chat):

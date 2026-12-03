@@ -108,7 +108,8 @@ def test_safe_and_unsafe_failure(multi):
     assert _report(multi, task['id'], False, '可能已发出', agent='B').json()['status'] == 'failed'
 
 
-def test_group_not_found(multi):
+def test_group_not_found(multi, monkeypatch):
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: set())  # 查不到成员名单时，以发送程序的回报为准
     assert send(multi)[0].status_code == 200
     task = _claim(multi, 'A')['task']
     result = multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
@@ -119,6 +120,54 @@ def test_group_not_found(multi):
         assert row.member is False and row.source == 'not_found'
     assert _claim(multi, 'B')['task']['id'] == task['id']
     assert send(multi, 2)[0].json()['suggestion']['send_agent'] == 'B'
+
+
+def _members(c):
+    accounts = c.get('/api/send/route', params={'channel': 'wecom', 'group_id': GROUP['group_id']}).json()['accounts']
+    return {a['agent_id']: a['member'] for a in accounts}
+
+
+def test_not_found_overruled_by_directory_or_later_message(multi, monkeypatch):
+    # 12-03 真机：POPO 挡住了企业微信，没搜到群，被记成「不在群里」，之后这个群一直派不到这个号
+    assert send(multi)[0].status_code == 200
+    task = _claim(multi, 'A')['task']
+    multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+               json={'agent_id': 'A', 'ok': False, 'nothing_sent': True, 'reason': 'group_not_found'})
+    assert _claim(multi, 'B')['task']['id'] == task['id']
+    # 企业微信的成员名单里有这个号：仍然算在群里
+    assert _members(multi)['A'] is True
+    offline('B')
+    assert send(multi, 2)[0].json()['suggestion']['send_agent'] == 'A'
+    # 名单里没有、之后也没在群里说过话：不算
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args: set())
+    assert _members(multi)['A'] is False
+    # 之后会话存档里这个号在群里说话了：又算在群里
+    later = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
+    assert multi.post('/api/messages', json={**GROUP, 'external_id': 'spoke', 'sent_at': later, 'sender_id': 'userA',
+                                             'sender_name': '客服甲', 'content': '我来看一下'}).status_code == 201
+    assert _members(multi)['A'] is True
+
+
+def test_wecom_unavailable_switches_agent_without_marking_not_member(multi):
+    bi = team(multi, 'BI组'); my_team(bi)
+    assign(multi, 'A', bi); assign(multi, 'B', bi)
+    assert send(multi)[0].status_code == 200
+    task = _claim(multi, 'A')['task']
+    error = '企业微信被「POPO」的窗口挡住了，未发送'
+    r = multi.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                   json={'agent_id': 'A', 'ok': False, 'nothing_sent': True, 'reason': 'wecom_unavailable', 'error': error})
+    assert r.json()['status'] == 'queued'
+    assert _claim(multi, 'B')['task']['id'] == task['id']
+    with db.SessionLocal() as s:
+        assert s.get(SendMembership, (Channel.WECOM, GROUP['group_id'], 'A')) is None
+    # 工作台马上把 A 显示成不可用（不等下一次心跳），新的回复派给 B
+    a = next(a for a in multi.get('/api/send/status').json()['agents'] if a['agent_id'] == 'A')
+    assert a['wecom_ready'] is False and 'POPO' in a['detail']
+    assert send(multi, 2)[0].json()['suggestion']['send_agent'] == 'B'
+    # A 的发送程序下一次心跳报好了，就恢复
+    _online(multi, agent='A')
+    a = next(a for a in multi.get('/api/send/status').json()['agents'] if a['agent_id'] == 'A')
+    assert a['wecom_ready'] is True
 
 
 def test_learn_and_admin_override(multi, monkeypatch):
