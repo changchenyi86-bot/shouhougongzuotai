@@ -370,15 +370,16 @@ def _ops_setup(client, monkeypatch, members):
         s.add(SendAgent(agent_id="客服电脑2", account_id="pingtai", account_source="admin",
                         team_id=__import__("uuid").UUID(r.json()["id"]), takes_groups=True))
         s.add(SendAgent(agent_id="客服电脑1", account_id="xiaoyi", account_source="admin",
-                        team_id=__import__("uuid").UUID(_teams(client)["BI 组"])))
+                        team_id=__import__("uuid").UUID(_teams(client)["BI 组"]), takes_groups=True))
         s.commit()
     monkeypatch.setattr(send_queue, "_directory_member_ids", lambda channel, group, fresh=False: members.get(group, set()))
 
 
 def test_dedicated_account_groups_go_to_its_team(client, monkeypatch):
-    """平台-小数所在的群，新会话分给中台运维组；BI 群里同时有数帆小易的照旧给 BI 组。"""
+    """按号分：平台-小数所在的群给中台运维组，数帆小易所在的群给 BI 组；两个号都在的按群名先写的产品线。"""
     monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
-    _ops_setup(client, monkeypatch, {"wrOps": {"pingtai"}, "wrBI": {"pingtai", "xiaoyi"}, "wrBD2": {"pingtai", "xiaoyi"}})
+    _ops_setup(client, monkeypatch, {"wrOps": {"pingtai"}, "wrBI": {"pingtai", "xiaoyi"}, "wrBD2": {"pingtai", "xiaoyi"},
+                                     "wrYi": {"xiaoyi"}, "wrT": {"pingtai", "xiaoyi"}})
     ts, _ = _member(client, "华柄印", "中台组")
     jy, _ = _member(client, "姜瑜", "BI 组")
     _member(client, "张鸿运", "中台运维组", online=False)
@@ -387,9 +388,14 @@ def test_dedicated_account_groups_go_to_its_team(client, monkeypatch):
     _named_msg(client, "wrOps", "某证券-网易-BD-支持")
     assert _assignee(client, "wrOps") == "李凌威"  # 在线的运维
     _named_msg(client, "wrBI", "某银行-网易-BI-支持")
-    assert _assignee(client, "wrBI") == "姜瑜"  # BI 群里也有数帆小易：照旧按产品线
-    _named_msg(client, "wrBD2", "某基金-网易-BD-支持")
-    assert _assignee(client, "wrBD2") == "李凌威"  # 中台的群，两个号都在：归运维
+    assert _assignee(client, "wrBI") == "姜瑜"  # 两个号都在、BI 写在前：归 BI 组
+    _named_msg(client, "wrBD2", "某基金-网易-BD&BI-支持")
+    assert _assignee(client, "wrBD2") == "李凌威"  # 两个号都在、BD 写在前：归运维
+    _named_msg(client, "wrT", "测试1群-外部客户两个员工账号")
+    assert _assignee(client, "wrT") == "姜瑜"  # 两个号都在、看不出产品线：归 BI 组
+    _owner(client, "wrYi", ts)
+    _named_msg(client, "wrYi", "某券商-网易-BD-支持")
+    assert _assignee(client, "wrYi") == "姜瑜"  # 只有数帆小易：给 BI 组，不看负责人是中台技术支持
     # 没有小数的中台群、没有负责人：照旧给中台技术支持，不给运维
     _named_msg(client, "wrBD3", "某信托-网易-BD-支持")
     assert _assignee(client, "wrBD3") == "华柄印"

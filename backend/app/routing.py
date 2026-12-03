@@ -9,7 +9,7 @@
   组里没有技术支持就等管理员分配。管理员手动把会话转给自己不受影响。
 - 专用发送号所在的群（发送号设置里勾了「它所在的群归本组」，如中台运维的平台-小数）：新会话分给那个号所属的组——
   负责人在这个组就照上面的规则；不在，就给这个组在线、手上最少的人，都不在线先等着。
-  例外：群名看得出是 BI 群、而群里也有别的发送号（如数帆小易）时，照旧按负责人和产品线分。
+  几个组的号都在同一个群时，按群名先写的产品线：数据中台在前的归运维这类组，BI 在前或看不出的归 BI 组。
   运维组只通过专用发送号接群，没有负责人的群不分给运维组。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
@@ -101,23 +101,26 @@ def _pick_without_owner(session: Session, channel: Channel, group_id: str) -> St
 
 
 def account_team(session: Session, channel: Channel, group_id: str) -> Team | None:
-    """群里有专用发送号（勾了「它所在的群归本组」）时，这个群的新会话归它所属的组；没有返回 None。
+    """按群里的发送号定这个群的新会话归哪个组：勾了「所在群归本组」的号在群里，就归它所属的组；没有返回 None。
 
-    群名看得出是 BI 群、群里又有别的发送号（如数帆小易）时不算：那是 BI 的群，运维的号只是也在里面。
+    几个组的号都在同一个群（如 BI 的数帆小易和中台运维的平台-小数）时，按群名先写的产品线：
+    数据中台在前的归不是 BI 的那个组，BI 在前或看不出的归 BI 组。
     """
     from app import knowledge_owners
 
     agents = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
                                                           SendAgent.team_id.is_not(None))))
-    mine = [a for a in agents if send_queue.membership(session, channel, group_id, a, fresh=False) is True]
-    if not mine:
+    teams = {a.team_id for a in agents
+             if send_queue.membership(session, channel, group_id, a, fresh=False) is True}
+    if not teams:
         return None
+    candidates = [t for t in (session.get(Team, tid) for tid in teams) if t is not None]
+    if len(candidates) == 1:
+        return candidates[0]
     line = _line_team(session, channel, group_id)
-    if line is not None and knowledge_owners.line_of_team(line) == "bi":
-        others = [a for a in send_queue.known_agents(session) if not a.takes_groups]
-        if any(send_queue.membership(session, channel, group_id, a, fresh=False) is True for a in others):
-            return None
-    return session.get(Team, mine[0].team_id)
+    want_bi = line is None or knowledge_owners.line_of_team(line) != "ed"
+    candidates.sort(key=lambda t: (want_bi != (knowledge_owners.line_of_team(t) == "bi"), t.sort, t.name))
+    return candidates[0]
 
 
 def _pick_in_team(session: Session, team: Team) -> Staff | None:
