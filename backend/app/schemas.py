@@ -234,6 +234,12 @@ class ResendIn(BaseModel):
     agent_id: str | None = Field(default=None, max_length=64)
 
 
+class EditSentIn(BaseModel):
+    """直接改已发出的消息（钉钉「重新编辑」）：改后的文字和里面要 @ 的人。"""
+    content: str = Field(min_length=1, max_length=5000)
+    mentions: list[MentionIn] = Field(default=[], max_length=20)
+
+
 class FeishuStatusOut(BaseModel):
     enabled: bool
     ready: bool
@@ -444,6 +450,9 @@ class SendTaskOut(BaseModel):
     landed: bool = False
     quote: QuoteOut | None = Field(default=None, description="引用回复的那条群消息")
     quote_mode: str | None = Field(default=None, description="native 渠道里的真引用 / text 在开头写明引用的话；还没发出时为空")
+    can_edit: bool = Field(default=False, description="能在渠道里直接改这条（目前只有钉钉文字消息）")
+    edited_at: datetime | None = None
+    edited_by: str | None = None
 
 
 class ConversationEndOut(BaseModel):

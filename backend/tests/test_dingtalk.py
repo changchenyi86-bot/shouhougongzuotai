@@ -32,6 +32,9 @@ class FakeDws:
     def send_status(self, tid): return {'status': 'pending' if self.pending else 'sent', 'message_id': None if self.pending else 'sent' + tid}
     def recall(self, cid, mid):
         if mid == self.recall_fail: raise ValueError('撤回失败')
+    def edit_text(self, cid, mid, text, ids):
+        self.calls.append(('edit', cid, mid, text, ids))
+        if self.fail == 'edit': raise DwsError('消息超过可编辑时间')
 
 
 @pytest.fixture
@@ -653,3 +656,44 @@ def test_colleagues_in_dingtalk_by_name(ding, client):
         assert adapter.is_customer(s.scalar(select(Message).where(Message.external_id == 'l1')))
     # 企业微信不按同名算
     assert colleagues.staff_namesake(Channel.WECOM, '林涛') is None
+
+
+def test_edit_sent_message(ding, client):
+    # 12-04 用户要的「修改」：像钉钉客户端的「重新编辑」，直接改群里那条，不撤回重发
+    with db.SessionLocal() as s:
+        sync.receive(s, event())
+        task = send_queue.enqueue(s, Channel.DINGTALK, 'c1', '@王工 您好\n稍等', [], '李四', None,
+                                  [{'name': '王工', 'user_id': 'customer'}])
+        tid = task.id; s.commit()
+    sending.send(tid)
+    out = client.get('/api/conversation', params={'channel': 'dingtalk', 'group_id': 'c1'}).json()['outbox']
+    assert [t['can_edit'] for t in out if t['id'] == str(tid)] == [True]
+
+    ding.calls.clear()
+    r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '@王工 您好\n已经处理好了',
+                                                        'mentions': [{'name': '王工', 'user_id': 'customer'}]})
+    assert r.status_code == 200, r.text
+    assert r.json()['edited_by'] == '李四' and r.json()['content'] == '@王工 您好\n已经处理好了' and r.json()['can_edit']
+    assert ding.calls == [('edit', 'c1', 'sent1', '<@customer> 您好  \n已经处理好了', ['customer'])]
+    with db.SessionLocal() as s:
+        msg = s.scalar(select(Message).where(Message.external_id == 'sent1'))
+        assert msg.content == '@王工 您好\n已经处理好了' and msg.raw['edited_by'] == '李四'
+        assert send_queue.landed(s, [s.get(SendTask, tid)])[tid].complete
+
+    # 钉钉没改成：原样不动，报原因
+    ding.fail = 'edit'
+    r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '再改一次'})
+    assert r.status_code == 409 and '没改成' in r.json()['detail']
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, tid).content == '@王工 您好\n已经处理好了'
+    ding.fail = None
+    # 「@名字」被删掉了却还带着 @ 的人：报错
+    r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '好的', 'mentions': [{'name': '王工', 'user_id': 'customer'}]})
+    assert r.status_code == 422
+    # 引用回复（钉钉按纯文本发）和撤回过的改不了
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid); task.quote_mode = 'native'; s.commit()
+        assert sending.edit_block(task) and '引用' in sending.edit_block(task)
+        task.quote_mode, task.recall_status = None, 'recalled'; s.commit()
+    r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '再改'})
+    assert r.status_code == 409 and '撤回' in r.json()['detail']

@@ -15,6 +15,7 @@ import {
   fetchUpdates,
   fetchStaff,
   markNotColleague,
+  editSentTask,
   recallTask,
   reopen,
   resendTask,
@@ -23,6 +24,7 @@ import {
   setGroupName,
   type Attachment,
   type Channel,
+  type MentionRef,
   type ConversationEnd,
   type ConversationStart,
   type CustomerCard as CustomerCardData,
@@ -402,6 +404,53 @@ function RecallConfirm({
   );
 }
 
+/** 发出后直接改过：谁、几点改的 */
+function EditedTag({ task }: { task: SendTask }) {
+  if (!task.edited_at) return null;
+  return (
+    <span className="badge" title="在钉钉里直接改了原消息，群里看到的是改后的内容">
+      已修改（{task.edited_by ? `${task.edited_by} ` : ""}{hm(task.edited_at)}）
+    </span>
+  );
+}
+
+/** 直接改已发出的消息（钉钉的「重新编辑」）：改好保存，群里那条就地改掉，不撤回重发 */
+function EditSent({
+  channel,
+  task,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  channel: Channel;
+  task: SendTask;
+  busy: boolean;
+  onSave: (text: string) => Promise<boolean>;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState(task.content);
+  const changedText = text.trim() !== "" && text.trim() !== task.content.trim();
+  return (
+    <div className="confirm-send edit-sent" ref={reveal}>
+      <textarea
+        autoFocus
+        value={text}
+        rows={Math.min(8, Math.max(2, text.split("\n").length))}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <small className="confirm-note">
+        保存后{CHANNEL_LABEL[channel]}群里的原消息会直接改成新内容，不撤回、不重发。图片和文件改不了。
+      </small>
+      <div className="edit-sent-actions">
+        <button className="primary" disabled={busy || !changedText} onClick={async () => (await onSave(text)) && onCancel()}>
+          保存修改
+        </button>
+        <button disabled={busy} onClick={onCancel}>取消</button>
+      </div>
+    </div>
+  );
+}
+
 /** 工作台发出、已在聊天记录里认出来的消息：显示在那条消息下面——谁发的、撤回 */
 function SentFooter({
   channel,
@@ -411,6 +460,7 @@ function SentFooter({
   messageRecalled,
   onAction,
   onReedit,
+  onEdit,
 }: {
   channel: Channel;
   task: SendTask;
@@ -420,14 +470,21 @@ function SentFooter({
   messageRecalled: boolean;
   onAction: (kind: TaskAction) => Promise<ConfirmAgentError | void>;
   onReedit: () => void;
+  /** 直接改群里那条（钉钉），改成了返回 true */
+  onEdit: (text: string) => Promise<boolean>;
 }) {
   const [ask, setAsk] = useState(false);
+  const [editing, setEditing] = useState(false);
   const r = useRecall(task, canRecall);
   return (
     <>
       <div className="outbox-status sent-footer">
         <span className="sent-by">由 {task.created_by ?? "工作台"} 在工作台发出</span>
+        <EditedTag task={task} />
         <RecallBadge task={task} hideRecalled={messageRecalled} />
+        {task.can_edit && canRecall && !messageRecalled && !editing && !ask && (
+          <button className="link" disabled={busy} onClick={() => setEditing(true)}>修改</button>
+        )}
         {r.open && !ask && (
           <button className="link" disabled={busy} onClick={() => setAsk(true)}>
             撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
@@ -442,6 +499,9 @@ function SentFooter({
         )}
         {task.warning && <span className="send-warn">{task.warning}</span>}
       </div>
+      {editing && (
+        <EditSent channel={channel} task={task} busy={busy} onSave={onEdit} onCancel={() => setEditing(false)} />
+      )}
       {ask && (
         <RecallConfirm
           channel={channel}
@@ -466,6 +526,7 @@ function OutboxBubble({
   canRecall,
   onAction,
   onReedit,
+  onEdit,
 }: {
   channel: Channel;
   task: SendTask;
@@ -476,8 +537,11 @@ function OutboxBubble({
   onAction: (kind: TaskAction, agentId?: string) => Promise<ConfirmAgentError | void>;
   /** 撤回后把内容放回输入框，改了再发 */
   onReedit: () => void;
+  /** 直接改群里那条（钉钉），改成了返回 true */
+  onEdit: (text: string) => Promise<boolean>;
 }) {
   const [recallAsk, setRecallAsk] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [alt, setAlt] = useState<ConfirmAgentError | null>(null);
   const by = task.agent_label;
   const r = useRecall(task, canRecall);
@@ -508,6 +572,10 @@ function OutboxBubble({
         {task.quote && <QuoteRef who={task.quote.sender_name} text={task.quote.summary} />}
         <div className="outbox-status">
           {recallBadge ?? status}
+          <EditedTag task={task} />
+          {task.can_edit && canRecall && !editing && !recallAsk && (
+            <button className="link" disabled={busy} onClick={() => setEditing(true)}>修改</button>
+          )}
           {r.open && !recallAsk && (
             <button className="link" disabled={busy} onClick={() => setRecallAsk(true)}>
               撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
@@ -545,6 +613,9 @@ function OutboxBubble({
             </>
           )}
         </div>
+        {editing && (
+          <EditSent channel={channel} task={task} busy={busy} onSave={onEdit} onCancel={() => setEditing(false)} />
+        )}
         {recallAsk && (
           <RecallConfirm
             channel={channel}
@@ -977,6 +1048,31 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     } catch (e) {
       if (e instanceof ConfirmAgentError) return e;
       notify(`操作失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 直接改已发出的钉钉消息：文字里还在的「@名字」照旧 @，删掉的就不 @ 了
+  const editTask = async (task: SendTask, text: string): Promise<boolean> => {
+    const content = text.trim();
+    const kept: MentionRef[] = [];
+    let pos = 0;
+    for (const m of task.mentions ?? []) {
+      const at = content.indexOf("@" + m.name, pos);
+      if (at < 0) continue;
+      kept.push(m);
+      pos = at + 1 + m.name.length;
+    }
+    setBusy(true);
+    try {
+      await editSentTask(task.id, content, kept);
+      notify("群里的原消息已改好");
+      changed();
+      return true;
+    } catch (e) {
+      notify(`修改失败：${(e as Error).message}`);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1502,6 +1598,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                                 messageRecalled={!!m.recalled_at}
                                 onAction={(k) => taskAction(t, k)}
                                 onReedit={() => reedit(t)}
+                                onEdit={(text) => editTask(t, text)}
                               />
                             );
                           })()}
@@ -1524,6 +1621,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       canRecall={admin || (!!t.created_by && t.created_by === me.name)}
                       onAction={(k, a) => taskAction(t, k, a)}
                       onReedit={() => reedit(t)}
+                      onEdit={(text) => editTask(t, text)}
                     />
                   ))}
               </div>

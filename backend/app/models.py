@@ -232,6 +232,9 @@ class SendTask(Base):
     quote_message_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL"), comment="引用回复的是哪条群消息")
     quote_mode: Mapped[str | None] = mapped_column(String(16))
+    # 发出后直接改了群里那条消息（钉钉「重新编辑」）：最后一次谁、什么时候改的
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    edited_by: Mapped[str | None] = mapped_column(String(64))
 
 
 class FeishuChat(Base):
