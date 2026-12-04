@@ -1034,3 +1034,48 @@ class EpJob(Base):
     response_base64: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(Text)
     elapsed_ms: Mapped[int | None] = mapped_column(Integer)
+
+
+class AlertState(Base):
+    """通道监控（app/monitor.py）每一项的当前状态：哪一项从什么时候起出问题、通知过几次。重启后接着用，不重复报。"""
+
+    __tablename__ = "alert_states"
+
+    key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    group: Mapped[str] = mapped_column(String(32), default="")
+    name: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(8), default="ok", comment="ok 正常 / bad 有问题 / off 没启用")
+    shown: Mapped[str | None] = mapped_column(String(8), comment="页面上显示的：ok / bad / off / idle（暂时看不出来）")
+    detail: Mapped[str | None] = mapped_column(Text)
+    since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="现在这个状态从什么时候开始")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="这次出问题最近一次发出泡泡的时间")
+    notify_count: Mapped[int] = mapped_column(Integer, default=0, comment="这次出问题已经通知了几次")
+    attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="泡泡发送失败时上次尝试的时间")
+
+
+class AlertSetting(Base):
+    """告警设置（接收人、持续多久才报、多久再提醒、不提醒的项、演练）：键值对，值是 JSON。"""
+
+    __tablename__ = "alert_settings"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[object | None] = mapped_column(JSON)
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class AlertEvent(Base):
+    """发出去的每一次告警（出问题、还没恢复、已恢复、测试），页面「最近的告警」用。"""
+
+    __tablename__ = "alert_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    kind: Mapped[str] = mapped_column(String(16), comment="problem / repeat / recovery / test")
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text, default="")
+    keys: Mapped[list | None] = mapped_column(JSON)
+    receivers: Mapped[list | None] = mapped_column(JSON)
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    error: Mapped[str | None] = mapped_column(Text)

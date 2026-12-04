@@ -205,6 +205,19 @@ class Settings(BaseSettings):
     popo_ticket_card_template: str = ""  # 工单专用卡片模板（变量 title/body/result/url/linkText，带「打开 EP 工单」按钮）；填了优先用它
     popo_email_domain: str = "corp.netease.com"  # 只填了邮箱前缀时补上的域名
 
+    # ---- 通道监控：各渠道、发送电脑、AI、定时任务出问题时，用上面的泡泡机器人私聊通知接收人（app/monitor.py） ----
+    monitor_enabled: bool = True
+    monitor_interval_seconds: int = 60  # 多久检查一次
+    # 下面三项是默认值，管理员在「团队设置 · 告警」里改了以页面为准
+    monitor_after_minutes: int = 5  # 持续多久才报（短暂抖一下不报）
+    monitor_repeat_minutes: int = 30  # 没恢复时多久再提醒一次，之后每次间隔加倍
+    monitor_repeat_max_minutes: int = 240  # 再提醒的间隔最长多少分钟
+    monitor_receivers: str = ""  # 默认接收人（公司邮箱，逗号分隔）
+    monitor_probe_minutes: int = 5  # 多久主动查一次售后数字人检索服务
+    monitor_wecom_quiet_minutes: int = 45  # 工作日 9:30–18:00 企业微信多久没进新消息算异常；0 不查
+    # 工作台对外地址（泡泡卡片上「打开工作台」按钮用，要 https）。留空时取单点登录回调地址的域名
+    public_url: str = ""
+
     # ---- 登录 ----
     login_days: int = 30  # 登录一次保持多少天
     cookie_secure: bool = False  # 部署到 https 后设为 true，Cookie 只走加密连接
@@ -262,6 +275,16 @@ class Settings(BaseSettings):
     def password_login(self) -> bool:
         """能不能用工作台账号密码登录：配了单点登录就只留网易账号登录，除非打开了应急开关。"""
         return self.password_login_enabled or not self.sso_enabled
+
+    @property
+    def site_url(self) -> str:
+        """工作台对外地址（不带末尾斜杠）：PUBLIC_URL，没填时取单点登录回调地址的域名。"""
+        if self.public_url.strip():
+            return self.public_url.strip().rstrip("/")
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(self.sso_redirect_uri.strip())
+        return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
     @property
     def wecom_archive_enabled(self) -> bool:

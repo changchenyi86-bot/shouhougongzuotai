@@ -40,6 +40,7 @@ const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 知识库: 
 function pageFromHash(): Page {
   if (location.hash === "#repurchase" || location.hash === "#renewal") return "运营看板";
   if (location.hash.startsWith("#tickets/")) return "工单";
+  if (location.hash.startsWith("#team/")) return "团队设置";
   return PAGES.find((p) => HASH[p] && HASH[p] === location.hash) ?? "会话";
 }
 

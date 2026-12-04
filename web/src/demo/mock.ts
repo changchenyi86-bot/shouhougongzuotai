@@ -33,6 +33,7 @@ import { handleOps } from "./opsMock";
 import { handleRepurchase } from "./repurchaseMock";
 import { MockHttpError } from "./httpError";
 import { handleTickets } from "./ticketMock";
+import { handleMonitor } from "./monitorMock";
 import { briefOf } from "../quoteText";
 
 const at = (h: number, m: number) => {
@@ -1511,6 +1512,11 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path.startsWith("eval/")) {
     const out = handleEval(path, method, data, query);
+    if (out !== undefined) return out;
+  }
+
+  if (path === "monitor" || path.startsWith("monitor/")) {
+    const out = handleMonitor(path, method, data);
     if (out !== undefined) return out;
   }
 

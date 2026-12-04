@@ -1393,3 +1393,60 @@ export const fetchOpsAnswers = (date: string) => call<Record<string, { text: str
 export const fetchOpsSync = () => call<SyncStatus>("/api/ops/support/sync");
 export const startOpsSync = () => post<SyncStatus>("/api/ops/support/sync");
 export const fetchOpsAssignments = () => call<AssignmentSnapshot>("/api/ops/support/assignments");
+
+// ---------- 团队设置 · 告警（通道监控） ----------
+
+/** ok 正常 / bad 出问题 / idle 暂时看不出来（比如最近没有调用） / off 没启用 */
+export type MonitorStatus = "ok" | "bad" | "idle" | "off";
+
+export interface MonitorItem {
+  key: string;
+  group: string;
+  name: string;
+  status: MonitorStatus;
+  detail: string | null;
+  since: string | null;
+  checked_at: string | null;
+  /** 这次出问题最近一次发出泡泡的时间，没通知过为空 */
+  notified_at: string | null;
+  notify_count: number;
+  muted: boolean;
+}
+
+export interface MonitorEvent {
+  id: number;
+  created_at: string;
+  kind: "problem" | "repeat" | "recovery" | "test";
+  title: string;
+  body: string;
+  receivers: string[];
+  ok: boolean;
+  error: string | null;
+}
+
+export interface MonitorOverview {
+  items: MonitorItem[];
+  checked_at: string | null;
+  check_error: string | null;
+  interval_seconds: number;
+  enabled: boolean;
+  receivers: string[];
+  people: { name: string; email: string }[];
+  after_minutes: number;
+  repeat_minutes: number;
+  repeat_max_minutes: number;
+  popo_ready: boolean;
+  link: string;
+  drill: { started: string; until: string; by: string } | null;
+  events: MonitorEvent[];
+}
+
+export const fetchMonitor = () => call<MonitorOverview>("/api/monitor");
+export const saveMonitorSettings = (body: { receivers?: string[]; after_minutes?: number; repeat_minutes?: number }) =>
+  call<MonitorOverview>("/api/monitor/settings", { method: "PUT", body: JSON.stringify(body) });
+export const muteMonitorItem = (key: string, muted: boolean) =>
+  call<MonitorOverview>(`/api/monitor/items/${encodeURIComponent(key)}/mute`, { method: "PUT", body: JSON.stringify({ muted }) });
+export const sendMonitorTest = () => post<MonitorOverview>("/api/monitor/test");
+export const startMonitorDrill = (minutes: number) => post<MonitorOverview>("/api/monitor/drill", { minutes });
+export const stopMonitorDrill = () => call<MonitorOverview>("/api/monitor/drill", { method: "DELETE" });
+export const checkMonitorNow = () => post<MonitorOverview>("/api/monitor/check");
