@@ -10,11 +10,13 @@ log = logging.getLogger(__name__)
 
 
 def _body(value):
+    """content 可能是 JSON 字符串；只有解析出对象或列表才算，客户只发一串数字（单号、手机号）、true 之类的照原文用。"""
     if isinstance(value, str):
         try:
-            return json.loads(value)
+            parsed = json.loads(value)
         except ValueError:
             return value
+        return parsed if isinstance(parsed, (dict, list)) else value
     return value
 
 
