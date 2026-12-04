@@ -628,3 +628,28 @@ def test_open_receive_skips_internal_groups(ding, monkeypatch):
         assert s.get(DingTalkChat, 'unknown-cid').external
         monkeypatch.setattr(settings, 'dingtalk_receive_chats', 'staff')
         assert sync.receive(s, event('s3', conversation_id='staff'))
+
+
+def test_colleagues_in_dingtalk_by_name(ding, client):
+    # 12-04 放开后：钉钉消息里没有企业，同事「BI支持-姜姜」「林涛」（工作台成员）被当成客户出了建议
+    from app import colleagues
+    assert client.post('/api/staff', json={'name': '林涛', 'username': 'lt', 'password': 'secret-123', 'role': 'support'}).status_code == 201
+    colleagues.refresh()
+    ding.members = lambda cid: {}
+    adapter = channels.ADAPTERS[Channel.DINGTALK]
+    with db.SessionLocal() as s:
+        assert sync.receive(s, {**event('j1', sender='jiang'), 'sender': 'BI支持-姜姜'})
+        assert sync.receive(s, {**event('l1', sender='lintao'), 'sender': '林涛'})
+        assert sync.receive(s, {**event('k1', sender='cust'), 'sender': '王工'})
+        msgs = {m.external_id: m for m in s.scalars(select(Message).where(Message.external_id.in_(['j1', 'l1', 'k1'])))}
+        assert not adapter.is_customer(msgs['j1']) and not adapter.is_customer(msgs['l1']) and adapter.is_customer(msgs['k1'])
+        assert {m.external_id for m in s.scalars(select(Message).join(Suggestion, Suggestion.message_id == Message.id))} == {'k1'}
+        added = colleagues.auto_mark(s)
+        assert sorted((a.name, a.reason) for a in added) == [
+            ('BI支持-姜姜', '名字里有「BI支持」'), ('林涛', '和工作台成员「林涛」同名（钉钉看不出发言人公司）')]
+    # 同名的客户：标「不是同事」就按客户处理
+    assert client.post('/api/colleague-accounts/not-colleague', json={'channel': 'dingtalk', 'sender_id': 'lintao'}).status_code == 200
+    with db.SessionLocal() as s:
+        assert adapter.is_customer(s.scalar(select(Message).where(Message.external_id == 'l1')))
+    # 企业微信不按同名算
+    assert colleagues.staff_namesake(Channel.WECOM, '林涛') is None

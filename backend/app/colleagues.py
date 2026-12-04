@@ -23,8 +23,8 @@ from app.models import (Channel, ColleagueAccount, CustomerGroupLink, GroupName,
 log = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 60
-# 自动认作同事：名字里带公司名的外部账号（客户不会这样起名），一说话就按我方处理
-AUTO_NAME_HINTS = ("网易", "数帆")
+# 自动认作同事：名字里带公司名或我方支持岗位前缀的外部账号（客户不会这样起名），一说话就按我方处理
+AUTO_NAME_HINTS = ("网易", "数帆", "BI支持", "BD支持")
 # 自动认作同事：在这么多家不同客户的群里都说过话（客户一般只在自己公司的群里，集成商也很少跨这么多家）
 AUTO_MIN_CUSTOMERS = 5
 AUTO_BY = "自动识别"
@@ -35,6 +35,7 @@ MIN_GROUPS = 3
 _lock = threading.Lock()
 # (读取时间, 按同事处理的账号, 管理员认定不是同事的账号)
 _cache: tuple[float, frozenset[tuple[str, str]], frozenset[tuple[str, str]]] = (0.0, frozenset(), frozenset())
+_staff_cache: tuple[float, frozenset[str]] = (0.0, frozenset())
 
 
 def _key(channel, sender_id: str) -> tuple[str, str]:
@@ -58,9 +59,10 @@ def _load(session: Session | None = None) -> tuple[frozenset[tuple[str, str]], f
 
 
 def refresh() -> None:
-    global _cache
+    global _cache, _staff_cache
     with _lock:
         _cache = (time.monotonic(), *_load())
+        _staff_cache = (0.0, _staff_cache[1])  # 成员姓名下次用到时重读
 
 
 def _lists() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
@@ -77,13 +79,44 @@ def name_hint(name: str | None, hints: tuple[str, ...] = AUTO_NAME_HINTS) -> str
     return next((h for h in hints if h in (name or "")), None)
 
 
+def _staff_names(session: Session) -> frozenset[str]:
+    from app.models import Staff
+
+    return frozenset(n.strip() for n in session.scalars(select(Staff.name)) if n and n.strip() and n.strip() != "admin")
+
+
+def staff_names() -> frozenset[str]:
+    """工作台成员的姓名（缓存，每分钟重读）。"""
+    global _staff_cache
+    if time.monotonic() - _staff_cache[0] > REFRESH_SECONDS:
+        from app import db
+
+        try:
+            with db.SessionLocal() as s:
+                _staff_cache = (time.monotonic(), _staff_names(s))
+        except Exception:  # noqa: BLE001  数据库暂时连不上时沿用上次的
+            _staff_cache = (time.monotonic(), _staff_cache[1])
+    return _staff_cache[1]
+
+
+def staff_namesake(channel, name: str | None, staff: frozenset[str] | None = None) -> str | None:
+    """钉钉消息里没有发言人的企业，看不出是不是同事；显示名和工作台成员姓名一字不差的，按同事处理。
+
+    同名的客户可以在会话页标「不是同事」改回来。企业微信、飞书有企业信息，不用这条。
+    """
+    if Channel(channel) != Channel.DINGTALK or not name:
+        return None
+    name = name.strip()
+    return name if name in (staff_names() if staff is None else staff) else None
+
+
 def is_colleague(channel, sender_id: str, name: str | None = None) -> bool:
-    """外部账号是不是我们的同事：管理员的认定优先，其次是名单，再看名字里有没有公司名。"""
+    """外部账号是不是我们的同事：管理员的认定优先，其次是名单，再看名字里有没有公司名、钉钉里是不是和工作台成员同名。"""
     yes, no = _lists()
     key = _key(channel, sender_id)
     if key in no:
         return False
-    return key in yes or name_hint(name) is not None
+    return key in yes or name_hint(name) is not None or staff_namesake(channel, name) is not None
 
 
 def close_open_suggestions(session: Session, channel: Channel, sender_id: str, who: str) -> int:
@@ -163,10 +196,13 @@ def _external_senders(session: Session, skip: set[tuple[str, str]]) -> list[dict
     return out
 
 
-def auto_reason(sender: dict) -> str | None:
+def auto_reason(sender: dict, staff: frozenset[str] = frozenset()) -> str | None:
     hint = name_hint(sender["name"])
     if hint:
         return f"名字里有「{hint}」"
+    same = staff_namesake(sender["channel"], sender["name"], staff)
+    if same:
+        return f"和工作台成员「{same}」同名（钉钉看不出发言人公司）"
     if sender["customers"] >= AUTO_MIN_CUSTOMERS:
         return f"在 {sender['customers']} 家客户的群里说过话"
     return None
@@ -176,9 +212,10 @@ def auto_mark(session: Session) -> list[ColleagueAccount]:
     """自动认出同事的个人微信，加进名单（来源记为自动识别），他们以前被当成客户、还没处理的建议一起结束。
     管理员认定过的（是或不是同事）不动。"""
     yes, no = _load(session)
+    staff = _staff_names(session)
     added = []
     for s in _external_senders(session, set(yes | no)):
-        reason = auto_reason(s)
+        reason = auto_reason(s, staff)
         if not reason:
             continue
         acc = ColleagueAccount(channel=Channel(s["channel"]), sender_id=s["sender_id"], name=(s["name"] or "")[:128],
@@ -197,9 +234,10 @@ def candidates(session: Session, limit: int = 50) -> list[dict]:
     """可能是同事、要管理员确认的外部账号：显示名带「技术支持」等，或在好几个客户群里说过话。
     已在名单上的（含认定不是同事的）、够自动识别条件的不列。"""
     yes, no = _load(session)
+    staff = _staff_names(session)
     out = []
     for s in _external_senders(session, set(yes | no)):
-        if auto_reason(s):
+        if auto_reason(s, staff):
             continue
         hint = name_hint(s["name"], NAME_HINTS)
         if hint is None and s["groups"] < MIN_GROUPS:

@@ -78,6 +78,7 @@ def client(monkeypatch, fake_llm):
     from app import colleagues
 
     monkeypatch.setattr(colleagues, "_cache", (0.0, frozenset(), frozenset()))  # 每个用例重新读同事名单
+    monkeypatch.setattr(colleagues, "_staff_cache", (0.0, frozenset()))
     monkeypatch.setattr(settings, "colleague_auto_minutes", 0)  # 自动识别同事由用例自己调
     # 建议生成改为同步执行，便于断言
     monkeypatch.setattr(worker, "submit", lambda fn, *args: fn(*args))
