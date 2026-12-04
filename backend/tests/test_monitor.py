@@ -346,7 +346,32 @@ def test_watchdog_reports_backend_down_and_recovery(env, monkeypatch):
     assert dog.tick() == [("recovery", "backend")]
     assert sent[-1]["title"] == "【工作台恢复】工作台后台已恢复"
     with db.SessionLocal() as session:
-        assert [e.kind for e in session.query(AlertEvent).order_by(AlertEvent.id)] == ["problem", "problem", "recovery"]
+        assert [e.kind for e in session.query(AlertEvent).order_by(AlertEvent.id)] == ["problem", "repeat", "recovery"]
+
+
+def test_watchdog_retries_failed_popo_every_few_minutes(env, monkeypatch):
+    """泡泡没发出去：隔 5 分钟再试，不每分钟记一条；发出去之后恢复照常报。"""
+    import httpx
+
+    from app import watchdog
+
+    clock, sent, state = env
+    monkeypatch.setattr(watchdog, "now", clock)
+    dog = watchdog.Watchdog(engine=db.engine, http=httpx.Client(transport=httpx.MockTransport(
+        lambda r: (_ for _ in ()).throw(httpx.ConnectError("refused")))))
+    state["fail"] = True
+    assert dog.tick() == [] and dog.tick() == []
+    assert dog.tick() == [("problem", "backend")] and not sent
+    for _ in range(4):
+        clock.skip(minutes=1)
+        assert dog.tick() == []
+    state["fail"] = False
+    clock.skip(minutes=1)
+    assert dog.tick() == [("problem", "backend")] and len(sent) == 1
+    with db.SessionLocal() as session:
+        events = session.query(AlertEvent).order_by(AlertEvent.id).all()
+        assert [(e.kind, e.ok) for e in events] == [("problem", False), ("problem", True)]
+        assert "65612" in events[0].error
 
 
 def test_watchdog_notices_monitor_stopped(env, monkeypatch):

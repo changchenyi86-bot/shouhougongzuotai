@@ -152,16 +152,14 @@ def check_wecom(session: Session) -> list[Item]:
     return items
 
 
-QUIET_MINUTES = 45
-
-
 def _wecom_quiet(session: Session, archive: Item) -> Item:
     """工作日白天企业微信群消息一分钟好几条：拉取没报错、却半小时一条都没进来，多半是哪里悄悄断了。"""
     from app.models import Channel, Message
     from app.tickets import worktime
 
-    key, name = "wecom_quiet", f"工作时间 {QUIET_MINUTES} 分钟没进新消息"
-    if archive.state == "off":
+    quiet = settings.monitor_wecom_quiet_minutes
+    key, name = "wecom_quiet", f"工作时间 {quiet} 分钟没进新消息"
+    if archive.state == "off" or quiet <= 0:
         return Item(key, "企业微信", name, "off")
     local = now().astimezone(BEIJING)
     if not (worktime.is_workday(local.date(), settings.ticket_holidays, settings.ticket_workdays)
@@ -170,10 +168,10 @@ def _wecom_quiet(session: Session, archive: Item) -> Item:
     last = session.scalar(select(Message.sent_at).where(Message.channel == Channel.WECOM)
                           .order_by(Message.sent_at.desc()).limit(1))
     last = _aware(last)
-    if last is not None and now() - last >= timedelta(minutes=QUIET_MINUTES) and archive.state != "bad":
+    if last is not None and now() - last >= timedelta(minutes=quiet) and archive.state != "bad":
         return Item(key, "企业微信", name, "bad",
                     f"最近一条企业微信消息是 {_clock(last)}，平时工作时间一分钟就有好几条；拉取没报错，可能是会话存档那边没给数据",
-                    since=last + timedelta(minutes=QUIET_MINUTES))
+                    since=last + timedelta(minutes=quiet))
     return Item(key, "企业微信", name, "ok")
 
 

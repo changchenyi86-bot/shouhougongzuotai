@@ -29,6 +29,7 @@ INTERVAL = float(os.environ.get("WATCHDOG_INTERVAL_SECONDS", "60"))
 FAILS_NEEDED = int(os.environ.get("WATCHDOG_FAILS", "3"))
 MONITOR_STALE_MINUTES = float(os.environ.get("WATCHDOG_MONITOR_STALE_MINUTES", "6"))
 TIMEOUT = 15
+RETRY_SEND = timedelta(minutes=5)  # 泡泡没发出去时，隔多久再试
 
 CHECKS = {"backend": "工作台后台", "database": "工作台数据库", "monitor": "后台里的通道监控"}
 
@@ -51,7 +52,8 @@ class Watchdog:
         self.engine = engine or _engine()
         self.http = http or httpx.Client(timeout=TIMEOUT, trust_env=False)
         self.started = now()
-        self.state = {key: {"fails": 0, "since": None, "notified_at": None, "count": 0, "detail": None} for key in CHECKS}
+        self.state = {key: {"fails": 0, "since": None, "notified_at": None, "count": 0, "detail": None, "attempt_at": None}
+                      for key in CHECKS}
         self.receivers_cache: list[str] = []
 
     # ---- 三项检查：返回出问题的原因，正常返回 None ----
@@ -134,11 +136,13 @@ class Watchdog:
                 if s["notified_at"] is not None:
                     due.append(("recovery", key))
                     s["recovered_after"] = (t - s["since"]).total_seconds() if s["since"] else 0
-                s.update(fails=0, since=None, notified_at=None, count=0, detail=None)
+                s.update(fails=0, since=None, notified_at=None, count=0, detail=None, attempt_at=None)
                 continue
             s["fails"] += 1
             s["since"] = s["since"] or t
             s["detail"] = problem
+            if s["attempt_at"] is not None and t - s["attempt_at"] < RETRY_SEND:
+                continue  # 上次泡泡没发出去，隔几分钟再试，不每分钟记一条
             if s["notified_at"] is None and s["fails"] >= FAILS_NEEDED:
                 due.append(("problem", key))
             elif s["notified_at"] is not None and t - s["notified_at"] >= self.gap(s["count"]):
@@ -187,12 +191,16 @@ class Watchdog:
             errors.append("还没设接收人")
         log.warning("看门狗%s：%s（发给 %d 人%s）", "告警" if problems else "恢复", title, sent,
                     "；" + "；".join(errors) if errors else "")
-        if sent:
-            for kind, key in due:
-                if kind != "recovery":
-                    self.state[key]["notified_at"] = t
-                    self.state[key]["count"] += 1
-        self.record(title, body, to, sent > 0, "；".join(errors) or None, "problem" if problems else "recovery", t)
+        for kind, key in due:
+            if kind == "recovery":
+                continue
+            if sent:
+                self.state[key].update(notified_at=t, attempt_at=None)
+                self.state[key]["count"] += 1
+            else:
+                self.state[key]["attempt_at"] = t
+        kind = "recovery" if not problems else "repeat" if all(kd == "repeat" for kd, _ in due if kd != "recovery") else "problem"
+        self.record(title, body, to, sent > 0, "；".join(errors) or None, kind, t)
 
     def record(self, title, body, to, ok, error, kind, t) -> None:
         from app.models import AlertEvent
