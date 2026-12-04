@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app import answered, auth, customers, db, routing
+from app import answered, auth, customers, db, monitor, routing
 from app.ai import auto_review, converge, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
@@ -23,7 +23,7 @@ from app.config import settings
 from app.models import EvalCase, EvalRun, SyncCursor
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
-from app.api import repurchase, popo_relay, internal_ops, tickets, ep
+from app.api import repurchase, popo_relay, internal_ops, tickets, ep, monitor as monitor_api
 from app.renewals import api as renewals_api
 from app.ep import queue as ep_queue
 from app.db import init_db
@@ -43,8 +43,10 @@ async def _poll_wecom_archive() -> None:
             syncer = get_syncer()
             if syncer is not None:
                 await asyncio.to_thread(syncer.sync_once)
-        except Exception:  # noqa: BLE001  配置错误或网络问题时记录日志，稍后重试
+                monitor.note_ok("wecom_archive")
+        except Exception as exc:  # noqa: BLE001  配置错误或网络问题时记录日志，稍后重试
             log.exception("会话存档拉取失败")
+            monitor.note_error("wecom_archive", exc)
             wait = max(wait, ARCHIVE_RETRY_SECONDS)
         await asyncio.sleep(wait)
 
@@ -88,8 +90,10 @@ async def _auto_review() -> None:
         await asyncio.sleep(max(settings.auto_review_sweep_seconds, 30))
         try:
             await asyncio.to_thread(auto_review.sweep)
-        except Exception:  # noqa: BLE001  数据库连不上等，下一轮再试
+            monitor.note_ok("auto_review")
+        except Exception as exc:  # noqa: BLE001  数据库连不上等，下一轮再试
             log.exception("候选知识自动审核出错")
+            monitor.note_error("auto_review", exc)
 
 
 def _eval_schedule_once(now=None):
@@ -126,8 +130,10 @@ async def _eval_schedule():
     while True:
         try:
             await asyncio.to_thread(_eval_schedule_once)
-        except Exception:  # noqa: BLE001
+            monitor.note_ok("eval_schedule")
+        except Exception as exc:  # noqa: BLE001
             log.exception("滚动题库定时任务出错")
+            monitor.note_error("eval_schedule", exc)
         await asyncio.sleep(600)
 
 
@@ -136,8 +142,10 @@ async def _ticket_sweep() -> None:
         await asyncio.sleep(max(settings.ticket_sweep_seconds, 1))
         try:
             await asyncio.to_thread(ticket_sweep.sweep)
-        except Exception:
+            monitor.note_ok("ticket_sweep")
+        except Exception as exc:
             log.exception("工单巡检出错")
+            monitor.note_error("ticket_sweep", exc)
 
 
 async def _sync_customers() -> None:
@@ -145,8 +153,10 @@ async def _sync_customers() -> None:
     while True:
         try:
             await asyncio.to_thread(customers.sync_once)
-        except Exception:  # noqa: BLE001  源库连不上等，记日志，下一轮再试
+            monitor.note_ok("customers_sync")
+        except Exception as exc:  # noqa: BLE001  源库连不上等，记日志，下一轮再试
             log.exception("客户档案同步出错")
+            monitor.note_error("customers_sync", exc)
         await asyncio.sleep(max(settings.customer_sync_minutes, 5) * 60)
 
 
@@ -194,14 +204,18 @@ async def _route_waiting() -> None:
                 filled = await asyncio.to_thread(_fill_owners_once)
                 if filled:
                     log.info("按任务表给 %d 个新群补了群负责人", filled)
-            except Exception:  # noqa: BLE001  任务表连不上等，下一轮再试
+                monitor.note_ok("owners_fill")
+            except Exception as exc:  # noqa: BLE001  任务表连不上等，下一轮再试
                 log.exception("按任务表补群负责人出错")
+                monitor.note_error("owners_fill", exc)
         try:
             moved = await asyncio.to_thread(_assign_waiting_once)
             if moved:
                 log.info("分出去 %d 个等着的会话", moved)
-        except Exception:  # noqa: BLE001
+            monitor.note_ok("route_waiting")
+        except Exception as exc:  # noqa: BLE001
             log.exception("分配等着的会话出错")
+            monitor.note_error("route_waiting", exc)
         await asyncio.sleep(max(settings.waiting_assign_seconds, 10))
 
 
@@ -225,7 +239,7 @@ async def _auto_colleagues() -> None:
 
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
-    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues"):
+    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -290,6 +304,8 @@ async def lifespan(_: FastAPI):
     tasks.append(asyncio.create_task(_route_waiting()))
     if settings.colleague_auto_minutes > 0:
         tasks.append(asyncio.create_task(_auto_colleagues()))
+    if settings.monitor_enabled:
+        tasks.append(asyncio.create_task(monitor.loop()))
     yield
     for task in tasks:
         task.cancel()
@@ -339,6 +355,7 @@ app.include_router(popo_relay.router)
 app.include_router(internal_ops.router)
 app.include_router(sending.agent_router)
 app.include_router(ep.router)
+app.include_router(monitor_api.router)
 
 
 @app.get("/api/health")

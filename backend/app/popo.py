@@ -93,13 +93,13 @@ def _access_token(fresh: bool = False) -> str:
 
 
 def _message(title: str, body: str, footer: str, plain: str, last: str, url: str = "",
-             link_text: str = "") -> tuple[str, dict]:
+             link_text: str = "", prefix: str = "ticket") -> tuple[str, dict]:
     options = {"enableForward": True, "lastMessage": last[:60], "compatibleMessage": plain[:3000]}
     if settings.popo_ticket_card_template:
         # 工单专用模板：底部「打开 EP 工单」按钮用系统浏览器打开 url；url 为空时模板不显示按钮
         return "card", {
             "templateUuid": settings.popo_ticket_card_template,
-            "instanceUuid": f"ticket-{uuid.uuid4().hex[:20]}",
+            "instanceUuid": f"{prefix}-{uuid.uuid4().hex[:20]}",
             "publicVariableMap": {"title": title[:120], "body": body[:3000], "result": footer[:200],
                                   "url": url if url.startswith("https://") else "", "linkText": link_text[:40]},
             "options": options,
@@ -108,7 +108,7 @@ def _message(title: str, body: str, footer: str, plain: str, last: str, url: str
         return "text", {"content": plain[:3000]}
     return "card", {
         "templateUuid": settings.popo_card_template,
-        "instanceUuid": f"ticket-{uuid.uuid4().hex[:20]}",
+        "instanceUuid": f"{prefix}-{uuid.uuid4().hex[:20]}",
         # 模板里 state 不是 open 时不显示按钮，result 显示在卡片底部
         "publicVariableMap": {"title": title[:120], "body": body[:3000], "source": "", "options": [],
                               "cardNumber": "", "state": "closed", "result": footer[:200]},
@@ -117,11 +117,11 @@ def _message(title: str, body: str, footer: str, plain: str, last: str, url: str
 
 
 def send(receiver: str, *, title: str, body: str, footer: str, plain: str, last: str, url: str = "",
-         link_text: str = "") -> str | None:
-    """发一张卡片（没配模板就发文字），返回泡泡消息编号。失败抛 PopoError。"""
+         link_text: str = "", prefix: str = "ticket") -> str | None:
+    """发一张卡片（没配模板就发文字），返回泡泡消息编号。失败抛 PopoError。prefix 只用来区分卡片实例编号（工单、告警）。"""
     if not ready():
         raise PopoError("还没配置泡泡机器人")
-    msg_type, message = _message(title, body, footer, plain, last, url, link_text)
+    msg_type, message = _message(title, body, footer, plain, last, url, link_text, prefix)
     payload = {"receiver": receiver, "msgType": msg_type, "message": message}
     token = _access_token()
     try:

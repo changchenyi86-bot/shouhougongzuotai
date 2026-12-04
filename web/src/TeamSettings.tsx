@@ -22,6 +22,7 @@ import GroupProducts from "./GroupProducts";
 import SendAgents from "./SendAgents";
 import FeishuChats from "./FeishuChats";
 import DingTalkChats from "./DingTalkChats";
+import MonitorAlerts from "./MonitorAlerts";
 
 interface Props {
   me: Staff;
@@ -62,13 +63,17 @@ function StatusCell({ s, pwOn }: { s: Staff; pwOn: boolean }) {
   return <span className="st muted"><i className="st-dot off" />不在线 · {lastSeen(s.last_seen)}</span>;
 }
 
-/** 团队设置（管理员）：成员、群负责人、群产品、同事的个人微信、发送号、飞书群、钉钉群。 */
+const TABS = ["成员", "群负责人", "群产品", "同事个人微信", "发送号", "飞书群", "钉钉群", "告警"] as const;
+type Tab = (typeof TABS)[number];
+
+/** 团队设置（管理员）：成员、群负责人、群产品、同事的个人微信、发送号、飞书群、钉钉群、告警。
+ * #team/alerts 直接打开「告警」（泡泡告警卡片上的按钮用）。 */
 export default function TeamSettings({ me, notify }: Props) {
-  const [tab, setTab] = useState<"成员" | "群负责人" | "群产品" | "同事个人微信" | "发送号" | "飞书群" | "钉钉群">("成员");
+  const [tab, setTab] = useState<Tab>(() => (location.hash === "#team/alerts" ? "告警" : "成员"));
   return (
     <div className="settings">
       <div className="subtabs" role="tablist">
-        {(["成员", "群负责人", "群产品", "同事个人微信", "发送号", "飞书群", "钉钉群"] as const).map((t) => (
+        {TABS.map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
             {t}
           </button>
@@ -86,6 +91,8 @@ export default function TeamSettings({ me, notify }: Props) {
         <FeishuChats notify={notify} />
       ) : tab === "钉钉群" ? (
         <DingTalkChats admin={me.role === "admin"} notify={notify} />
+      ) : tab === "告警" ? (
+        <MonitorAlerts notify={notify} />
       ) : (
         <Colleagues notify={notify} />
       )}
