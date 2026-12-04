@@ -4,9 +4,11 @@
 """
 
 import logging
+import shutil
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -15,6 +17,34 @@ from wecom_agent.config import AgentConfig
 from wecom_agent.server import Server, ServerError, ServerRejected, Task
 
 log = logging.getLogger("wecom_agent")
+
+WORKDIR_PREFIX = "wecom-agent-"
+WORKDIR_KEEP_SECONDS = 3600
+
+
+@contextmanager
+def workdir():
+    """放下载下来的附件的临时目录，用完删掉。
+
+    发出大文件后企业微信还在后台上传、还开着这个文件，Windows 删不掉（WinError 32）。以前删不掉会抛异常，
+    发送程序退出重启、发出去了也没回报结果（12-04 60.8MB 实测）。现在删不掉就先留着，下次发送前清掉一小时以前的。
+    """
+    sweep_workdirs()
+    path = tempfile.mkdtemp(prefix=WORKDIR_PREFIX)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def sweep_workdirs(now: float | None = None) -> None:
+    cutoff = (now or time.time()) - WORKDIR_KEEP_SECONDS
+    for old in Path(tempfile.gettempdir()).glob(WORKDIR_PREFIX + "*"):
+        try:
+            if old.is_dir() and old.stat().st_mtime < cutoff:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
 
 
 @dataclass
@@ -134,7 +164,7 @@ class Runner:
         from wecom_agent.clipboard import is_image
 
         log.info("开始撤回 %s（「%s」）", task.id, task.group_name)
-        with tempfile.TemporaryDirectory(prefix="wecom-agent-") as tmp:
+        with workdir() as tmp:
             files: list[Path] = []
             for a in task.attachments:
                 if is_image(Path(a.filename)):
@@ -160,7 +190,7 @@ class Runner:
 
     def _send(self, task: Task) -> SendResult:
         log.info("开始发送 %s 到「%s」", task.id, task.group_name)
-        with tempfile.TemporaryDirectory(prefix="wecom-agent-") as tmp:
+        with workdir() as tmp:
             try:
                 files = [self.server.download(a, Path(tmp)) for a in task.attachments]
             except Exception as exc:  # noqa: BLE001
