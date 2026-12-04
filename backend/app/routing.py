@@ -102,17 +102,24 @@ def _pick_without_owner(session: Session, channel: Channel, group_id: str) -> St
     return _least_busy(session, online) if online else None
 
 
-def account_teams(session: Session, channel: Channel, group_id: str) -> list[Team]:
+# 进行中的会话只有一个组的号在群里：另一个组的号可能刚被拉进群（12-04 广州地铁刚拉进数帆小易，
+# 名单缓存 10 分钟，BI 过了几分钟才补上人）。补人那一轮名单超过这么多秒就重查
+CO_RECHECK = 180
+
+
+def account_teams(session: Session, channel: Channel, group_id: str, recheck: float | None = None) -> list[Team]:
     """按群里的发送号定这个群归哪些组：勾了「所在群归本组」的号在群里，就归它所属的组。没有返回空。
 
     几个组的号都在同一个群（如 BI 的数帆小易和中台运维的平台-小数）时都算，按群名先写的产品线排先后：
     数据中台在前的不是 BI 的组在前，BI 在前或看不出的 BI 组在前。排第一的组接会话，其余的组各分一个人一起处理。
+    recheck：企业微信成员名单缓存超过这么多秒就重查（默认 10 分钟）。
     """
     from app import knowledge_owners
 
     agents = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
                                                           SendAgent.team_id.is_not(None))))
-    ids = {a.team_id for a in agents if send_queue.membership(session, channel, group_id, a, fresh=False) is True}
+    ids = {a.team_id for a in agents
+           if send_queue.membership(session, channel, group_id, a, fresh=False, recheck=recheck) is True}
     teams = [t for t in (session.get(Team, tid) for tid in ids) if t is not None]
     if len(teams) > 1:
         line = _line_team(session, channel, group_id)
@@ -196,9 +203,9 @@ def _team_of(session: Session, staff_id: uuid.UUID | None) -> uuid.UUID | None:
     return staff.team_id if staff else None
 
 
-def missing_teams(session: Session, conv: Conversation) -> list[Team]:
+def missing_teams(session: Session, conv: Conversation, recheck: float | None = None) -> list[Team]:
     """几个组的号都在的群：还没有人在处理的组（按 account_teams 的先后）。都有人、或不是这种群返回空。"""
-    teams = account_teams(session, conv.channel, conv.group_id)
+    teams = account_teams(session, conv.channel, conv.group_id, recheck)
     if len(teams) < 2:
         return []
     covered = {_team_of(session, conv.assignee_id), _team_of(session, conv.co_assignee_id)}
@@ -310,7 +317,8 @@ def assign_waiting(session: Session) -> int:
             session.flush()  # 会话不自动 flush：先写进去，下一个挑「手上最少」时才算上刚分的
             moved += 1
     session.commit()
-    # 两组一起处理的群：另一组当时没人在线的，现在有人上线了就补上。
+    # 两组一起处理的群：另一组当时没人在线的，现在有人上线了就补上；另一组的号刚被拉进群的，也补上
+    # （成员名单按 CO_RECHECK 重查，不等默认的 10 分钟）。
     # 先不加锁挑出缺一组的会话（判断群里有哪些号可能要查企业微信成员名单），再只锁这几个
     takers = session.scalar(select(func.count()).select_from(SendAgent).where(
         SendAgent.takes_groups.is_(True), SendAgent.team_id.is_not(None))) or 0
@@ -318,7 +326,7 @@ def assign_waiting(session: Session) -> int:
         return moved
     ids = [c.id for c in session.scalars(select(Conversation).where(
         Conversation.ended_at.is_(None), Conversation.assignee_id.is_not(None), Conversation.co_assignee_id.is_(None)))
-        if missing_teams(session, c)]
+        if missing_teams(session, c, CO_RECHECK)]
     session.commit()
     if not ids:
         return moved

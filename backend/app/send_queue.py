@@ -144,20 +144,22 @@ def learn_accounts(session: Session, min_interval: float = 0) -> None:
     session.flush()
 
 
-def _directory_member_ids(channel: Channel, group_id: str, fresh: bool = False) -> set[str]:
+def _directory_member_ids(channel: Channel, group_id: str, fresh: bool = False, max_age: float | None = None) -> set[str]:
     if channel != Channel.WECOM:
         return set()
     from app.channels.wecom.archive import get_syncer
     syncer = get_syncer()
-    return syncer.directory.member_ids(group_id, fresh=fresh) if syncer and syncer.directory else set()
+    return syncer.directory.member_ids(group_id, fresh=fresh, max_age=max_age) if syncer and syncer.directory else set()
 
 
-def membership(session: Session, channel: Channel, group_id: str, agent: SendAgent, fresh: bool = True) -> bool | None:
+def membership(session: Session, channel: Channel, group_id: str, agent: SendAgent, fresh: bool = True,
+               recheck: float | None = None) -> bool | None:
     """这台发送电脑登录的号在不在这个群里。True 在，False 不在，None 不知道。
 
     发送程序回报过「搜不到群」只说明那一次没搜到：企业微信的成员名单里有这个号、或者之后会话存档里
     这个号在群里说过话，就仍然算在群里（12-03 真机上 POPO 挡住了企业微信，没搜到群，被误记成不在群里）。
     fresh：成员名单里没有这个号时是否重查最新的名单（发送前要准；分会话时用缓存就够，免得频繁查企业微信）。
+    recheck：缓存的名单超过这么多秒就重查（默认 10 分钟）。
     """
     from app.channels.wecom import single
     if channel == Channel.WECOM and (ids := single.parse(group_id)):
@@ -175,7 +177,7 @@ def membership(session: Session, channel: Channel, group_id: str, agent: SendAge
         spoke = spoke.where(Message.sent_at > recorded.updated_at)
     if session.scalar(spoke.limit(1)):
         return True
-    ids = _directory_member_ids(channel, group_id)
+    ids = _directory_member_ids(channel, group_id, max_age=recheck)
     if ids and agent.account_id not in ids and fresh:
         # 缓存的名单可能是这个号进群前查的（12-03 新群「科博达」里有数帆小易，却被判成不在群里）：再查一次最新的
         ids = _directory_member_ids(channel, group_id, fresh=True) or ids
