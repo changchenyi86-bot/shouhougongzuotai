@@ -34,8 +34,8 @@ MIN_GROUPS = 3
 
 _lock = threading.Lock()
 # (读取时间, 按同事处理的账号, 管理员认定不是同事的账号)
-_cache: tuple[float, frozenset[tuple[str, str]], frozenset[tuple[str, str]]] = (0.0, frozenset(), frozenset())
-_staff_cache: tuple[float, frozenset[str]] = (0.0, frozenset())
+_cache: tuple[float, frozenset[tuple[str, str]], frozenset[tuple[str, str]]] = (float("-inf"), frozenset(), frozenset())
+_staff_cache: tuple[float, frozenset[str]] = (float("-inf"), frozenset())  # -inf：开机不到一分钟时也会读
 
 
 def _key(channel, sender_id: str) -> tuple[str, str]:
@@ -62,7 +62,7 @@ def refresh() -> None:
     global _cache, _staff_cache
     with _lock:
         _cache = (time.monotonic(), *_load())
-        _staff_cache = (0.0, _staff_cache[1])  # 成员姓名下次用到时重读
+        _staff_cache = (float("-inf"), _staff_cache[1])  # 成员姓名下次用到时重读
 
 
 def _lists() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:

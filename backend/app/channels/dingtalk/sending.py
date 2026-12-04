@@ -91,6 +91,8 @@ def _record(session, task, chat, me, external_id, typ, content, att):
                 raise
     existing.raw = {'source': 'workbench', 'send_task_id': str(task.id)}
     existing.attachment_id = att.id if att else None
+    if att:  # 群里事件先到、先存了一份：发出去的图片文件按工作台这边的类型和文字
+        existing.msg_type, existing.content = typ, content
 
 
 def send(task_id):
