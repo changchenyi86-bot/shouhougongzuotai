@@ -16,7 +16,9 @@ import {
   fetchStaff,
   markNotColleague,
   editSentTask,
+  isMaskedName,
   recallTask,
+  setSenderAlias,
   reopen,
   resendTask,
   ConfirmAgentError,
@@ -450,6 +452,47 @@ function RecallConfirm({
   );
 }
 
+/** 管理员给飞书只给了打码名的人填真名 */
+function NameFill({
+  masked,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  masked: string;
+  busy: boolean;
+  onSave: (name: string) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState("");
+  const ok = name.trim() !== "" && !isMaskedName(name);
+  return (
+    <div className="mate-ask name-fill" role="dialog" aria-label="填写真名">
+      <p>
+        飞书没给这个人的真名，只给了「{masked}」（对方企业不让应用看成员姓名）。在飞书里点他的头像能看到真名，填上后工作台里他说的话、别人
+        @ 他、引用他的话都显示真名，以前的消息也一起改好。
+      </p>
+      <input
+        autoFocus
+        value={name}
+        maxLength={64}
+        placeholder="真名"
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && ok && !busy) onSave(name.trim());
+          if (e.key === "Escape") onCancel();
+        }}
+      />
+      <div className="mate-actions">
+        <button className="primary" disabled={busy || !ok} onClick={() => onSave(name.trim())}>
+          保存
+        </button>
+        <button disabled={busy} onClick={onCancel}>取消</button>
+      </div>
+    </div>
+  );
+}
+
 /** 发出后直接改过：谁、几点改的 */
 function EditedTag({ channel, task }: { channel: Channel; task: SendTask }) {
   if (!task.edited_at) return null;
@@ -724,6 +767,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [busy, setBusy] = useState(false);
   const [nameDraft, setNameDraft] = useState<string | null>(null); // 正在填写的群名
   const [mateAsk, setMateAsk] = useState<string | null>(null); // 管理员点了哪条消息的来源标签：问是不是同事
+  const [nameAsk, setNameAsk] = useState<string | null>(null); // 管理员在给哪条消息的发言人（飞书打码名）填真名
   const [card, setCard] = useState<CustomerCardData | null>(null);
   const [single, setSingle] = useState<SingleChat | null>(null); // 企业微信单聊：对方是谁、经哪个号
   const [groupTickets, setGroupTickets] = useState<TicketBrief[]>([]); // 这个群还没结的工单
@@ -1221,6 +1265,21 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
+  /** 管理员给飞书打码名的人填真名，对所有群、以前的消息都生效 */
+  const fillName = async (m: Message, name: string) => {
+    setBusy(true);
+    try {
+      const out = await setSenderAlias(m.channel, m.sender_id, name);
+      notify(`已改成「${out.name}」${out.changed ? `，以前的 ${out.changed} 条消息也改好了` : ""}`);
+      setNameAsk(null);
+      await refresh();
+    } catch (e) {
+      notify(`没改成：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // 点头像 @ 他：输入框光标处插入「@名字 」；atIds 是群成员名单里能 @ 的人（null 是名单还没拿到）
   const [atReq, setAtReq] = useState<{ message: Message; seq: number } | null>(null);
   const [atIds, setAtIds] = useState<Set<string> | null>(null);
@@ -1647,6 +1706,16 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             onTag={admin && m.sender_kind !== "internal" ? () => setMateAsk(mateAsk === m.id ? null : m.id) : undefined}
                             tagHint={isColleague(m) ? "点一下可以改回按客户处理" : "是我们的同事？点一下标成同事"}
                           >
+                            {admin && m.channel === "feishu" && isMaskedName(m.sender_name) && (
+                              <button
+                                type="button"
+                                className="name-fill-btn"
+                                title="飞书没给这个人的真名，点一下填上"
+                                onClick={() => setNameAsk(nameAsk === m.id ? null : m.id)}
+                              >
+                                填真名
+                              </button>
+                            )}
                             {canAutoSend(target.channel) && !m.recalled_at && (
                               <button
                                 type="button"
@@ -1659,6 +1728,14 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                               </button>
                             )}
                           </SenderLine>
+                          {nameAsk === m.id && (
+                            <NameFill
+                              masked={m.sender_name ?? ""}
+                              busy={busy}
+                              onSave={(name) => fillName(m, name)}
+                              onCancel={() => setNameAsk(null)}
+                            />
+                          )}
                           {mateAsk === m.id && (
                             <div className="mate-ask" role="dialog" aria-label={isColleague(m) ? "改回按客户处理" : "标成同事"}>
                               <p>

@@ -18,8 +18,26 @@ def _body(value):
         return {}
 
 
-def _post(body):
-    body = body.get('zh_cn', body)
+def mention_id(mention):
+    """@ 的人的 open_id：长连接事件里 id 是 {open_id, union_id, user_id}，查消息/历史接口里直接是字符串。"""
+    value = mention.get('id')
+    return (value.get('open_id') if isinstance(value, dict) else value) or ''
+
+
+def mention_names(message, names=None):
+    """消息里 @ 的人：key（@_user_1）→ 显示的名字。飞书给的是打码名时换成管理员填的真名。"""
+    out = {}
+    for mention in message.get('mentions') or []:
+        if not mention.get('key'):
+            continue
+        name = mention.get('name') or ''
+        out[mention['key']] = names(mention_id(mention), name) if names else name
+    return out
+
+
+def _post(body, mentioned=None):
+    body = body.get('zh_cn') or body.get('en_us') or body
+    mentioned = mentioned or {}
     lines = [body.get('title', '')]
     for line in body.get('content', []):
         parts = []
@@ -28,7 +46,8 @@ def _post(body):
             if tag == 'a':
                 parts.append(item.get('text', '') + (' ' + item['href'] if item.get('href') else ''))
             elif tag == 'at':
-                parts.append('@' + (item.get('user_name') or item.get('name') or ''))
+                # 富文本里的 @ 记的是 key（@_user_1），名字以消息的 mentions 为准
+                parts.append('@' + (mentioned.get(item.get('user_id')) or item.get('user_name') or item.get('name') or ''))
             elif tag in ('text', 'md', 'code_block'):
                 parts.append(item.get('text') or item.get('content') or '')
             elif tag in ('img', 'media'):
@@ -37,16 +56,18 @@ def _post(body):
     return '\n'.join(line for line in lines if line)
 
 
-def content_of(message):
+def content_of(message, names=None):
+    """(类型, 显示的文字)。names(open_id, 飞书给的名字) → 显示的名字，用来把打码名换成真名。"""
     kind = message.get('message_type') or message.get('msg_type') or ''
     body = _body(message.get('content') or (message.get('body') or {}).get('content'))
+    mentioned = mention_names(message, names)
     if kind == 'text':
         text = body.get('text', '')
-        for mention in message.get('mentions') or []:
-            text = text.replace(mention.get('key', ''), '@' + (mention.get('name') or '')) if mention.get('key') else text
+        for key in sorted(mentioned, key=len, reverse=True):  # @_user_10 先于 @_user_1
+            text = text.replace(key, '@' + mentioned[key])
         return MessageType.TEXT, text
     if kind == 'post':
-        return MessageType.TEXT, _post(body)
+        return MessageType.TEXT, _post(body, mentioned)
     types = {'image': (MessageType.IMAGE, '图片'), 'file': (MessageType.FILE, '文件'),
              'media': (MessageType.VIDEO, '视频'), 'audio': (MessageType.OTHER, '语音'),
              'sticker': (MessageType.OTHER, '表情'), 'interactive': (MessageType.OTHER, '卡片'),
@@ -59,7 +80,7 @@ def content_of(message):
     return typ, f'[{label}]' + (f' {title}' if title and kind in ('file', 'media', 'interactive') else '')
 
 
-def to_message_in(event, directory):
+def to_message_in(event, directory, names=None):
     envelope = copy.deepcopy(event)
     envelope.get('header', {}).pop('token', None)
     data = envelope.get('event', envelope)
@@ -75,8 +96,10 @@ def to_message_in(event, directory):
     group_id = message['chat_id']
     name, external = directory.chat(group_id)
     members = directory.members(group_id, sender_id)
-    typ, content = content_of(message)
+    if names is None:
+        from app.channels.feishu.names import display as names
+    typ, content = content_of(message, names)
     return MessageIn(channel=Channel.FEISHU, external_id=message['message_id'], group_id=group_id,
                      group_name=name, is_external_group=external, sender_id=sender_id,
-                     sender_name=members.get(sender_id), msg_type=typ, content=content,
+                     sender_name=names(sender_id, members.get(sender_id)), msg_type=typ, content=content,
                      sent_at=datetime.fromtimestamp(int(message['create_time']) / 1000, timezone.utc), raw=envelope)

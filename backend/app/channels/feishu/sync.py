@@ -44,6 +44,44 @@ def receive(session, event):
     return created
 
 
+def rerender(session, msg):
+    """按收到时存的原始消息重新算一遍显示的文字（打码名换成真名后用）。改了返回 True。工作台自己发的不动。"""
+    raw = msg.raw or {}
+    message = (raw.get('event', raw) or {}).get('message') or {}
+    if raw.get('source') == 'workbench' or not message.get('message_id'):
+        return False
+    from app.channels.feishu.names import display
+    typ, content = events.content_of(message, display)
+    if message.get('parent_id') and typ == MessageType.TEXT:
+        quoted = session.scalar(select(Message).where(Message.channel == Channel.FEISHU,
+                                                      Message.external_id == message['parent_id']))
+        content = quotes.with_prefix(quoted, content)
+    if content == msg.content:
+        return False
+    msg.content = content
+    return True
+
+
+def apply_alias(session, open_id, old_names):
+    """管理员给打码的人填了真名：他说过的话改发言人名字；提到他（@、引用他的话）的消息按原始消息重算文字。
+    old_names：他以前显示的名字（打码名、上次填的名字），只重算文字里出现过这些名字的消息。返回改了几条。"""
+    from app.channels.feishu.names import display
+    changed = 0
+    for msg in session.scalars(select(Message).where(Message.channel == Channel.FEISHU, Message.sender_id == open_id)):
+        name = display(open_id, msg.sender_name)
+        if name != msg.sender_name:
+            msg.sender_name, changed = name, changed + 1
+    session.flush()  # 引用前缀里用的是被引用那条的发言人名字，先改好
+    olds = [n for n in {*old_names} if n]
+    if olds:
+        from sqlalchemy import or_
+        hits = session.scalars(select(Message).where(Message.channel == Channel.FEISHU,
+                                                     or_(*[Message.content.contains(n) for n in olds]))
+                               .order_by(Message.sent_at))
+        changed += sum(rerender(session, msg) for msg in hits)
+    return changed
+
+
 def recall_event(session, message_id):
     msg = session.scalar(select(Message).where(Message.channel == Channel.FEISHU, Message.external_id == message_id))
     if not msg:

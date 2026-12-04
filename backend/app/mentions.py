@@ -38,7 +38,8 @@ def _kind(channel: Channel, user_id: str) -> str:
 def _directory_members(channel: Channel, group_id: str) -> dict[str, str]:
     if channel == Channel.FEISHU:
         from app.channels.feishu.directory import directory
-        return directory.members(group_id)
+        from app.channels.feishu.names import display
+        return {k: display(k, v) for k, v in directory.members(group_id).items()}
     if channel == Channel.DINGTALK:
         from app.channels.dingtalk.directory import directory
         return {k: v.get("name") for k, v in directory.members(group_id).items() if v.get("name")}
