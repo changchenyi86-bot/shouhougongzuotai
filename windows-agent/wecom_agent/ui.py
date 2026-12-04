@@ -1665,23 +1665,35 @@ class WeComDriver:
         引用条只显示原话、不显示是谁发的；企业微信自动加的「@名字」那行不算（名字对上说明不了引用对了），
         只把它记下来，填回复时不再重复 @ 这个人。
         """
-        at = [ln for ln in lines if normalize(ln.text).startswith("@")]
-        strip = [ln for ln in lines if ln not in at]
-        text = message_text("".join(ln.text for ln in sorted(strip, key=lambda ln: (ln.y0, ln.x0))))
-        if not text:
-            return False
         if quote.msg_type == "image":
-            ok = "图片" in text
+            def check(text: str) -> bool:
+                return "图片" in text
         else:
             target = message_text(quote_target(quote.content) if quote.msg_type == "text" else quote.filename or "")
             head = target[:QUOTE_CHECK]
             if not head:
                 return False
-            if len(target) <= QUOTE_EXACT:
-                ok = head in text
-            else:
-                ok = head in text or any(SequenceMatcher(None, text[i:i + len(head)], head).ratio() >= 0.85
-                                         for i in range(max(1, len(text) - len(head) + 1)))
+
+            def check(text: str) -> bool:
+                if head in text:
+                    return True
+                return len(target) > QUOTE_EXACT and any(
+                    SequenceMatcher(None, text[i:i + len(head)], head).ratio() >= 0.85
+                    for i in range(max(1, len(text) - len(head) + 1)))
+
+        def joined(rows: list[OcrLine]) -> str:
+            return message_text("".join(ln.text for ln in sorted(rows, key=lambda ln: (ln.y0, ln.x0))))
+
+        ats = [ln for ln in lines if normalize(ln.text).startswith("@")]
+        at = ats
+        text = joined([ln for ln in lines if ln not in ats])
+        ok = bool(text) and check(text)
+        if not ok and ats:
+            # 被引用的话本身以「@某人」开头（真机 12-04：客户说「@平台-小数 收盘后…」）：引用条那行也以 @ 开头，
+            # 不能都当成企业微信自动加的「@名字」。算上这些行再比一次；自动加的是自己对不上原话的那行
+            text = joined(lines)
+            ok = bool(text) and check(text)
+            at = [ln for ln in ats if not check(message_text(ln.text))]
         if ok and at:
             self._quote_at = normalize(at[0].text)[1:] or None
         return ok

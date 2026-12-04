@@ -1638,3 +1638,13 @@ def test_quote_focus_stolen_refill(chat, survives):
     else:
         assert r.quote_mode == "text" and "重填时引用被清掉了" in r.warning and not chat.quote_sent
         assert chat.sent[-1][1].startswith("「张三：报表导出一直转圈」")
+
+
+def test_quote_message_starting_with_at(chat):
+    # 真机 12-04：客户的话本身以「@平台-小数」开头，引用条那行也以 @ 开头，被当成企业微信自动加的「@名字」去掉了，
+    # 报「点了引用后输入框里没出现这条消息的引用」，改成了在开头写明引用的话
+    said = "@平台-小数 收盘后是只把Neo4j下线的处理掉，另一个改路径等月底扩容再处理"
+    chat.messages[G2] = [{"kind": "文字", "value": said, "own": False, "sender": "湘财-成圆", "wide": True}]
+    r = chat.driver.send(G2, "好的，那我先把旧的停掉", quote=quote_of(said, sender="湘财-成圆"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, "@湘财-成圆" + chat.at_space + "好的，那我先把旧的停掉", said)]
