@@ -36,7 +36,7 @@ def chats(session: Session = Depends(get_session)):
         rows.append(dict(cid=chat.cid, name=chat.name, external=chat.external, member_count=chat.member_count,
                          in_group=chat.in_group, joined_at=chat.joined_at, left_at=chat.left_at,
                          last_synced_at=chat.last_synced_at, last_error=chat.last_error, message_count=count,
-                         last_message_at=last, receiving=receive_allowed(chat.cid),
+                         last_message_at=last, receiving=receive_allowed(chat.cid, chat),
                          owner={'id': str(owner.id), 'name': owner.name} if owner else None))
     rows.sort(key=lambda x: x['last_message_at'].timestamp() if x['last_message_at'] else 0, reverse=True)
     return rows

@@ -403,8 +403,8 @@ def test_poll_only_active_and_group_errors(ding, monkeypatch):
     now = datetime.now(timezone.utc)
     calls = []
     with db.SessionLocal() as s:
-        s.add(DingTalkChat(cid='old', name='旧群', in_group=True, joined_at=now - timedelta(days=1)))
-        s.add(DingTalkChat(cid='bad', name='故障群', in_group=True, joined_at=now))
+        s.add(DingTalkChat(cid='old', name='旧群', external=True, in_group=True, joined_at=now - timedelta(days=1)))
+        s.add(DingTalkChat(cid='bad', name='故障群', external=True, in_group=True, joined_at=now))
         s.commit()
     def history(cid, since):
         calls.append(cid)
@@ -553,6 +553,10 @@ def test_is_dws_checks_real_process(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, 'dingtalk_dws_bin', '/usr/local/bin/dws')
     proc = subprocess.Popen([str(fake), '30'])
     try:
+        import time
+        deadline = time.monotonic() + 5
+        while not listener._is_dws(proc.pid) and time.monotonic() < deadline:
+            time.sleep(0.02)  # 刚 fork 出来还没 exec 时 cmdline 还是 python 的
         assert listener._is_dws(proc.pid)
         assert not listener._is_dws(os.getpid())  # 号还在，但不是 dws（就像新容器里的 uvicorn）
     finally:
@@ -604,3 +608,23 @@ def test_reply_command_details():
     for flag, value in (('--group', 'c1'), ('--ref-msg-id', 'm1'), ('--ref-sender', 'u1'), ('--content', '好的'),
                         ('--uuid', 'k1'), ('--at-open-dingtalk-ids', 'u2')):
         assert args[args.index(flag) + 1] == value
+
+
+def test_open_receive_skips_internal_groups(ding, monkeypatch):
+    # 12-04 放开全部群：小易还在公司全员群和「工作通知」会话里，那些不收；名单里点名的内部群照收
+    ding.groups += [{'cid': 'staff', 'name': '网易数帆售后', 'external': False, 'member_count': 8},
+                    {'cid': 'notice', 'name': '工作通知:网易数帆售后', 'external': True, 'member_count': 3}]
+    ding.history['staff'] = [event('s1', conversation_id='staff')]
+    ding.history['notice'] = [event('n1', conversation_id='notice')]
+    monkeypatch.setattr(settings, 'dingtalk_receive_chats', '')
+    with db.SessionLocal() as s:
+        sync.discover(s)
+        assert not s.scalar(select(Message).where(Message.external_id.in_(['s1', 'n1'])))
+        assert not sync.receive(s, event('s2', conversation_id='staff'))
+        assert sync.receive(s, event('c9'))  # 客户群照收
+        # 群列表里查不到的新群当客户群收
+        ding.groups = ding.groups[:1]
+        assert sync.receive(s, event('u1', conversation_id='unknown-cid'))
+        assert s.get(DingTalkChat, 'unknown-cid').external
+        monkeypatch.setattr(settings, 'dingtalk_receive_chats', 'staff')
+        assert sync.receive(s, event('s3', conversation_id='staff'))

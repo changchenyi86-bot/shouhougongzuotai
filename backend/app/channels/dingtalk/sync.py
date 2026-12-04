@@ -16,9 +16,20 @@ def now():
     return datetime.now(timezone.utc)
 
 
-def receive_allowed(cid):
+def internal_chat(chat):
+    """公司内部群（钉钉群类型 INTERNAL）和「工作通知」会话：里面全是同事或系统通知。
+
+    钉钉消息里没有发言人的企业，收进来同事的话都会被当成客户问题、开会话出建议，所以不设白名单时不收。
+    """
+    return chat is not None and (chat.external is False or (chat.name or '').startswith('工作通知'))
+
+
+def receive_allowed(cid, chat=None):
+    """设了 DINGTALK_RECEIVE_CHATS 就只收名单里的群（名单里的内部群也收）；没设就收账号所在的全部客户群。"""
     allowed = {x.strip() for x in settings.dingtalk_receive_chats.split(',') if x.strip()}
-    return not allowed or cid in allowed
+    if allowed:
+        return cid in allowed
+    return not internal_chat(chat)
 
 
 def _ensure_chat(session, cid, title=None):
@@ -30,7 +41,8 @@ def _ensure_chat(session, cid, title=None):
     except Exception as exc:
         log.warning('获取钉钉群信息失败 cid=%s: %s', cid, exc)
         data = {}
-    chat = DingTalkChat(cid=cid, name=data.get('name') or title, external=bool(data.get('external')),
+    # 群列表里查不到类型时当客户群：宁可多收一个群，也不漏客户消息
+    chat = DingTalkChat(cid=cid, name=data.get('name') or title, external=data.get('external') is not False,
                         member_count=data.get('member_count'), in_group=True, joined_at=now())
     session.add(chat)
     try:
@@ -49,6 +61,8 @@ def receive(session, raw, source='event'):
         recall_event(session, n['message_id'])
         return False
     chat = _ensure_chat(session, n['cid'], n['title'])
+    if not receive_allowed(n['cid'], chat):
+        return False
     try:
         members = directory.members(n['cid'], n['sender_id'])
     except Exception as exc:
@@ -107,7 +121,7 @@ def discover(session):
         seen.add(cid)
         chat = session.get(DingTalkChat, cid)
         if not chat:
-            chat = DingTalkChat(cid=cid, in_group=True, joined_at=now(), external=False)
+            chat = DingTalkChat(cid=cid, in_group=True, joined_at=now(), external=True)  # 类型不明当客户群
             session.add(chat)
             new.append(cid)
         elif not chat.in_group:
@@ -122,7 +136,7 @@ def discover(session):
             chat.in_group, chat.left_at = False, now()
     session.commit()
     for cid in new:
-        if receive_allowed(cid):
+        if receive_allowed(cid, session.get(DingTalkChat, cid)):
             try:
                 sync_chat(session, cid)
             except Exception as exc:
@@ -155,7 +169,7 @@ def _sync_groups(deep):
         chats = session.scalars(select(DingTalkChat).where(DingTalkChat.in_group.is_(True))).all()
         for chat in chats:
             cid = chat.cid
-            if not receive_allowed(cid):
+            if not receive_allowed(cid, chat):
                 continue
             last = session.scalar(select(func.max(Message.sent_at)).where(Message.channel == Channel.DINGTALK, Message.group_id == cid))
             last = last.replace(tzinfo=timezone.utc) if last and not last.tzinfo else last
