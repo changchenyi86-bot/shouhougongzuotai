@@ -239,7 +239,7 @@ async def _auto_colleagues() -> None:
 
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
-    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor"):
+    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor", "app.cards_sync"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -304,6 +304,9 @@ async def lifespan(_: FastAPI):
     tasks.append(asyncio.create_task(_route_waiting()))
     if settings.colleague_auto_minutes > 0:
         tasks.append(asyncio.create_task(_auto_colleagues()))
+    if settings.cards_sync_dir:
+        from app import cards_sync
+        tasks.append(asyncio.create_task(cards_sync.loop()))
     if settings.monitor_enabled:
         tasks.append(asyncio.create_task(monitor.loop()))
     yield
