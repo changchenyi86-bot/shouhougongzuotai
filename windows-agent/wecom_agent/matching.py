@@ -9,16 +9,16 @@ from dataclasses import dataclass
 _COUNT = r"\((\d{1,5})\)"
 # 群名后面可能出现的标签
 _TAGS = ("外部", "内部", "全员", "@微信")
-# 标签字小、识字常只认出第一个字（真机 12-03 虚拟机 1280×800：「外部」只认出「外」，报了「搜不到群」）。
-# 只在人数后面才认这种半截标签：群名本身以「外」「内」结尾的另一个群（没有人数隔开）不会被当成它
-_TAG_HEADS = tuple(dict.fromkeys(tag[0] for tag in _TAGS if not tag.startswith("@")))
+# 标签字小、识字常认不准（真机 12-03/04 虚拟机 1280×800：「外部」认成「外」「外格」，报了「搜不到群」）。
+# 群名、人数都逐字对上以后，人数后面最多 3 个汉字都当成标签；只认在人数后面：
+# 群名本身多几个字的另一个群（没有人数隔开）不会被当成它
+_TAG_MISREAD = r"[\u4e00-\u9fff]{1,3}"
 
 
 def _suffix_pattern(norm=lambda tag: tag) -> str:
-    """群名后面的显示尾缀：人数（可带完整或半截标签），或只有完整标签。"""
+    """群名后面的显示尾缀：人数（后面可带标签，认不准也算），或只有完整标签。"""
     tags = "|".join(re.escape(norm(tag)) for tag in _TAGS)
-    heads = "|".join(re.escape(norm(head)) for head in _TAG_HEADS)
-    return rf"(?:{_COUNT}\s*(?:{tags}|{heads})?|(?:{tags}))"
+    return rf"(?:{_COUNT}\s*(?:{tags}|{_TAG_MISREAD})?|(?:{tags}))"
 
 
 # 各种横线：OCR 常把群名里的「-」认成「一」「—」等

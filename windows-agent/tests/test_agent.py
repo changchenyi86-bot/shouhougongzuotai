@@ -35,15 +35,16 @@ def test_exact_title_ignores_full_width_punctuation_only():
     assert match_title("某客户一期群(3)", "某客户-期群", exact_name=True) is None
 
 
-def test_title_tag_read_as_first_char_only():
-    # 真机 12-03 虚拟机（1280×800）：搜索结果里「外部」标签字小，只认出「外」，报了「搜不到群」
+def test_title_tag_misread_after_count():
+    # 真机 12-03/04 虚拟机（1280×800）：搜索结果里「外部」标签字小，认成「外」「外格」，报了「搜不到群」
     name = "嗨学网-网易-BD-支持"
     assert match_title("嗨学网-网易-BD-支持（17）外", name, exact_name=True).member_count == 17
+    assert match_title("九州通-网易-BD-支持（20）外格", "九州通-网易-BD-支持", exact_name=True).member_count == 20
     assert match_title("嗨学网-网易-BD-支持(17) 内", name, exact_name=True).member_count == 17
-    assert match_title("嗨学网-网易-BD-支持(17)全", name, exact_name=True)
-    # 半截标签只认在人数后面：名字多一个「外」的另一个群、标签后面还有别的字，都不算
-    for text in ("嗨学网-网易-BD-支持外", "嗨学网-网易-BD-支持外(17)", "嗨学网-网易-BD-支持(17)外x",
-                 "嗨学网-网易-BD-支持(17)部"):
+    assert match_title("嗨学网-网易-BD-支持(17)@微信", name, exact_name=True)
+    # 认不准的标签只认在人数后面、最多 3 个字：名字多一个字的另一个群、人数后面一长串、数字，都不算
+    for text in ("嗨学网-网易-BD-支持外", "嗨学网-网易-BD-支持外(17)", "嗨学网-网易-BD-支持(17)外部群聊天",
+                 "嗨学网-网易-BD-支持(17)2", "嗨学网-网易-BD-支持(17)(3)", "嗨学网-网易-BD-支持(17)ab"):
         assert match_title(text, name, exact_name=True) is None
 
 
