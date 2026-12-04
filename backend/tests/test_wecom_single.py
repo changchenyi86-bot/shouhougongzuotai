@@ -100,6 +100,21 @@ def test_backfill_preview_and_apply(client):
         assert s.get(SyncCursor, 'wecom_archive_seq').value == '2'
 
 
+def test_backfill_since_hours_skips_older(client):
+    now = datetime.now(timezone.utc)
+    old = int((now.timestamp() - 3 * 86400) * 1000)
+    items = [_item(1, rec('old', CUST, '三天前', room='', tolist=['xiaoyi'], ts=old)),
+             _item(2, rec('new', CUST, '刚才', room='', tolist=['xiaoyi'], ts=int(now.timestamp() * 1000)))]
+    syncer = ArchiveSyncer(lambda: FakeArchive(items), {'1': KEY}, Directory())
+    with db.SessionLocal() as s:
+        s.add_all([SendAgent(agent_id='a', account_id='xiaoyi'), SyncCursor(key='wecom_archive_seq', value='2')])
+        s.commit()
+        assert run(syncer, s, since_hours=48)['messages'] == 1
+        assert run(syncer, s)['messages'] == 2
+        run(syncer, s, apply=True, since_hours=48)
+        assert set(s.scalars(select(Message.external_id))) == {'new'}
+
+
 def test_resolution_ambiguity_groups_and_remark(client):
     gid = single.make_id('xiaoyi', CUST)
     with db.SessionLocal() as s:

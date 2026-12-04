@@ -14,7 +14,9 @@ from app.ingest import save_message
 from app.models import Channel, CustomerGroupLink, Message, SendAgent, SyncCursor
 
 
-def run(syncer, session, apply=False, open_hours=72):
+def run(syncer, session, apply=False, open_hours=72, since_hours=None):
+    """since_hours：只补这么多小时以内的单聊消息（不给就补存档里留着的全部，约 5 天）。"""
+    since = datetime.now(timezone.utc) - timedelta(hours=since_hours) if since_hours else None
     cursor = session.get(SyncCursor, CURSOR_KEY)
     stop = int(cursor.value) if cursor else 0
     accounts = {a.account_id: a.account_name for a in session.scalars(select(SendAgent)) if a.account_id}
@@ -34,6 +36,8 @@ def run(syncer, session, apply=False, open_hours=72):
             record = syncer._decrypt(item)
             if record.get('action') == 'recall':
                 recalls.append(record)
+                continue
+            if since and record.get('msgtime', 0) / 1000 < since.timestamp():
                 continue
             data = single_message(session, record, accounts, syncer.directory)
             if not data or data.external_id in seen:
@@ -105,13 +109,14 @@ def run(syncer, session, apply=False, open_hours=72):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
-    parser.add_argument('--open-hours', type=float, default=72)
+    parser.add_argument('--open-hours', type=float, default=72, help='最后一条是客户发的、在这么多小时内的单聊开会话')
+    parser.add_argument('--since-hours', type=float, default=None, help='只补这么多小时以内的消息，默认存档里留着的全部')
     args = parser.parse_args()
     syncer = get_syncer()
     if syncer is None:
         parser.error('未配置会话存档')
     with db.SessionLocal() as session:
-        result = run(syncer, session, args.apply, args.open_hours)
+        result = run(syncer, session, args.apply, args.open_hours, args.since_hours)
     print(('已导入' if args.apply else '预览：将导入'), result)
 
 
