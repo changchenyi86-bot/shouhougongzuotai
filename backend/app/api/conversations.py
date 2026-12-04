@@ -58,6 +58,99 @@ def updates(session: Session = Depends(get_session)) -> dict:
     return {"version": "|".join(str(t or "") for t in stamps)}
 
 
+ALERT_OVERLAP = timedelta(seconds=3)  # 往前多看几秒：刚好在边界上提交的消息不漏，页面按 id 去重
+ALERT_LOOKBACK = timedelta(hours=2)  # 电脑睡了一晚再打开，不把一晚上的消息都报一遍
+ALERT_LIMIT = 50
+
+
+def _preview(m: Message) -> str:
+    text = quotes.own_text(m.content) if m.msg_type == MessageType.TEXT else m.content
+    text = " ".join((text or "").split())
+    return text if len(text) <= 80 else text[:80] + "…"
+
+
+def _latest_group_name(session: Session, channel: Channel, group_id: str) -> str | None:
+    return session.scalar(
+        select(Message.group_name)
+        .where(Message.channel == channel, Message.group_id == group_id, Message.group_name.is_not(None))
+        .order_by(Message.sent_at.desc()).limit(1)
+    )
+
+
+@router.get("/alerts")
+def alerts(
+    after: datetime | None = Query(None, description="上次返回的 now；不带时只返回现在的时间，作为起点"),
+    staff: Staff = Depends(current_staff),
+    session: Session = Depends(get_session),
+) -> dict:
+    """新消息提醒：工作台不在眼前时（标签页在后台、浏览器窗口不在最前），页面每几秒问一次，
+    有新的就在标签页标题和图标上显示数字、弹桌面通知。
+
+    只报要我处理的：
+    - 分给我的会话里客户发来的新消息（要回复的、有 AI 建议记录的；撤回的不算）；
+    - 新分给我、转给我的会话（我自己发起的不算）；
+    - 管理员另外报还没分给人、等他手动分配的会话里的新消息。管理员不因为所有群的消息都被提醒。
+    """
+    now = datetime.now(timezone.utc)
+    if after is None:
+        return {"now": now, "items": []}
+    if after.tzinfo is None:
+        after = after.replace(tzinfo=timezone.utc)
+    since = max(after - ALERT_OVERLAP, now - ALERT_LOOKBACK)
+    admin = staff.role == Role.ADMIN
+
+    rows = session.execute(
+        select(Message, Suggestion.created_at)
+        .join(Suggestion, Suggestion.message_id == Message.id)
+        .where(Suggestion.created_at > since, Message.recalled_at.is_(None))
+        .order_by(Suggestion.created_at.desc())
+        .limit(500)
+    ).all()
+    convs: dict[tuple, Conversation] = {}
+    group_ids = {m.group_id for m, _ in rows}
+    if group_ids:
+        for c in session.scalars(select(Conversation).where(Conversation.ended_at.is_(None),
+                                                            Conversation.group_id.in_(group_ids))):
+            convs[(c.channel, c.group_id)] = c
+
+    items: list[dict] = []
+    for m, at in rows:
+        conv = convs.get((m.channel, m.group_id))
+        if staff.id in routing.handlers(conv):
+            kind = "message"
+        elif admin and conv is not None and not routing.handlers(conv):
+            kind = "unassigned"
+        else:
+            continue
+        items.append({"id": str(m.id), "kind": kind, "channel": m.channel, "group_id": m.group_id,
+                      "group_name": m.group_name, "sender_name": m.sender_name, "preview": _preview(m), "at": at})
+
+    # 新分给我、转给我的会话：同一个群这次已经报了客户消息的（客户发消息时分来的）不再另报
+    reported = {(i["channel"], i["group_id"]) for i in items}
+    assigned = session.scalars(select(Conversation).where(
+        Conversation.ended_at.is_(None),
+        or_(and_(Conversation.assignee_id == staff.id, Conversation.assigned_at > since),
+            and_(Conversation.co_assignee_id == staff.id, Conversation.co_assigned_at > since)),
+    )).all()
+    for c in assigned:
+        key = (c.channel, c.group_id)
+        if key in reported or c.started_by == staff.name:
+            continue
+        at = c.co_assigned_at if c.co_assignee_id == staff.id else c.assigned_at
+        items.append({"id": f"assigned-{c.id}-{at.isoformat()}", "kind": "assigned", "channel": c.channel,
+                      "group_id": c.group_id, "group_name": None, "sender_name": None, "preview": "", "at": at})
+    items.sort(key=lambda i: i["at"], reverse=True)
+    items = items[:ALERT_LIMIT]
+    names: dict[tuple, str | None] = {}
+    for i in items:
+        if not i["group_name"]:
+            key = (i["channel"], i["group_id"])
+            if key not in names:
+                names[key] = _latest_group_name(session, *key)
+            i["group_name"] = names[key]
+    return {"now": now, "items": items}
+
+
 @router.get("/groups", response_model=list[GroupOut])
 def list_groups(
     view: Literal["todo", "unassigned", "all"] = "all",

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { changePassword, logout, ROLE_LABEL, setMyStatus, type Staff, type StaffStatus } from "./api";
+import { AlertMenuItems } from "./NewMessageAlerts";
 
 const STATUS: { key: StaffStatus; label: string; hint: string }[] = [
   { key: "online", label: "在线", hint: "可以接新会话" },
@@ -13,7 +14,7 @@ interface Props {
   notify: (text: string) => void;
 }
 
-/** 右上角：我是谁、在线状态、改密码、退出。 */
+/** 右上角：我是谁、在线状态、新消息提醒、改密码、退出。 */
 export default function UserMenu({ me, onChange, onLogout, notify }: Props) {
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
@@ -79,6 +80,8 @@ export default function UserMenu({ me, onChange, onLogout, notify }: Props) {
               <small>{s.hint}</small>
             </button>
           ))}
+          <hr />
+          <AlertMenuItems notify={notify} />
           <hr />
           <button role="menuitem" onClick={() => { setOpen(false); setPwOpen(true); }}>修改密码</button>
           <button role="menuitem" onClick={quit}>退出登录</button>
