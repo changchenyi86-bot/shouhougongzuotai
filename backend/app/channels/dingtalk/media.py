@@ -96,10 +96,14 @@ def repair_text_media(days=30):
             Message.channel == Channel.DINGTALK, Message.sent_at >= since,
             or_(Message.content.contains('mediaId='), Message.content.contains('fileId:')))).all()
         for msg in rows:
-            n = events.normalize(msg.raw or {}, 'history')
-            if not n:
+            # 工作台自己发出去的：原始数据是发送记录，按存下的文字认
+            n = None if (msg.raw or {}).get('source') == 'workbench' else events.normalize(msg.raw or {}, 'history')
+            if n:
+                typ, content = events.content_of(n)
+            elif parsed := events.parse_text(msg.content):
+                typ, content = events.message_type(parsed[0]), parsed[1]
+            else:
                 continue
-            typ, content = events.content_of(n)
             if (typ, content) != (msg.msg_type, msg.content):
                 msg.msg_type, msg.content = typ, content
                 fixed.append(msg.id)

@@ -69,6 +69,11 @@ def parse_text(text):
     return 'text', re.sub(r'[ \t]{2,}', ' ', shown).strip(), {'mediaId': first} if first else {}
 
 
+def message_type(kind):
+    return {'image': MessageType.IMAGE, 'video': MessageType.VIDEO, 'file': MessageType.FILE,
+            'audio': MessageType.OTHER}.get(kind, MessageType.TEXT)
+
+
 def media_of(raw):
     """消息原文里能下载的图片、文件：{'mediaId'} / {'fileId', 'fileName'}，没有返回 {}。"""
     body = _body(pick(raw or {}, 'content', 'body', 'text', 'msgContent'))
@@ -154,9 +159,7 @@ def content_of(n):
     body = n['content']
     if kind in ('text', 'markdown', 'richtext', 'rich_text'):
         if parsed := parse_text(body):
-            typ = {'image': MessageType.IMAGE, 'video': MessageType.VIDEO, 'file': MessageType.FILE,
-                   'audio': MessageType.OTHER}.get(parsed[0], MessageType.TEXT)
-            return typ, parsed[1]
+            return message_type(parsed[0]), parsed[1]
         return MessageType.TEXT, _rich(body)
     if kind in ('picture', 'image'):
         return MessageType.IMAGE, '[图片]'
