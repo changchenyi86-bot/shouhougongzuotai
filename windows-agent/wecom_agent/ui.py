@@ -50,6 +50,9 @@ RESULTS_CHANGES = 3  # 识字期间搜索结果变了就重认；连着变这么
 AT_POPUP_WAIT = 0.8  # 打 @ 后最多等成员列表弹出多少秒
 AT_FILTER_WAIT = 1.0  # 输入名字后最多等成员列表筛选好多少秒
 AT_CLOSE_WAIT = 0.6  # 选中成员后最多等成员列表收起多少秒
+# @ 成员列表和它外面画阴影的窗口的类名（真机 12-04 客服电脑1：DuiMenuWnd、PerryShadowWnd）。
+# 打 @ 时认到的类名也会记下来一起算
+AT_LIST_CLASSES = frozenset({"DuiMenuWnd", "PerryShadowWnd"})
 # 自己发的消息在右边：气泡靠右、文字在气泡里左对齐，所以每一行（包括多行消息最后那行短的）左边缘都离左边较远；
 # 别人的消息从左边头像旁开始（约消息区宽度的 5%~10%）。行（或图片）的左边缘在这个比例以右才算自己发的；真机可调
 OWN_LEFT = 0.15
@@ -792,6 +795,7 @@ class WeComDriver:
         self._warnings: list[str] = []  # 发出去了、但有没做到的（如没 @ 上），回报给工作台
         self._at_keys: str | None = None  # 打 @ 用哪种按键能弹出成员列表：unicode / shift2（第一次试出来后记住）
         self._at_space: bool | None = None  # 企业微信 @ 完一个人后会不会自己在名字后面加空格（第一次看出来后记住）
+        self._at_classes: set[str] = set(AT_LIST_CLASSES)  # @ 成员列表的窗口类名（打 @ 时认到的也记下）
         self._quote_mode: str | None = None  # 这次的引用怎么发的：native 点了「引用」/ text 在开头写明引用的话
         # 引用放进输入框后：(输入框那块区域, 点「引用」前那块区域的样子)，没发出时用来把引用去掉
         self._quote_area: tuple[tuple[int, int, int, int], object] | None = None
@@ -1923,6 +1927,7 @@ class WeComDriver:
             else:
                 self._quote_mode = "native"
                 content, at = self._skip_auto_at(content, at)
+        idle = self._popups()  # 填回复前企业微信的小窗口：按发送键前看有没有多出 @ 成员列表
         try:
             self._ensure_front(rect, [(ix, iy)])  # 粘贴前确认输入框上面没有别的程序的窗口
             # 核对 1：回复确实进了输入框（而不是别处）
@@ -1948,6 +1953,7 @@ class WeComDriver:
                             # 引用也跟着清掉了（真机 12-03：全选、删除会连引用一起删掉）：改成在开头写明引用的话再填
                             content = self._quote_fallback(quote, content, "重填时引用被清掉了")
             self._mark("填写并核对")
+            self._close_member_list(idle, content, ix, iy)
             # 核对 2：按发送键前再确认一次还是这个群
             before = self._press_send(rect, name, ix, iy)
             self._mark("核对群名并按发送")
@@ -2121,6 +2127,8 @@ class WeComDriver:
                 self.gui.hotkey("shift", "2")
             popup = self._wait_popup(before, AT_POPUP_WAIT)
             if popup is not None:
+                now = self._popups()
+                self._at_classes.update(now[h][0] for h in popup[0] if h in now)
                 if self._at_keys != way:
                     log.info("打 @ 用 %s 能弹出成员列表（多出来的窗口：%s）", way, popup[1])
                 self._at_keys = way
@@ -2165,13 +2173,15 @@ class WeComDriver:
         if popup is None:
             self._debug_shot("mention-nopopup")
             self._check_focus()
-            type_unicode(m.name)  # 名字按普通文字补上
+            self._type_name(m.name)  # 名字按普通文字补上
             return "企业微信没有弹出成员列表"
         hwnds, cls = popup
-        before = self._grab(pane)[0]
-        self._check_focus()
-        type_unicode(query)
-        self._wait_filtered(pane, before)
+        if query:
+            before = self._grab(pane)[0]
+            self._check_focus()
+            type_unicode(query)
+            self._wait_filtered(pane, before)
+        # 名字里没有能用来筛选的字（12-04 客户的群昵称就叫「@」）：不筛，在刚弹出的列表里找他
         whole = self._results_box(rect)
         like = (whole[2] - whole[0], whole[3] - whole[1])
         # 成员列表在哪：看打 @ 前后聊天区画面变了的地方（真机上窗口报的位置和列表实际画的位置对不上，
@@ -2197,7 +2207,7 @@ class WeComDriver:
         if index is None:
             self._check_focus()  # 成员列表一闪就没、什么都没认出来：多半是键盘被抢走了
             self._close_popup(hwnds)
-            type_unicode(m.name[len(query):])
+            self._type_name(m.name[len(query):])
             return why
         self._check_focus()
         self.gui.click(*lines[index].center)
@@ -2206,9 +2216,49 @@ class WeComDriver:
             time.sleep(0.04)
         if popup_box(hwnds) is not None:
             self._close_popup(hwnds)
-            type_unicode(m.name[len(query):])
+            self._type_name(m.name[len(query):])
             return "点了成员列表里的名字，但列表没有收起"
         return None
+
+    def _close_member_list(self, idle: dict, content: str, ix: int, iy: int) -> None:
+        """回复以 @ 结尾时（12-04 客户的群昵称就叫「@」，回复末尾是「@@」），粘贴完光标停在 @ 后面，
+        企业微信会弹出 @ 成员列表，这时按回车是在列表里选人，消息发不出去。按发送键前等一下看它弹没弹，
+        弹了先按 Esc 收起；收不起来就清空输入框，不发。
+        """
+        if not content.endswith(("@", "＠")):
+            return
+        # 只认成员列表那几种窗口（新消息提醒等别的小窗口不管，不乱按 Esc）
+        deadline = time.monotonic() + AT_POPUP_WAIT
+        while True:
+            time.sleep(0.05)
+            found = {h: v for h, v in self._popups().items()
+                     if (h not in idle or idle[h] != v) and v[0] in self._at_classes}
+            if found or time.monotonic() >= deadline:
+                break
+        hwnds = list(found)
+        if not hwnds or popup_box(hwnds) is None:
+            return
+        log.info("按发送键前企业微信弹着 @ 成员列表（%s），先收起", "、".join(f"{c}{r}" for c, r in found.values()))
+        self._check_focus()
+        self._close_popup(hwnds)
+        if popup_box(hwnds) is not None:
+            self._clear_input(ix, iy)
+            raise UIError("回复以 @ 结尾，企业微信弹出的成员列表收不起来，未发送")
+        if "按发送键前收起了 @ 成员列表" not in self._notes:
+            self._notes.append("按发送键前收起了 @ 成员列表")
+
+    def _type_name(self, text: str) -> None:
+        """没 @ 上的名字按普通文字补上。名字里有 @ 的粘贴进去：逐字打 @ 会又弹出成员列表，
+        之后按的发送键被列表吃掉，消息发不出去（12-04 群昵称就叫「@」的客户）。"""
+        if not text:
+            return
+        if not mentions.has_at(text):
+            type_unicode(text)
+            return
+        self.clip.set_text(text)
+        time.sleep(PASTE_SETTLE)
+        self._check_focus()
+        self._keys("ctrl+v")
 
     def _debug_shot(self, tag: str) -> None:
         """调试 @ 时（config.ini 里 mention_debug = true）留一张截图。平时不截，不耽误发送。"""

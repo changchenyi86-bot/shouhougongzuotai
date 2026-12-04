@@ -1,5 +1,6 @@
 """用假的鼠标键盘、剪贴板和识字结果，检查 WeComDriver 的发送步骤和各项核对（真机测试见使用说明）。"""
 
+import re
 import types
 from pathlib import Path
 
@@ -120,7 +121,8 @@ class FakeChat:
         if self.at_query is not None:
             for line in self.at_lines():
                 if line.center == (x, y):
-                    name = line.text.split("@")[0]
+                    # 成员列表一行：名字后面可能带来源（「张三@微信」「@ @微信」——群昵称就叫「@」的人）
+                    name = re.sub(r"\s*@[^@]*$", "", line.text) or line.text
                     text = self.inputs.get(self.current, "")
                     typed = "@" + self.at_query
                     if text.endswith(typed):
@@ -169,6 +171,13 @@ class FakeChat:
         if key == "esc" and self.at_query is not None:
             self.at_query = None
             self.selected = False
+            return
+        if key == "enter" and self.at_query is not None:
+            # 成员列表弹着时按回车：选中列表里第一个人，消息没发出去（真机 12-04）
+            rows = self.at_lines()
+            if rows:
+                self.click(*rows[0].center)
+            self.at_query = None
             return
         if key == "backspace" and self.focus == "input":
             text = self.inputs.get(self.current, "")
@@ -237,6 +246,8 @@ class FakeChat:
                 if self.focus == "input" and not self.selected and isinstance(text_now, str):
                     value = text_now + value
                 self._set(value)
+                if self.focus == "input" and value.endswith("@") and self.at_keys:
+                    self.at_query = ""  # 粘贴完光标停在 @ 后面：企业微信也会弹出成员列表（真机 12-04）
             elif kind != "text" and self.focus == "input" and not self.paste_media_broken:
                 self._set((kind, value))
         elif keys == ("ctrl", "c") and self.selected and self.focus == "input":
@@ -388,7 +399,7 @@ def chat(monkeypatch, request):
     # 真机上成员列表外面套着画阴影的窗口：打 @ 后多出来两个窗口，合起来的范围是成员列表
     shadow = (fake.at_box[0] - 10, fake.at_box[3], fake.at_box[2] + 10, fake.at_box[3] + 10)
     monkeypatch.setattr(ui, "list_popups",
-                        lambda pid, main: {98: ("PerryShadowWnd", shadow), 99: ("AtListWnd", fake.at_box)}
+                        lambda pid, main: {98: ("PerryShadowWnd", shadow), 99: ("DuiMenuWnd", fake.at_box)}
                         if fake.at_query is not None else ({88: ("Menu", (590, 290, 680, 440))}
                                                            if fake.recall_menu is not None else dict(fake.stray)))
     monkeypatch.setattr(ui, "close_window", lambda hwnd: fake.stray.pop(hwnd, None))
@@ -1393,6 +1404,41 @@ def test_unexpected_input_falls_back_to_plain_text(chat):
     r = chat.driver.send(G, "@张三 您好", mentions=[at("张三")])
     assert r.ok and "「张三」" in r.warning
     assert chat.sent == [(G, "@张三 您好")]
+
+
+def test_mention_name_is_at_sign_at_end(chat):
+    # 真机 12-04：客户的群昵称就叫「@」，回复末尾 @ 他。原来打「@」再打名字「@」，企业微信又弹一个列表，
+    # 输入框里成了「@@@」，退回普通文字后末尾的 @ 又弹出列表，回车被列表吃掉，发不出去
+    chat.members = ["@ @微信", "alexyang @微信", "李四"]
+    content = "镜像也没有换，要不一起换掉？@@"
+    r = chat.driver.send(G, content, mentions=[at("@", "wechat")])
+    assert r.ok and r.warning is None, (r.error, r.warning)
+    assert chat.picked == ["@"]  # 不筛选，在刚弹出的列表里点中「@ @微信」
+    assert [(g, t.rstrip()) for g, t in chat.sent] == [(G, content)]
+
+
+def test_mention_name_is_at_sign_at_start(chat):
+    chat.members = ["alexyang @微信", "@ @微信"]
+    r = chat.driver.send(G, "@@ 11-25号反馈的问题处理好了", mentions=[at("@", "wechat")])
+    assert r.ok and r.warning is None and chat.picked == ["@"]
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@@ 11-25号反馈的问题处理好了")]
+
+
+def test_at_sign_name_not_in_list_pasted_and_list_closed_before_send(chat):
+    # 列表第一屏里没有他：按普通文字补上（粘贴，不逐字打 @），回复以 @ 结尾弹出的列表先收起再发
+    chat.members = ["李四"]
+    content = "要不一起换掉？@@"
+    r = chat.driver.send(G, content, mentions=[at("@", "wechat")])
+    assert r.ok, r.error
+    assert "没有找到「@」" in r.warning
+    assert chat.sent == [(G, content)] and chat.picked == []
+
+
+def test_reply_ending_with_at_closes_member_list_before_send(chat):
+    chat.members = ["李四"]
+    r = chat.driver.send(G, "发到这个邮箱就行：support@")
+    assert r.ok, r.error
+    assert chat.sent == [(G, "发到这个邮箱就行：support@")] and chat.picked == []
 
 
 def test_mention_missing_from_text(chat):

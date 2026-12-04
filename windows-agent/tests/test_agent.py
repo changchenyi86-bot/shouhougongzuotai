@@ -441,6 +441,8 @@ def test_query_stops_at_space_and_is_short():
     assert query_of("John Smith") == "John"
     assert query_of("国投证券_朱燕军") == "国投证券_朱燕军"
     assert len(query_of("一" * 30)) == 12
+    assert query_of("@") == ""  # 群昵称就叫「@」：不筛选（再打 @ 会又弹一个列表）
+    assert query_of("张三@ABC") == "张三"
 
 
 def test_pick_prefers_exact_and_tolerates_width_differences():

@@ -46,8 +46,16 @@ def split(content: str, mentions: list[Mention]) -> tuple[list[str | Mention], l
 
 
 def query_of(name: str) -> str:
-    """打 @ 后接着输入哪几个字来筛选成员：名字里第一个空白之前的部分（企业微信遇到空格会收起列表）。"""
-    return re.split(r"\s", name.strip(), maxsplit=1)[0][:QUERY_MAX]
+    """打 @ 后接着输入哪几个字来筛选成员：名字里第一个空白之前的部分（企业微信遇到空格会收起列表）。
+
+    名字里的 @ 也不打：在成员列表里再打 @ 会又弹出一个列表（12-04 群昵称就叫「@」的客户，按了发送键
+    却被列表吃掉）。名字开头就是 @ 时返回空，不筛选。
+    """
+    return re.split(r"[\s@＠]", name.strip(), maxsplit=1)[0][:QUERY_MAX]
+
+
+def has_at(text: str) -> bool:
+    return "@" in text or "＠" in text
 
 
 def _norm(text: str) -> str:
