@@ -225,7 +225,9 @@ class Settings(BaseSettings):
 
     # ---- 附件（图片、文件） ----
     attachment_dir: str = "./data/attachments"
-    attachment_max_mb: int = 20  # 上传和下载的单个文件上限
+    attachment_max_mb: int = 20  # 后台下载客户在群里发的图片、文件的单个上限
+    # 同事在工作台上传、要发到群里（或附到工单）的单个文件上限。前面的网页容器 nginx 的 client_max_body_size 要比它大
+    upload_max_mb: int = 100
     video_max_mb: int = 100  # 客户群里发的视频下载上限（企业微信视频通常比图片、文件大）
 
     # ---- 自动发送（电脑端发送程序操作企业微信客户端） ----

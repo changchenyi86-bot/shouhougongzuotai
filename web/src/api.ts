@@ -368,7 +368,9 @@ async function failure(res: Response): Promise<Error> {
       ? d.map((x: { msg?: string }) => (x.msg ?? "").replace(/^Value error, /, "")).join("；")
       : d ?? detail;
   } catch {
-    /* 非 JSON 错误 */
+    /* 非 JSON 错误：前面的网页服务器直接挡下的，换成看得懂的话 */
+    if (res.status === 413) detail = "文件太大，超过了工作台的上传上限，请压缩或拆开后再发，或改发网盘链接";
+    else if (res.status === 502 || res.status === 504) detail = "工作台后台暂时连不上，请稍后再试";
   }
   if (res.status === 401 && !res.url.includes("/api/auth/")) window.dispatchEvent(new Event(AUTH_REQUIRED));
   return new Error(String(detail));

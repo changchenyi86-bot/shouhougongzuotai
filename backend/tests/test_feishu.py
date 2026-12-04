@@ -160,6 +160,30 @@ def test_send_landed_recall(feishu):
         assert all(m.recalled_at for m in send_queue.landed(s, [task])[task.id].messages)
 
 
+def test_files_over_feishu_limit_rejected_before_queue(feishu, client, monkeypatch):
+    # 飞书开放平台：文件最多 30MB、图片最多 10MB。超了在建任务前就说清楚，不等飞书接口报错
+    monkeypatch.setattr(attachments, 'MB', 1)
+    with db.SessionLocal() as s:
+        big = attachments.save(s, b'x' * 31, '用户手册.docx', 'upload', limit=100)
+        ok = attachments.save(s, b'x' * 30, '说明.pdf', 'upload', limit=100)
+        pic = attachments.save(s, b'\x89PNG' + b'x' * 7, 'a.png', 'upload', limit=100)
+        s.commit()
+        ids = {'big': str(big.id), 'ok': str(ok.id), 'pic': str(pic.id)}
+        with pytest.raises(send_queue.SendRejected, match='最多只能发 30MB 的文件'):
+            send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '', [big.id], '李四')
+        with pytest.raises(send_queue.SendRejected, match='最多只能发 10MB 的图片'):
+            send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '', [pic.id], '李四')
+        assert send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '', [ok.id], '李四')
+        s.rollback()
+    monkeypatch.setattr(send_queue, 'kick_feishu', lambda *a: None)
+    r = client.post('/api/conversations/send', json={'channel': 'feishu', 'group_id': 'oc_1', 'content': '手册',
+                                                     'attachment_ids': [ids['big']]})
+    assert r.status_code == 409, r.text
+    assert r.json()['detail'].startswith('「用户手册.docx」有 31.0MB，飞书群里最多只能发 30MB 的文件')
+    # 企业微信不受飞书的上限影响
+    assert attachments.send_limit_problem(Channel.WECOM, 'a.docx', 10**9, False) is None
+
+
 def test_failure_allowlist_and_partial_recall(feishu, monkeypatch):
     with db.SessionLocal() as s:
         monkeypatch.setattr(settings, 'feishu_send_allow_chats', 'oc_other')
