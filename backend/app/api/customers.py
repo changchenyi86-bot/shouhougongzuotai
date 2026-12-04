@@ -28,6 +28,11 @@ def _ensure_group(session: Session, channel: Channel, group_id: str) -> None:
 def _can_link(session: Session, staff: Staff, channel: Channel, group_id: str) -> bool:
     if staff.role == Role.ADMIN:
         return True
+    from app.channels.wecom import single
+    if channel == Channel.WECOM and single.is_single(group_id):
+        conv = routing.current(session, channel, group_id)
+        if conv and staff.id in (conv.assignee_id, conv.co_assignee_id):
+            return True
     owner = routing.owner_of(session, channel, group_id)
     return owner is not None and owner.id == staff.id
 
@@ -41,13 +46,18 @@ def card(channel: Channel, group_id: str, staff: Staff = Depends(current_staff),
     customer = link.customer if link else None
     profile = session.get(CustomerProfile, customer) if customer else None
     name = customers.group_name(session, channel, group_id)
+    from app.channels.wecom import single
+    from app import knowledge_owners
+    info = single.outputs(session, [(channel, group_id)]).get((channel, group_id))
+    lines = ({'BD' if c == 'ed' else 'BI' for c in knowledge_owners.group_codes(session, channel, group_id, name)}
+             if info else customers.group_lines(name))
     return CustomerCardOut(
-        group_name=name,
+        contact=info, group_name=name,
         link=CustomerLinkOut(customer=customer, source=link.source if link else None,
                              candidates=(link.candidates or []) if link else [],
                              updated_by=link.updated_by if link else None),
         profile=CustomerProfileOut.model_validate(profile) if profile else None,
-        alerts=customers.alerts(profile, customers.group_lines(name)),
+        alerts=customers.alerts(profile, lines),
         notes=[CustomerNoteOut.model_validate(n) for n in customers.notes_for(session, channel, group_id, customer)],
         records=[ServiceRecordOut.model_validate(r)
                  for r in customers.recent_records(session, channel, group_id, RECENT_RECORDS)],
@@ -99,6 +109,13 @@ def set_link(body: CustomerLinkIn, staff: Staff = Depends(current_staff),
             CustomerNote.channel == body.channel, CustomerNote.group_id == body.group_id,
             CustomerNote.customer.is_(None)).values(customer=body.customer))
     session.commit()
+    from app.channels.wecom import single
+    if body.channel == Channel.WECOM and single.is_single(body.group_id):
+        single.fill_owner(session, body.group_id)
+        conv = routing.current(session, body.channel, body.group_id)
+        if conv and conv.assignee_id is None:
+            routing.assign(conv, routing.pick(session, body.channel, body.group_id))
+        session.commit()
     return CustomerLinkOut(customer=row.customer, source=row.source, candidates=[], updated_by=row.updated_by)
 
 

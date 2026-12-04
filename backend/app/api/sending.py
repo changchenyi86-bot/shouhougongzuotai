@@ -396,11 +396,13 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
     等待期间发送程序要是断开了（比如被关掉），就不再领任务，免得把任务交给一个已经不在的程序。
     """
 
+    from app.channels.wecom import single
+
     def attempt() -> tuple[AgentClaimOut | None, float]:
         # 撤回有时限，先看有没有要撤回的（只交给发出那几条的这台、并且会撤回的新版发送程序）
         if task := send_queue.claim_recall(session, body.agent_id, body.features):
             return AgentClaimOut(task=None, retry_after=0, recall=AgentRecall(
-                id=task.id, group_name=task.group_name, content=task.content,
+                id=task.id, chat_type="single" if task.channel == Channel.WECOM and single.is_single(task.group_id) else "group", group_name=task.group_name, content=task.content,
                 attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
                 mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
                 sent_at=task.finished_at, deadline=task.recall_deadline)), 0
@@ -411,7 +413,7 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
         quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
         native = quoted is not None and task.quote_mode != "text"
         return AgentClaimOut(task=AgentTask(
-            id=task.id, channel=task.channel, group_id=task.group_id, group_name=task.group_name,
+            id=task.id, chat_type="single" if task.channel == Channel.WECOM and single.is_single(task.group_id) else "group", channel=task.channel, group_id=task.group_id, group_name=task.group_name,
             # 旧版发送程序不会引用：claim 已标成在开头写明引用的话，这里直接把那几行加进要发的文字
             content=task.content if native or quoted is None else quotes.with_prefix(quoted, task.content),
             created_at=task.created_at,

@@ -202,11 +202,14 @@ def list_groups(
     keys = routing.visible(session, staff)
     if keys is not None:
         groups = {k: g for k, g in groups.items() if k in keys}
+    from app.channels.wecom import single
+    single_info = single.outputs(session, groups.keys())
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
     line_owners = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))}
     manual_products = {(p.channel, p.group_id): p.products for p in session.scalars(select(GroupProduct))}
     open_convs, ended = _open_and_ended(session)
     for key, g in groups.items():
+        g.single = single_info.get(key)
         g.owner = _brief(owners.get(key))
         codes = products.normalize(manual_products.get(key)) or products.by_name(g.group_name)
         g.mixed = knowledge_owners.is_mixed(codes)
@@ -287,9 +290,12 @@ def group_directory(
     if q:
         result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()]
     result = result[:limit]
+    from app.channels.wecom import single
+    single_info = single.outputs(session, [(g.channel, g.group_id) for g in result])
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
     open_convs, ended = _open_and_ended(session)
     for g in result:
+        g.single = single_info.get((g.channel, g.group_id))
         key = (g.channel, g.group_id)
         g.owner = _brief(owners.get(key))
         conv = open_convs.get(key)
@@ -488,7 +494,9 @@ def conversation(
     send_queue.expire_stale(session)
     outbox = _outbox(session, channel, group_id)
     conv = routing.current(session, channel, group_id)
-    extra = dict(outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
+    from app.channels.wecom import single
+    single_info = single.outputs(session, [(channel, group_id)]).get((channel, group_id))
+    extra = dict(single=single_info, outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
                  owner=_brief(routing.owner_of(session, channel, group_id)),
                  assignee=_brief(conv.assignee) if conv else None,
                  co_assignee=_brief(conv.co_assignee) if conv else None, conversation_open=conv is not None,

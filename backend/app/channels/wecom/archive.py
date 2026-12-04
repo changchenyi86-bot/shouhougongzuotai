@@ -112,6 +112,38 @@ def to_message_in(record: dict, group: GroupInfo) -> MessageIn | None:
     )
 
 
+def single_message(session, record, accounts, directory):
+    from app import colleagues
+    from app.channels.wecom import single
+    if record.get('roomid') or record.get('action') != 'send':
+        return None
+    participants = [record.get('from')] + (record.get('tolist') or [])
+    if len(participants) != 2 or any(not isinstance(p, str) or not p for p in participants):
+        return None
+    internal = [p for p in participants if sender_kind(p) == 'internal']
+    external = [p for p in participants if sender_kind(p) != 'internal']
+    if len(internal) != 1 or len(external) != 1 or internal[0] not in accounts:
+        return None
+    account, outsider = internal[0], external[0]
+    group_id = single.make_id(account, outsider)
+    if len(group_id) > 128:
+        log.warning('单聊 ID 超过 128 字符，跳过')
+        return None
+    person = single.contact(session, outsider, directory)
+    name = single.display_name(person, account) or outsider
+    # 同事的个人微信（名单上的、名字带公司名的、备注或昵称和工作台成员同名的）私聊发送号，不是客户的问题，不收
+    staff = colleagues.staff_names()
+    if colleagues.is_colleague(Channel.WECOM, outsider, name) or name in staff or (person and person.name in staff):
+        return None
+    kind, content = _content_of(record)
+    sender = record.get('from')
+    return MessageIn(channel=Channel.WECOM, external_id=record['msgid'], group_id=group_id,
+                     group_name=name, is_external_group=True, sender_id=sender,
+                     sender_name=name if sender == outsider else accounts[account] or account,
+                     msg_type=kind, content=content,
+                     sent_at=datetime.fromtimestamp(record.get('msgtime', 0) / 1000, tz=timezone.utc), raw=record)
+
+
 def mark_recalled(session, record: dict) -> Message | None:
     """会话存档里的撤回记录（action=recall）：把被撤回的那条标上撤回时间。客户撤回自己的消息、我们撤回回复都会有。"""
     pre = (record.get("revoke") or {}).get("pre_msgid")
@@ -197,7 +229,10 @@ class ArchiveSyncer:
         for room_id, sender in no_sender_name:
             missing.setdefault(room_id, set()).add(sender)
         groups = people = 0
+        from app.channels.wecom import single
         for room_id, senders in missing.items():
+            if single.is_single(room_id):
+                continue
             info = self._directory.lookup(room_id)
             where = (wecom, Message.group_id == room_id)
             if room_id in no_group_name and info.name:
@@ -219,6 +254,9 @@ class ArchiveSyncer:
 
         created = skipped = 0
         with db.SessionLocal() as session:
+            from app.models import SendAgent
+            accounts = {a.account_id: a.account_name for a in session.scalars(
+                select(SendAgent).where(SendAgent.account_id.is_not(None))) if a.account_id}
             try:
                 self.backfill_names(session)
             except Exception:  # noqa: BLE001  补名字失败不影响拉消息
@@ -253,8 +291,16 @@ class ArchiveSyncer:
                             send_queue.note_archive_recall(session, recalled)
                     elif record is not None:
                         data = (to_message_in(record, self._group(record["roomid"], record.get("from")))
-                                if record.get("roomid") else None)
+                                if record.get("roomid") else single_message(session, record, accounts, self._directory))
                         if data is not None:
+                            if not record.get('roomid') and not session.scalar(
+                                    select(Message.id).where(Message.channel == Channel.WECOM, Message.group_id == data.group_id).limit(1)):
+                                from app.channels.wecom import single
+                                try:
+                                    single.prepare(session, data.group_id, self._directory)
+                                except Exception:
+                                    session.rollback()
+                                    log.exception('准备单聊失败，继续入库')
                             msg, is_new = ingest(session, data)
                             created += int(is_new)
                             if is_new and media.wants_media(msg):

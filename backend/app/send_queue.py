@@ -159,6 +159,9 @@ def membership(session: Session, channel: Channel, group_id: str, agent: SendAge
     这个号在群里说过话，就仍然算在群里（12-03 真机上 POPO 挡住了企业微信，没搜到群，被误记成不在群里）。
     fresh：成员名单里没有这个号时是否重查最新的名单（发送前要准；分会话时用缓存就够，免得频繁查企业微信）。
     """
+    from app.channels.wecom import single
+    if channel == Channel.WECOM and (ids := single.parse(group_id)):
+        return bool(agent.account_id and agent.account_id == ids[0])
     recorded = session.get(SendMembership, (channel, group_id, agent.agent_id))
     if recorded is not None and recorded.account_id == agent.account_id and recorded.member:
         return True
@@ -222,6 +225,21 @@ class Route:
 
 def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID | None,
           agent_id: str | None = None, exclude: Collection[str] = ()) -> Route:
+    from app.channels.wecom import single
+    ids = single.parse(group_id) if channel == Channel.WECOM else None
+    if ids:
+        all_accounts = list(session.scalars(select(SendAgent).where(SendAgent.account_id == ids[0])))
+        name = next((a.account_name for a in all_accounts if a.account_name), None) or account_name(session, ids[0]) or ids[0]
+        matches = [a for a in all_accounts if a.agent_id not in exclude and (not agent_id or a.agent_id == agent_id)]
+        if not matches:
+            return Route(None, team_id, message=f'单聊只能用「{name}」回复，它没有登录在发送电脑上，请复制后在企业微信里手动发送')
+        ready = [a for a in matches if is_ready(a)]
+        if not ready:
+            return Route(None, team_id, message=f'「{name}」的发送电脑现在不在线')
+        supported = [a for a in ready if 'single_chat' in (a.features or [])]
+        if not supported:
+            return Route(None, team_id, message=f'「{name}」的发送程序版本太旧，还不会发单聊，请复制后手动发送')
+        return Route(primary(session, supported, channel, group_id, team_id), team_id)
     agents = [a for a in known_agents(session) if a.agent_id not in exclude]
     if agent_id:
         agent = next ( (a for a in agents if a.agent_id == agent_id), None)
@@ -271,6 +289,9 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
 
 def _reroute(session: Session, task: SendTask, exclude: Collection[str]) -> Route:
     result = route(session, task.channel, task.group_id, task.team_id, exclude=exclude)
+    from app.channels.wecom import single
+    if task.channel == Channel.WECOM and single.is_single(task.group_id):
+        return result
     # 失败或掉线不能因排除原号而静默跨组；原组在群里有号即需要确认。
     if result.agent and task.team_id and result.agent.team_id != task.team_id:
         same = [a for a in known_agents(session) if a.team_id == task.team_id and
@@ -304,9 +325,20 @@ def target_group_name(session: Session, channel: Channel, group_id: str) -> str:
     )
     if not name:
         raise SendRejected("还不知道这个群在企业微信里的名字，无法自动发送，请复制后手动发送")
+    from app.channels.wecom import single
+    ids = single.parse(group_id) if channel == Channel.WECOM else None
+    if ids:
+        candidates = session.scalars(select(Message.group_id).where(
+            Message.channel == channel, Message.group_name == name, Message.group_id != group_id).distinct())
+        if any((parsed := single.parse(g)) and parsed[0] == ids[0] for g in candidates):
+            agent = session.scalar(select(SendAgent).where(SendAgent.account_id == ids[0]).limit(1))
+            label_name = (agent.account_name if agent else None) or account_name(session, ids[0]) or ids[0]
+            raise SendRejected(f'「{label_name}」有不止一个联系人叫「{name}」，为避免发错人，请复制后手动发送（或在企业微信里把备注改成不同的）')
+        return name
     others = session.scalar(
         select(func.count(distinct(Message.group_id))).where(
-            Message.channel == channel, Message.group_name == name, Message.group_id != group_id
+            Message.channel == channel, Message.group_name == name, Message.group_id != group_id,
+            or_(Message.channel != Channel.WECOM, ~Message.group_id.startswith(single.PREFIX))
         )
     )
     if others:
@@ -373,11 +405,17 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
     if selected.confirm:
         raise SendNeedsConfirm(selected.message or "同组发送号暂时无法发送", selected.confirm)
     if not selected.agent:
+        from app.channels.wecom import single
+        if channel == Channel.WECOM and single.is_single(group_id):
+            raise SendRejected(selected.message or '无法选择发送号')
         raise SendRejected((selected.message or "无法选择发送号") + "，请复制后手动发送")
     if not content.strip() and not attachment_ids:
         raise SendRejected("没有要发送的内容")
     name = target_group_name(session, channel, group_id)
     _check_group_rate(session, group_id)
+    from app.channels.wecom import single
+    if channel == Channel.WECOM and single.is_single(group_id):
+        mentions = None
     task = SendTask(suggestion_id=sug.id if sug else None, channel=channel, group_id=group_id, group_name=name,
                     content=content, attachment_ids=[str(a) for a in attachment_ids] or None,
                     mentions=mentions or None, created_by=operator, created_at=_now(),
@@ -461,6 +499,12 @@ def claim(session: Session, agent_id: str, features: list[str] | None = None) ->
             return None, wait
     now = _now()
     mine = and_(SendTask.status == S.QUEUED, or_(SendTask.assigned_agent == agent_id, SendTask.assigned_agent.is_(None)))
+    from app.channels.wecom import single
+    not_single = or_(SendTask.channel != Channel.WECOM, ~SendTask.group_id.startswith(single.PREFIX))
+    if 'single_chat' not in (features or []) or not agent or not agent.account_id:
+        mine = and_(mine, not_single)
+    else:
+        mine = and_(mine, or_(not_single, SendTask.group_id.startswith(single.make_id(agent.account_id, ''), autoescape=True)))
     task = session.scalar(
         select(SendTask).where(mine, or_(SendTask.retry_at.is_(None), SendTask.retry_at <= now))
         .order_by(SendTask.created_at).limit(1).with_for_update(skip_locked=True)
@@ -786,8 +830,10 @@ def claim_recall(session: Session, agent_id: str, features: list[str] | None) ->
         return None
     expire_recalls(session)  # 过了企业微信时限还没领走的，不再交出去
     session.commit()
+    from app.channels.wecom import single
+    allowed = True if 'single_chat' in (features or []) else or_(SendTask.channel != Channel.WECOM, ~SendTask.group_id.startswith(single.PREFIX))
     task = session.scalar(
-        select(SendTask).where(SendTask.recall_status == "queued", SendTask.agent_id == agent_id)
+        select(SendTask).where(SendTask.recall_status == "queued", SendTask.agent_id == agent_id, allowed)
         .order_by(SendTask.recall_requested_at).limit(1).with_for_update(skip_locked=True))
     if task is None:
         return None
