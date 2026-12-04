@@ -462,7 +462,7 @@ class SendTaskOut(BaseModel):
     landed: bool = False
     quote: QuoteOut | None = Field(default=None, description="引用回复的那条群消息")
     quote_mode: str | None = Field(default=None, description="native 渠道里的真引用 / text 在开头写明引用的话；还没发出时为空")
-    can_edit: bool = Field(default=False, description="能在渠道里直接改这条（目前只有钉钉文字消息）")
+    can_edit: bool = Field(default=False, description="能在渠道里直接改这条（钉钉、飞书的文字消息）")
     edited_at: datetime | None = None
     edited_by: str | None = None
 

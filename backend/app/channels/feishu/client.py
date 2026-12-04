@@ -126,6 +126,12 @@ class FeishuClient:
     def recall(self, message_id):
         return self._request('DELETE', f'/open-apis/im/v1/messages/{quote(message_id, safe="")}')
 
+    def edit(self, message_id, msg_type, content):
+        """直接改机器人自己发的文字消息（飞书「编辑消息」），群里原消息就地改掉。
+        飞书的限制：只能改文字和富文本、一条最多改 20 次、超过租户设的可编辑时间不能改。"""
+        return self._request('PUT', f'/open-apis/im/v1/messages/{quote(message_id, safe="")}',
+                             json={'msg_type': msg_type, 'content': json.dumps(content, ensure_ascii=False)})
+
     def download_resource(self, message_id, file_key, kind):
         response = self._request('GET', f'/open-apis/im/v1/messages/{quote(message_id, safe="")}/resources/{quote(file_key, safe="")}', params={'type': kind})
         if not isinstance(response, httpx.Response):
