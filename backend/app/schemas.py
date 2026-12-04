@@ -120,6 +120,7 @@ class SuggestionOut(BaseModel):
     needs_reply: bool | None = Field(default=None, description="AI 判断是否需要回复")
     auto_dismissed: bool = Field(default=False, description="AI 判为无需回复、自动标记的")
     reopened_by: str | None = None
+    fold_note: str | None = Field(default=None, description="AI 把这一轮并到了后面最新一条待回复，理由")
     adoption: Literal["exact", "minor", "major", "unused"] | None = Field(
         default=None, description="采纳情况：原样采纳 / 小改 / 大改 / 未用")
     adoption_score: float | None = None

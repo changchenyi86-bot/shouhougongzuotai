@@ -132,6 +132,8 @@ export interface Suggestion {
   covers?: string[];
   /** 已并入的那条建议（status 为 merged 时） */
   merged_into?: string | null;
+  /** 待回复收敛：AI 看这一轮和后面最新一轮是同一件事（或不用单独回），并了过去，这里是理由 */
+  fold_note?: string | null;
   /** AI 结合上下文补全的、这一轮要解决的问题 */
   question?: string | null;
   /** 查的是哪个产品的知识 */

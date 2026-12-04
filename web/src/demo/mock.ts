@@ -616,6 +616,8 @@ function build(): Room[] {
     adoption: "exact",
   });
   say(bank, null, 10, 11, "@sln 您好，从日志看是导出请求超时（504）。这张报表数据量较大，建议先在「导出设置」里把导出方式改成「后台导出」，导出完成后会在消息中心提醒您下载。");
+  // 隔了一阵客户先问了一句（单独一轮），后面又接着说：AI 看是同一件事，并到最新一条（待回复只剩一项）
+  const early = say(bank, "p3Lm", 10, 15, "后台导出在哪里改？没找到这个设置");
   // 客户接着连发两句追问：两句并成一轮，AI 只写一条建议，先把追问补全成完整的问题再查知识
   // 客户在微信里引用了上面那条回复再追问（会话存档里引用拼在前面，页面上显示成回复加下面一块引用）
   const first = say(
@@ -627,6 +629,11 @@ function build(): Room[] {
   );
   m = say(bank, "p3Lm", 10, 24, "消息中心里一直显示排队中，等了十几分钟了");
   suggest(bank, first, "merged", { merged_into: `s-${m.id}` });
+  suggest(bank, early, "merged", {
+    merged_into: `s-${m.id}`,
+    content: "您好，在报表右上角「导出」旁边的设置里，把导出方式改成「后台导出」即可。",
+    fold_note: "客户先问后台导出在哪里改，后面已经改好并接着反馈排队，是同一件事",
+  });
   suggest(bank, m, "ready", {
     covers: [first.id, m.id],
     question: "报表导出超时（504），改成后台导出后，消息中心里的导出任务一直排队中，十几分钟没有完成",
@@ -1399,7 +1406,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   hit = path.match(/^suggestions\/([^/]+)\/reopen$/);
   if (hit) {
     const s = findSuggestion(hit[1])!;
-    Object.assign(s, { status: "ready", auto_dismissed: false, handled_by: null, reopened_by: ME.name });
+    Object.assign(s, { status: "ready", auto_dismissed: false, handled_by: null, reopened_by: ME.name, merged_into: null, fold_note: null });
     return s;
   }
 

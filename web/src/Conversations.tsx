@@ -190,6 +190,24 @@ function MergedChip({ target, focused, onFocus }: { target: Suggestion | null; f
   );
 }
 
+/** 待回复收敛：AI 看这一轮和后面最新一条是同一件事（客户接着说、内部讨论、已过时），并了过去；其实要单独回就点「要回复」 */
+function FoldedChip({ s, focused, onFocus, onReopen }: { s: Suggestion; focused: boolean; onFocus: () => void; onReopen: () => void }) {
+  return (
+    <span className="chip-fold">
+      <button
+        className={`chip-status merged ${focused ? "on" : ""}`}
+        title={`AI 看了上下文：${s.fold_note}。回最新那条时一起回，待回复里不再单独算一项`}
+        onClick={onFocus}
+      >
+        已并到最新一条待回复
+      </button>
+      <button className="link" title="这条其实要单独回：改回待回复" onClick={onReopen}>
+        要回复
+      </button>
+    </span>
+  );
+}
+
 /** 之后我方在群里回了话，这条一并算已回复；回的没答到这条，点「要回复」改回待回复 */
 function AnsweredChip({ s, onReopen }: { s: Suggestion; onReopen?: () => void }) {
   return (
@@ -1645,7 +1663,18 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             if (!t?.quote || (m.msg_type === "text" && parseQuote(m.content))) return null;
                             return <QuoteRef who={t.quote.sender_name} text={t.quote.summary} />;
                           })()}
-                          {suggestion?.status === "merged" ? (
+                          {suggestion?.status === "merged" && suggestion.fold_note &&
+                          OPEN.includes(mergedTarget(suggestion, sugById)?.status ?? "merged") ? (
+                            <FoldedChip
+                              s={suggestion}
+                              focused={!!focus && focus.suggestion?.id === mergedTarget(suggestion, sugById)?.id}
+                              onFocus={() => {
+                                const t = mergedTarget(suggestion, sugById);
+                                if (t) setFocusId(t.id);
+                              }}
+                              onReopen={() => !busy && reopenOne(suggestion)}
+                            />
+                          ) : suggestion?.status === "merged" ? (
                             <MergedChip
                               target={mergedTarget(suggestion, sugById)}
                               focused={!!focus && roundIds.has(m.id)}

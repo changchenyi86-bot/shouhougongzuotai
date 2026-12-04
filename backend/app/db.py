@@ -39,7 +39,7 @@ _NEW_COLUMNS = {
                     "sent_at": "TIMESTAMP WITH TIME ZONE",
                     "knowledge": "JSON", "knowledge_error": "TEXT", "knowledge_note": "TEXT",
                     "needs_reply": "BOOLEAN", "auto_dismissed": "BOOLEAN NOT NULL DEFAULT FALSE",
-                    "reopened_by": "VARCHAR(64)", "adoption": "VARCHAR(16)", "adoption_score": "DOUBLE PRECISION",
+                    "reopened_by": "VARCHAR(64)", "fold_note": "TEXT", "adoption": "VARCHAR(16)", "adoption_score": "DOUBLE PRECISION",
                     "via_chat": "BOOLEAN NOT NULL DEFAULT FALSE", "profile": "JSON",
                     "covers": "JSON", "merged_into": "UUID", "question": "TEXT",
                     "products": "JSON", "product_source": "VARCHAR(16)", "product_reason": "TEXT",

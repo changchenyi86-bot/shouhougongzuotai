@@ -87,6 +87,8 @@ def client(monkeypatch, fake_llm):
     monkeypatch.setattr(settings, "ai_suggest_max_age_minutes", 10**8)
     # 分级审核默认关掉（老用例测人工确认、审核的流程），tests/test_auto_review.py 里单独打开
     monkeypatch.setattr(settings, "auto_review_enabled", False)
+    # 待回复收敛默认关掉（老用例按一轮一项断言），tests/test_converge.py 里单独打开
+    monkeypatch.setattr(settings, "ai_converge_enabled", False)
     monkeypatch.setattr(settings, "eval_rolling_enabled", False)
     monkeypatch.setattr(settings, "eval_weekly_enabled", False)
     with TestClient(app) as c:

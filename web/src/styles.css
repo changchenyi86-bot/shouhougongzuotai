@@ -1137,6 +1137,8 @@ button.chip-status { cursor: pointer; font: inherit; font-size: 12px; }
 .chip-status.miss { background: var(--warn-soft); color: var(--warn); }
 .chip-status.failed { background: var(--danger-soft); color: var(--danger); }
 .chip-status.on { border-color: currentColor; }
+.chip-fold { display: inline-flex; align-items: center; gap: 6px; }
+.chip-fold .link { font-size: 12px; }
 /* 并进同一轮后面那条建议的消息 */
 .chip-status.merged { background: var(--hover); color: var(--text-2); }
 .chip-status.merged::before { content: "↓"; font-size: 11px; }

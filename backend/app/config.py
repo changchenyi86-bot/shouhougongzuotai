@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     llm_timeout: float = 60
     ai_round_wait_seconds: float = 8
     ai_round_window_minutes: int = 30
+    # 待回复收敛：一个群攒了好几轮待回复时，AI 看前面几轮是不是同一件事、已过时，是的并到最新一轮
+    ai_converge_enabled: bool = True
     ai_context_messages: int = 20  # 生成建议时带上的群内最近消息条数
     ai_workers: int = 4
     ai_suggest_max_age_minutes: int = 120  # 超过这个时间的旧消息（如首次导入的历史记录）不生成建议

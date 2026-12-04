@@ -218,9 +218,19 @@ def _status_labels(session: Session, history: list[Message]) -> dict[uuid.UUID, 
     ids = [m.id for m in history]
     if not ids:
         return {}
-    return {mid: STATUS_LABELS[status] for mid, status in session.execute(
-        select(Suggestion.message_id, Suggestion.status).where(Suggestion.message_id.in_(ids)))
-        if status in STATUS_LABELS}
+    rows = session.execute(select(Suggestion.message_id, Suggestion.status, Suggestion.merged_into)
+                           .where(Suggestion.message_id.in_(ids))).all()
+    # 并进别的建议的，按所并入那条的处理结果标（那一轮还没回，这条也是还没回）
+    leads = {lid for _, st, lid in rows if st == SuggestionStatus.MERGED and lid}
+    lead_status = dict(session.execute(select(Suggestion.id, Suggestion.status).where(Suggestion.id.in_(leads))).all()) \
+        if leads else {}
+    labels = {}
+    for mid, st, lid in rows:
+        if st == SuggestionStatus.MERGED and lead_status.get(lid) not in (None, SuggestionStatus.MERGED):
+            st = lead_status[lid]
+        if st in STATUS_LABELS:
+            labels[mid] = STATUS_LABELS[st]
+    return labels
 
 
 def _line(m: Message, labels: dict[uuid.UUID, str] | None = None) -> str:
