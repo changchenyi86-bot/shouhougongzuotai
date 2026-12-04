@@ -372,6 +372,80 @@ def test_download_media(ding, monkeypatch):
         assert s.get(Message, mid).attachment.source == 'channel'
 
 
+HINT = ' 注意：如需下载使用dws chat message download-media命令下载'
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('[文件] LICENSE fileId: f1 注意：如需下载使用dws drive download命令下载', ('file', '[文件] LICENSE', {'fileId': 'f1', 'fileName': 'LICENSE'})),
+    ('[文件] 巡检 报告(1).md fileId: f2', ('file', '[文件] 巡检 报告(1).md', {'fileId': 'f2', 'fileName': '巡检 报告(1).md'})),
+    ('[文件] 截图.PNG fileId: f3', ('image', '[图片]', {'fileId': 'f3', 'fileName': '截图.PNG'})),
+    ('[文件] 录屏.mov fileId: f4', ('video', '[视频]', {'fileId': 'f4', 'fileName': '录屏.mov'})),
+    ('[图片消息](mediaId=p1)' + HINT, ('image', '[图片]', {'mediaId': 'p1'})),
+    ('[视频消息](mediaId=v1)', ('video', '[视频]', {'mediaId': 'v1'})),
+    ('[图片消息](mediaId=p1)那个mi是?', ('text', '[图片]那个mi是?', {'mediaId': 'p1'})),
+    ('@沈工[图片消息](mediaId=p1)你看看底色' + HINT, ('text', '@沈工[图片]你看看底色', {'mediaId': 'p1'})),
+    ('[图片](mediaId=p1)[图片消息](mediaId=p2)两张图', ('text', '[图片][图片]两张图', {'mediaId': 'p1'})),
+    ('你是谁？\n[语音消息](mediaId=a1)' + HINT, ('text', '[语音] 你是谁？', {})),
+    ('[语音消息](mediaId=a1)', ('audio', '[语音]', {})),
+])
+def test_parse_text_media(text, expected):
+    assert events.parse_text(text) == expected
+
+
+def test_parse_text_plain():
+    assert events.parse_text('普通文字') is None and events.parse_text('接口返回 fileId: 123 怎么用') is None
+    n = events.normalize(event(content='[文件] LICENSE fileId: f1 注意：如需下载使用dws drive download命令下载'), 'event')
+    assert events.content_of(n) == (MessageType.FILE, '[文件] LICENSE')
+
+
+def _sync_media(monkeypatch):
+    from app.channels.dingtalk import media
+    monkeypatch.setattr(settings, 'media_extract_enabled', False)
+    monkeypatch.setattr(media, 'submit', media.fetch)
+    return media
+
+
+def test_receive_text_image_and_file(ding, monkeypatch):
+    media = _sync_media(monkeypatch)
+    got = []
+    def download(cid, mid, resource, path):
+        got.append((cid, mid, resource)); path.parent.joinpath(resource).write_bytes(b'\x89PNGdata')  # 按资源编号起名
+    def download_file(file_id, path):
+        raise DwsError('钉钉命令执行失败：出于安全考虑，不支持跨组织访问数据')
+    monkeypatch.setattr(media.client, 'download', download); monkeypatch.setattr(media.client, 'download_file', download_file)
+    with db.SessionLocal() as s:
+        assert sync.receive(s, event('mix', content='@小易[图片消息](mediaId=p1)这个报错怎么办？' + HINT))
+        assert sync.receive(s, event('doc', content='[文件] LICENSE fileId: f1 注意：如需下载使用dws drive download命令下载'))
+    assert got == [('c1', 'mix', 'p1')]
+    with db.SessionLocal() as s:
+        mix = s.scalar(select(Message).where(Message.external_id == 'mix'))
+        assert (mix.msg_type, mix.content) == (MessageType.TEXT, '@小易[图片]这个报错怎么办？')
+        assert mix.attachment.is_image and mix.attachment.filename == '图片.png'
+        doc = s.scalar(select(Message).where(Message.external_id == 'doc'))
+        assert (doc.msg_type, doc.content, doc.attachment_id) == (MessageType.FILE, '[文件] LICENSE', None)
+        assert doc.media_error == media.CROSS_ORG
+
+
+def test_repair_text_media(ding, monkeypatch):
+    from app.ai import worker
+    from app.ingest import save_message
+    media = _sync_media(monkeypatch)
+    monkeypatch.setattr(media.client, 'download', lambda cid, mid, resource, path: path.write_bytes(b'\x89PNGdata'))
+    queued = []
+    monkeypatch.setattr(worker, 'enqueue', lambda mid, wait=None: queued.append(mid))
+    with db.SessionLocal() as s:
+        # 以前存成原文的：类型是文字、内容带着下载编号
+        n = events.normalize(event('old', content='[图片消息](mediaId=p1)那个mi是?'), 'event')
+        data = events.to_message_in(n, '群', True, {}); data.msg_type, data.content = MessageType.TEXT, '[图片消息](mediaId=p1)那个mi是?'
+        old, _ = save_message(s, data)
+        s.add(Suggestion(message_id=old.id, status=SuggestionStatus.READY, content='旧建议')); s.commit(); old_id = old.id
+    assert media.repair_text_media() == 1 and queued == [old_id]
+    assert media.repair_text_media() == 0  # 补过的不再动
+    with db.SessionLocal() as s:
+        old = s.get(Message, old_id)
+        assert old.content == '[图片]那个mi是?' and old.attachment.is_image
+
+
 def test_pagination_and_send_command_details():
     seen = []
     def runner(cmd, **kwargs):

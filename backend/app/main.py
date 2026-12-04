@@ -62,8 +62,13 @@ async def _poll_feishu():
 
 
 async def _poll_dingtalk():
+    from app.channels.dingtalk.media import repair_text_media
     from app.channels.dingtalk.sync import poll, reconcile
     import time
+    try:
+        await asyncio.to_thread(repair_text_media)
+    except Exception:
+        log.exception("补钉钉存成原文的图片、文件失败")
     last_reconcile = 0.0
     while True:
         try:

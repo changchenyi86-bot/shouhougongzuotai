@@ -264,29 +264,14 @@ export default function MessageBody({
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (m.attachment) {
-    const tip = m.from_customer && !isImage(m.attachment) && !isVideo(m.attachment) && isRisky(m.attachment.filename);
-    return (
-      <>
-        <AttachmentView att={m.attachment} />
-        {tip && <RiskTip />}
-        {m.from_customer && <ExtractNote att={m.attachment} />}
-      </>
-    );
-  }
-  if (m.msg_type === "text") {
-    const q = parseQuote(m.content);
-    const text = q ? q.reply : m.content;
-    return (
-      <>
-        <div className="bubble-line">
-          <div className="bubble">{text}</div>
-          <CopyButton text={text} title="复制这条消息" />
-        </div>
-        {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
-      </>
-    );
-  }
+  const attachment = m.attachment ? (
+    <>
+      <AttachmentView att={m.attachment} />
+      {m.from_customer && !isImage(m.attachment) && !isVideo(m.attachment) && isRisky(m.attachment.filename) && <RiskTip />}
+      {m.from_customer && <ExtractNote att={m.attachment} />}
+    </>
+  ) : null;
+  if (attachment && m.msg_type !== "text") return attachment;
 
   const retry = async () => {
     setRetrying(true);
@@ -301,11 +286,34 @@ export default function MessageBody({
     }
   };
   const err = error ?? m.media_error;
-  const retryButton = (
+  // 钉钉不让跨组织下载客户企业的文件：重试也没用，只提示去钉钉里看
+  const retryButton = err?.includes("在钉钉里") ? null : (
     <button className="link" disabled={retrying} onClick={retry}>
       {retrying ? "下载中…" : "重新下载"}
     </button>
   );
+
+  if (m.msg_type === "text") {
+    const q = parseQuote(m.content);
+    const text = q ? q.reply : m.content;
+    return (
+      <>
+        <div className="bubble-line">
+          <div className="bubble">{text}</div>
+          <CopyButton text={text} title="复制这条消息" />
+        </div>
+        {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
+        {/* 钉钉图文混排：文字下面是里面的图片 */}
+        {attachment}
+        {!attachment && err && (
+          <div className="media-error">
+            消息里的图片{err.startsWith("下载失败") ? err : `没下载下来：${err}`}
+            {retryButton}
+          </div>
+        )}
+      </>
+    );
+  }
 
   // 文件还没下载下来（下载中或失败）：也按文件卡片显示，文件名取自消息内容「[文件] 文件名」
   const fileName = m.msg_type === "file" ? m.content.replace(/^\[文件\]\s*/, "").trim() : "";

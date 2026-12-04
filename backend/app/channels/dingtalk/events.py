@@ -2,6 +2,8 @@
 import copy
 import json
 import logging
+import re
+from pathlib import Path
 from app.channels.dingtalk.dws import pick, timestamp
 from app.models import Channel, MessageType
 from app.schemas import MessageIn
@@ -18,6 +20,63 @@ def _body(value):
             return value
         return parsed if isinstance(parsed, (dict, list)) else value
     return value
+
+
+# dws 的事件和历史消息都没有消息类型：图片、语音、视频写成「[图片消息](mediaId=…)」，
+# 文件写成「[文件] 文件名 fileId: …」（fileId 是钉盘 dentryUuid），后面跟一句下载提示（12-04 实测）
+_HINT = re.compile(r'\s*注意：如需下载使用\s*dws\s+(?:chat message download-media|drive download)\s*命令下载\s*')
+_TAG = re.compile(r'\[([^\[\]\n]{0,20})\]\(mediaId=([^\s)]+)\)')
+_FILE = re.compile(r'^\s*\[文件\]\s*(.*?)\s+fileId:\s*(\S+)', re.S)
+_IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.heic'}
+_VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.avi', '.mkv', '.wmv', '.flv', '.3gp'}
+_SHOWN = {'image': '[图片]', 'video': '[视频]', 'audio': '[语音]', 'file': '[文件]'}
+
+
+def _tag_kind(label):
+    for word, kind in (('图片', 'image'), ('视频', 'video'), ('语音', 'audio')):
+        if word in label:
+            return kind
+    return 'file'
+
+
+def parse_text(text):
+    """认出写成文字的图片、文件、语音、视频。返回 (类型, 显示的文字, 下载信息)，普通文字返回 None。
+
+    类型是 image / video / file / audio / text；下载信息是 {'mediaId'} 或 {'fileId', 'fileName'}，没有可下载的为 {}。
+    文字里夹着图片（图文混排，钉钉里截图带一句话大多是这样）按文字处理，图片位置显示「[图片]」，
+    下载第一张图片挂在这条文字消息上（一条消息只能挂一个附件，其余的在钉钉里看）。
+    """
+    if not isinstance(text, str) or ('mediaId=' not in text and 'fileId:' not in text):
+        return None
+    if m := _FILE.match(text):
+        name, file_id = _HINT.sub('', m.group(1)).strip(), m.group(2)
+        ext = Path(name).suffix.lower()
+        kind = 'image' if ext in _IMAGE_EXT else 'video' if ext in _VIDEO_EXT else 'file'
+        shown = '[文件]' + (' ' + name if name else '') if kind == 'file' else _SHOWN[kind]
+        return kind, shown, {'fileId': file_id, 'fileName': name}
+    tags = list(_TAG.finditer(text))
+    if not tags:
+        return None
+    rest = _HINT.sub(' ', _TAG.sub(' ', text)).strip()
+    if len(tags) == 1:
+        kind, media_id = _tag_kind(tags[0].group(1)), tags[0].group(2)
+        if kind == 'audio':  # 语音前面是钉钉转好的文字
+            return ('text', '[语音] ' + rest, {}) if rest else ('audio', '[语音]', {})
+        if not rest:
+            return kind, _SHOWN[kind], {'mediaId': media_id}
+    shown = _HINT.sub(' ', _TAG.sub(lambda t: _SHOWN[_tag_kind(t.group(1))], text))
+    first = next((t.group(2) for t in tags if _tag_kind(t.group(1)) in ('image', 'video')), None)
+    return 'text', re.sub(r'[ \t]{2,}', ' ', shown).strip(), {'mediaId': first} if first else {}
+
+
+def media_of(raw):
+    """消息原文里能下载的图片、文件：{'mediaId'} / {'fileId', 'fileName'}，没有返回 {}。"""
+    body = _body(pick(raw or {}, 'content', 'body', 'text', 'msgContent'))
+    if isinstance(body, dict):
+        key = pick(body, 'mediaId', 'media_id', 'downloadCode', 'download_code')
+        return {'mediaId': key, 'fileName': pick(body, 'fileName', 'file_name', 'name')} if key else {}
+    parsed = parse_text(body)
+    return parsed[2] if parsed else {}
 
 
 MID = ('message_id', 'openMessageId', 'open_message_id', 'messageId', 'msgId', 'msg_id', 'openMsgId')
@@ -94,6 +153,10 @@ def content_of(n):
     kind = n['msg_type'].lower()
     body = n['content']
     if kind in ('text', 'markdown', 'richtext', 'rich_text'):
+        if parsed := parse_text(body):
+            typ = {'image': MessageType.IMAGE, 'video': MessageType.VIDEO, 'file': MessageType.FILE,
+                   'audio': MessageType.OTHER}.get(parsed[0], MessageType.TEXT)
+            return typ, parsed[1]
         return MessageType.TEXT, _rich(body)
     if kind in ('picture', 'image'):
         return MessageType.IMAGE, '[图片]'
