@@ -196,7 +196,7 @@ function FoldedChip({ s, focused, onFocus, onReopen }: { s: Suggestion; focused:
     <span className="chip-fold">
       <button
         className={`chip-status merged ${focused ? "on" : ""}`}
-        title={`AI 看了上下文：${s.fold_note}。回最新那条时一起回，待回复里不再单独算一项`}
+        title={`AI 看了上下文：${(s.fold_note ?? "").replace(/[。.\s]+$/, "")}。回最新那条时一起回，待回复里不再单独算一项`}
         onClick={onFocus}
       >
         已并到最新一条待回复
