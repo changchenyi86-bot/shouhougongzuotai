@@ -11,6 +11,7 @@ import re
 import struct
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from datetime import datetime
@@ -174,6 +175,51 @@ class OcrLine:
     @property
     def center(self) -> tuple[int, int]:
         return (self.x0 + self.x1) // 2, (self.y0 + self.y1) // 2
+
+
+_MENTION_RUN = re.compile(r"[@＠][^\s@＠]+")
+
+
+def _char_width(ch: str) -> int:
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
+def click_spot(lines: list["OcrLine"], box: tuple[int, int, int, int]) -> tuple[int, int]:
+    """右键点一条消息时点哪里：框里不带「@名字」的最长一段字的中间。
+
+    真机 12-04：消息以「@BI-小易-紧急热线… 这个是什么问题?」开头，框的正中落在蓝色的 @ 名字上，
+    右键不弹菜单。按字宽（汉字算两个）估每个字的位置；整条都是 @ 名字（或认不出字）时还点框的正中。
+    """
+    best: tuple[int, tuple[int, int]] | None = None
+    for ln in lines:
+        cx, cy = ln.center
+        if not (box[0] <= cx <= box[2] and box[1] <= cy <= box[3]) or not ln.text:
+            continue
+        text = ln.text
+        widths = [_char_width(ch) for ch in text]
+        total = sum(widths)
+        masked = [False] * len(text)
+        for m in _MENTION_RUN.finditer(text):
+            masked[m.start():m.end()] = [True] * (m.end() - m.start())
+        i = 0
+        while i < len(text):
+            if masked[i] or text[i].isspace():
+                i += 1
+                continue
+            j = i
+            while j < len(text) and not masked[j]:
+                j += 1
+            end = j
+            while end > i and text[end - 1].isspace():
+                end -= 1
+            weight = sum(widths[i:end])
+            if best is None or weight > best[0]:
+                mid = sum(widths[:i]) + weight / 2
+                best = (weight, (int(ln.x0 + (ln.x1 - ln.x0) * mid / total), cy))
+            i = j
+    if best is not None:
+        return best[1]
+    return (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
 
 
 def set_dpi_aware() -> None:
@@ -1313,7 +1359,8 @@ class WeComDriver:
                 location = self._recheck(box, frame, location, locate)
                 if not location:
                     raise UIError("聊天记录在动（可能来了新消息），没找准要撤回的消息，未撤回")
-                x, y = (location[0] + location[2]) // 2, (location[1] + location[3]) // 2
+                # 避开消息里的「@名字」：右键点在上面不弹菜单
+                x, y = click_spot(self._recall_seen if kind != "图片" else [], location)
                 self._ensure_front(rect, [(x, y)])  # 右键之前确认这里露出来的是企业微信
                 before = self._popups()
                 self.gui.rightClick(x, y)
@@ -1333,7 +1380,8 @@ class WeComDriver:
                 log.info("右键菜单附近识别到：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in menu) or "没有文字")
                 anchors = [ln for ln in menu if normalize(ln.text) in MENU_ANCHORS]
                 if not anchors:
-                    self._keys("esc")
+                    if popup:  # 什么都没弹出来时不按 Esc：真机 12-04 这时按 Esc 企业微信缩进了托盘
+                        self._keys("esc")
                     raise UIError("右键后没认出菜单，没有撤回，请到群里看一下")
                 choices = [ln for ln in menu if normalize(ln.text) == "撤回"]
                 if not choices:
@@ -1575,7 +1623,8 @@ class WeComDriver:
         location = self._recheck(box, frame, location, locate)
         if not location:
             return "聊天记录在动（可能来了新消息），这次没找准原消息"
-        x, y = (location[0] + location[2]) // 2, (location[1] + location[3]) // 2
+        # 避开消息里的「@名字」：右键点在上面不弹菜单（真机 12-04 广州公交群连着 6 次引用失败）
+        x, y = click_spot(self._recall_seen if kind != "image" else [], location)
         self._ensure_front(rect, [(x, y)])  # 右键前确认那条消息上面没盖着别的程序的窗口
         before = self._popups()
         self.gui.rightClick(x, y)
@@ -1611,7 +1660,8 @@ class WeComDriver:
             anchors, choices = items(self.ocr.read(box))
             log.info("引用：只认菜单那块，认出：%s", "、".join(ln.text for ln in anchors + choices) or "没有")
         if not anchors or len(choices) != 1:
-            self._keys("esc")
+            if menus or anchors:  # 什么都没弹出来时不按 Esc：真机 12-04 这时按 Esc 企业微信缩进了托盘
+                self._keys("esc")
             return "右键菜单里没认出「引用」" if anchors else "右键后没认出菜单"
         self.verify_header(rect, name)
         self.gui.click(*choices[0].center)
