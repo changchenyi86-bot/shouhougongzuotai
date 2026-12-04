@@ -1648,3 +1648,43 @@ def test_quote_message_starting_with_at(chat):
     r = chat.driver.send(G2, "好的，那我先把旧的停掉", quote=quote_of(said, sender="湘财-成圆"))
     assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
     assert chat.quote_sent == [(G2, "@湘财-成圆" + chat.at_space + "好的，那我先把旧的停掉", said)]
+
+
+@pytest.mark.parametrize("bar", ["设备ID：706，麻..", "设备ID：706，麻…", "这台设备为什么一直连不上"])
+def test_quote_bar_truncated_counts(chat, monkeypatch, bar):
+    # 真机 12-04（客服电脑1）：长消息的引用条末尾被截断成「..」、或只显示其中一段，看得到的那段对上原话也算引用上了
+    said = "设备ID：706，麻烦帮忙看一下这台设备为什么一直连不上"
+    chat.messages[G2] = [{"kind": "文字", "value": said, "own": False, "sender": "张三", "wide": True}]
+    real = chat.ocr
+
+    def ocr(box, image=None, like=None):
+        lines = real(box, image, like)
+        return [OcrLine(bar, ln.x0, ln.y0, ln.x1, ln.y1) if ln.text == said else ln for ln in lines] if box[0] == 300 and box[3] == 800 else lines
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+    r = chat.driver.send(G2, "我们看一下", quote=quote_of(said))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+
+
+def test_quote_bar_part_of_other_message_not_accepted(chat, monkeypatch):
+    # 截断的开头太短、或者看得到的那段不在原话里：不算引用上，去掉引用、改成写明引用的话
+    said = "设备ID：706，麻烦帮忙看一下这台设备为什么一直连不上"
+    chat.messages[G2] = [{"kind": "文字", "value": said, "own": False, "sender": "张三", "wide": True}]
+    real = chat.ocr
+
+    def ocr(box, image=None, like=None):
+        lines = real(box, image, like)
+        if box[0] == 300 and box[3] == 800:
+            return [OcrLine("设备ID..", ln.x0, ln.y0, ln.x1, ln.y1) if ln.text == said else ln for ln in lines]
+        return lines
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+    r = chat.driver.send(G2, "我们看一下", quote=quote_of(said))
+    assert r.ok and r.quote_mode == "text" and not chat.quote_sent
+
+
+def test_quote_short_message_only_mention(chat):
+    # 真机 12-04：客户只发了「@数帆小易」，引用条也只有这一行 @，照样认得出
+    chat.messages[G2] = [{"kind": "文字", "value": "@数帆小易", "own": False, "sender": "张三"}]
+    r = chat.driver.send(G2, "在的，请讲", quote=quote_of("@数帆小易"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)

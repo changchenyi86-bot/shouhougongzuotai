@@ -73,6 +73,8 @@ QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
 QUOTE_EXACT = 8  # 原话不超过这么多字时，引用条上的字必须和原话开头一字不差（差一个字可能就是另一条消息）
 QUOTE_CHECK = 12  # 核对引用条时比原话开头这么多字
+QUOTE_TRUNCATED = 8  # 引用条末尾被截断（带省略号）时，看得到的开头至少这么多字、且是原话开头才算
+MENU_WAIT = 2.5  # 右键后最多等菜单弹出多少秒（虚拟机 1 核时菜单出来得慢，等 1 秒常常还没出来）
 QUOTE_MENU = ("引用",)  # 右键菜单里引用那一项（企业微信 5.0：复制 | 转发、引用、多选 | …）
 
 
@@ -1292,7 +1294,7 @@ class WeComDriver:
                 before = self._popups()
                 self.gui.rightClick(x, y)
                 # 右键菜单一般是单独的小窗口；万一这个版本画在主窗口里，就只看点击点周围（下面要认出菜单项才会点）
-                popup = self._wait_popup(before, 1.0)
+                popup = self._wait_popup(before, MENU_WAIT)
                 time.sleep(0.1)  # 菜单弹出后稍等它画完再识字
                 if self.cfg.recall_debug:
                     save_screen("recall-menu")
@@ -1553,7 +1555,7 @@ class WeComDriver:
         self._ensure_front(rect, [(x, y)])  # 右键前确认那条消息上面没盖着别的程序的窗口
         before = self._popups()
         self.gui.rightClick(x, y)
-        popup = self._wait_popup(before, 1.0)
+        popup = self._wait_popup(before, MENU_WAIT)
         time.sleep(0.1)  # 菜单弹出后稍等它画完再识字
         self._quote_shot("quote-menu")
         windows = self._popups()
@@ -1668,7 +1670,11 @@ class WeComDriver:
         if quote.msg_type == "image":
             def check(text: str) -> bool:
                 return "图片" in text
+
+            def partly(rows: list[OcrLine]) -> bool:
+                return False
         else:
+            full = message_text(quote.content if quote.msg_type == "text" else quote.filename or "")
             target = message_text(quote_target(quote.content) if quote.msg_type == "text" else quote.filename or "")
             head = target[:QUOTE_CHECK]
             if not head:
@@ -1681,19 +1687,35 @@ class WeComDriver:
                     SequenceMatcher(None, text[i:i + len(head)], head).ratio() >= 0.85
                     for i in range(max(1, len(text) - len(head) + 1)))
 
+            def partly(rows: list[OcrLine]) -> bool:
+                """引用条只显示了原话的一部分（真机 12-04：末尾截断成「..」、长消息只显示其中一段）：
+                看得到的那段在原话里也算——截断的至少 QUOTE_TRUNCATED 个字且是原话开头，其余至少 QUOTE_CHECK 个字。
+                短消息（不超过 QUOTE_EXACT 个字）不这样放宽。"""
+                if len(full) <= QUOTE_EXACT:
+                    return False
+                for ln in rows:
+                    seen = message_text(ln.text)
+                    cut = seen.rstrip(".…。·")
+                    if cut != seen and len(cut) >= QUOTE_TRUNCATED and full.startswith(cut):
+                        return True
+                    if len(cut) >= QUOTE_CHECK and cut in full:
+                        return True
+                return False
+
         def joined(rows: list[OcrLine]) -> str:
             return message_text("".join(ln.text for ln in sorted(rows, key=lambda ln: (ln.y0, ln.x0))))
 
         ats = [ln for ln in lines if normalize(ln.text).startswith("@")]
         at = ats
-        text = joined([ln for ln in lines if ln not in ats])
-        ok = bool(text) and check(text)
+        rest = [ln for ln in lines if ln not in ats]
+        text = joined(rest)
+        ok = bool(text) and (check(text) or partly(rest))
         if not ok and ats:
-            # 被引用的话本身以「@某人」开头（真机 12-04：客户说「@平台-小数 收盘后…」）：引用条那行也以 @ 开头，
+            # 被引用的话本身以「@某人」开头（真机 12-04：客户说「@平台-小数 收盘后…」「@数帆小易」）：引用条那行也以 @ 开头，
             # 不能都当成企业微信自动加的「@名字」。算上这些行再比一次；自动加的是自己对不上原话的那行
             text = joined(lines)
-            ok = bool(text) and check(text)
-            at = [ln for ln in ats if not check(message_text(ln.text))]
+            ok = bool(text) and (check(text) or partly(lines))
+            at = [ln for ln in ats if not (check(message_text(ln.text)) or partly([ln]))]
         if ok and at:
             self._quote_at = normalize(at[0].text)[1:] or None
         return ok
