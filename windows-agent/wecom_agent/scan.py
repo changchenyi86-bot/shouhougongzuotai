@@ -49,6 +49,7 @@ REFRESH_GAP_SECONDS = 10  # 自动点「刷新」「进入企业微信」至少�
 ENTER_WITHIN_SECONDS = 180  # 我们打开企业微信（或管理员点了按钮）之后多久之内，替人点「进入企业微信」
 SETTLE_SECONDS = 1.5  # 点了按钮后等画面变
 FRONT_GAP_SECONDS = 60  # 窗口被别的程序挡住、又截不到时，至少隔这么久才把它切到前面一次（客服电脑1 有人在用）
+SHOW_GAP_SECONDS = 120  # 企业微信开着却一个窗口都看不见时，至少隔这么久才去叫一次它的窗口（叫一次就是再打开一次企业微信）
 NEGATIVE_KEEP = 64  # 记住多少个「看过了，不是要扫码」的弹窗，不重复识字
 MAX_IMAGE_SIDE = 1800  # 传上去的画面最长边（超过就缩小一半）
 
@@ -252,6 +253,7 @@ class Watcher:
         self._auto_launches = 0  # 自上次登录上以来自动打开了几次
         self._launched_at: float | None = None  # 我们最近一次打开企业微信（或管理员点按钮）的时间
         self._pressed_at: float | None = None  # 最近一次自动点「刷新」「进入企业微信」的时间
+        self._shown_at: float | None = None  # 最近一次自动把缩到托盘的企业微信窗口叫出来的时间
         self._texts: tuple[tuple, float, list[Text]] | None = None  # (窗口, 识字时间, 识出的字)
         self._negative: dict[tuple, float] = {}  # 看过了、不是要扫码的弹窗
         self._extra: str | None = None  # 说明后面补的话（如「已自动点了刷新」），换了种类就清掉
@@ -313,7 +315,11 @@ class Watcher:
     def _login(self, wins: list[Win], now: float) -> Shot:
         """登录 / 验证窗口（连同叠在上面的提示框）：截下来、找二维码、读字；该点「刷新」「进入企业微信」就点。"""
         if not wins:
-            opened = self.desk.show_login()
+            opened = False
+            if self._shown_at is None or now - self._shown_at >= SHOW_GAP_SECONDS:
+                self._shown_at = now
+                opened = self.desk.show_login()
+                log.info("企业微信开着，但没登录、一个窗口都看不见：%s", "已把窗口叫出来" if opened else "没找到企业微信装在哪")
             return Shot("screen", "企业微信开着，但没登录、窗口也没打开（可能缩到了托盘）" + ("，已把窗口叫出来" if opened else ""))
         group = _cluster(wins)
         hwnds = tuple(w.hwnd for w in group)

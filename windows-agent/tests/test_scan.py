@@ -69,6 +69,7 @@ class FakeDesk:
         self.on_click = None
         self.on_launch = None
         self.covered: set[int] = set()  # 被别的程序挡住、又直接截不到的窗口
+        self.shows = 0
 
     def locked(self):
         return self.locked_now
@@ -105,7 +106,8 @@ class FakeDesk:
         return "打开了"
 
     def show_login(self):
-        return False
+        self.shows += 1
+        return True
 
 
 class FakeUploader:
@@ -383,3 +385,15 @@ def test_runner_without_watcher_and_old_server():
     runner = Runner(server, ReadyDriver(), AgentConfig())
     assert runner.heartbeat_once() == AgentConfig().heartbeat_seconds
     assert server.heartbeats == [(True, "企业微信已就绪")]
+
+
+def test_hidden_login_window_is_called_out_at_most_every_two_minutes():
+    """企业微信开着、没登录、一个窗口都看不见：隔一阵叫一次窗口（叫一次就是再打开一次企业微信），不每次心跳都叫。"""
+    desk, watcher, clock = make()
+    desk.logged_in = False
+    assert watcher.tick().kind == "screen" and desk.shows == 1
+    clock.t += 3
+    assert watcher.tick().kind == "screen" and desk.shows == 1
+    clock.t += 120
+    watcher.tick()
+    assert desk.shows == 2
