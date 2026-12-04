@@ -86,13 +86,14 @@ def fetch(message_id):
 def repair_text_media(days=30):
     """以前钉钉的图片、文件、语音存成了一段原文（「[文件] 名字 fileId: …」）：后台启动时补一次。
 
-    改成图片、文件的样子并下载；这一轮的 AI 建议还没处理的重新生成。只动还带着下载编号原文、没附件的消息，重复跑没关系。
+    改成图片、文件的样子并下载；这一轮的 AI 建议还没处理的重新生成。只动还带着下载编号原文的消息，重复跑没关系。
+    工作台自己发出去的文件已经挂着附件，只把文字改干净。
     """
     since = datetime.now(timezone.utc) - timedelta(days=days)
     fixed = []
     with db.SessionLocal() as session:
         rows = session.scalars(select(Message).where(
-            Message.channel == Channel.DINGTALK, Message.attachment_id.is_(None), Message.sent_at >= since,
+            Message.channel == Channel.DINGTALK, Message.sent_at >= since,
             or_(Message.content.contains('mediaId='), Message.content.contains('fileId:')))).all()
         for msg in rows:
             n = events.normalize(msg.raw or {}, 'history')
@@ -106,7 +107,8 @@ def repair_text_media(days=30):
     targets = []
     for message_id in fixed:
         with db.SessionLocal() as session:
-            want = wants_media(session.get(Message, message_id))
+            msg = session.get(Message, message_id)
+            want = msg.attachment_id is None and wants_media(msg)
         if want:
             fetch(message_id)
         if (target := _open_round(message_id)) and target not in targets:

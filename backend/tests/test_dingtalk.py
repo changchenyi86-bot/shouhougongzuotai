@@ -439,11 +439,18 @@ def test_repair_text_media(ding, monkeypatch):
         data = events.to_message_in(n, '群', True, {}); data.msg_type, data.content = MessageType.TEXT, '[图片消息](mediaId=p1)那个mi是?'
         old, _ = save_message(s, data)
         s.add(Suggestion(message_id=old.id, status=SuggestionStatus.READY, content='旧建议')); s.commit(); old_id = old.id
-    assert media.repair_text_media() == 1 and queued == [old_id]
+        # 工作台自己发出去的文件：已经挂着附件，只改文字
+        n = events.normalize(event('own', sender='self', content='[文件] a.sh fileId: f9 注意：如需下载使用dws drive download命令下载'), 'event')
+        data = events.to_message_in(n, '群', True, {}); data.msg_type, data.content = MessageType.TEXT, n['content']
+        own, _ = save_message(s, data); own.attachment_id = attachments.save(s, b'echo', 'a.sh', 'upload').id; s.commit(); own_id = own.id
+    monkeypatch.setattr(media.client, 'download_file', lambda *a: pytest.fail('已有附件不该再下载'))
+    assert media.repair_text_media() == 2 and queued == [old_id]
     assert media.repair_text_media() == 0  # 补过的不再动
     with db.SessionLocal() as s:
         old = s.get(Message, old_id)
         assert old.content == '[图片]那个mi是?' and old.attachment.is_image
+        own = s.get(Message, own_id)
+        assert (own.msg_type, own.content, own.attachment.filename) == (MessageType.FILE, '[文件] a.sh', 'a.sh')
 
 
 def test_pagination_and_send_command_details():
