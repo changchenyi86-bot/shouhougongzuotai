@@ -75,7 +75,11 @@ class Settings(BaseSettings):
 
     # ---- 回复发出后的回流：AI 判断是否通用问题，客服确认后进候选知识，审核通过才写入 ----
     reflow_enabled: bool = True
-    # 同步脚本（scripts/sync_digital_human_cards.py）取纠错卡用的口令，留空表示不能同步
+    # 审核通过的知识每天写进售后数字人的 BI 纠错卡库（app/cards_sync.py）：数字人 case-cards 目录挂进后端容器的路径，留空不自动同步
+    cards_sync_dir: str = ""
+    cards_sync_time: str = "18:30"  # 每天几点同步（北京时间）；当天到点后没同步成的会接着补跑
+    cards_sync_retry_minutes: int = 10  # 同步出错后隔多久再试
+    # 别处的同步脚本经接口取纠错卡用的口令（/api/digital-human/cards），留空表示接口不开放
     cards_sync_token: str = ""
     # 分级审核：检查都没问题的，回复发出后观察这么久，客户没再追问（或确认解决了）就自动收录；关掉则全部人工确认、审核
     auto_review_enabled: bool = True

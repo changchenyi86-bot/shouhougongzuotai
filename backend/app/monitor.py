@@ -481,13 +481,18 @@ def check_jobs(session: Session) -> list[Item]:
 
 
 def _cards_sync_item(session: Session) -> Item:
-    """审核通过的知识每天 18:30 同步到售后数字人卡库：有卡超过 30 小时还没同步，说明同步没在跑。"""
+    """审核通过的知识每天定时（默认 18:30）同步到售后数字人卡库：后台同步连着出错，或有卡超过 30 小时还没同步
+    （同步没在跑），都算出问题。"""
     from app import cards
     from app.models import CandidateStatus, KnowledgeCandidate
 
-    name = "知识同步到数字人（每天 18:30）"
-    if not settings.cards_sync_token:
+    name = f"知识同步到数字人（每天 {settings.cards_sync_time}）"
+    if not settings.cards_sync_dir and not settings.cards_sync_token:
         return Item("cards_sync", "定时任务", name, "off")
+    b = beat("cards_sync") if settings.cards_sync_dir else None
+    if b and b["fails"] >= 2:
+        return Item("cards_sync", "定时任务", name, "bad", f"同步连着 {b['fails']} 次出错：{_short(b.get('error'))}",
+                    since=b.get("ok_at") or b.get("error_at"))
     cutoff = now() - timedelta(hours=30)
     rows = session.scalars(select(KnowledgeCandidate).where(
         KnowledgeCandidate.status == CandidateStatus.APPROVED, KnowledgeCandidate.card_id.is_not(None),
