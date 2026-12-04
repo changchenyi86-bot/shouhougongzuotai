@@ -44,12 +44,12 @@ class Driver(Protocol):
         """(企业微信是否可用, 说明)。"""
 
     def send(self, group_name: str, content: str, files: list[Path] | None = None,
-             mentions: list | None = None, quote=None) -> SendResult:
+             mentions: list | None = None, quote=None, *, single: bool = False) -> SendResult:
         """打开群、核对群名、先发图片和文件再发文字（文字里要 @ 的人在企业微信里真正 @）。
         quote：文字要引用的群消息，引用不上就在开头写明引用的话。任何一步不确定都要返回失败，不能发错群。"""
 
     def recall(self, group_name: str, content: str, files: list[Path] | None = None,
-               mentions: list | None = None, sent_at: str | None = None) -> RecallResult:
+               mentions: list | None = None, sent_at: str | None = None, *, single: bool = False) -> RecallResult:
         """打开群、核对群名，在聊天里找到之前由本号发出的这几条（图片、文件、文字），右键「撤回」。
         files 里图片已下载（用来认出是哪张），文件只有名字、没有下载。
         找不准就不撤，返回失败；只撤自己发的，不能撤错别的消息。"""
@@ -147,7 +147,8 @@ class Runner:
                 files.append(Path(tmp) / a.id / Path(a.filename.replace("\\", "/")).name)
             with self.ui_lock:
                 try:
-                    result = self.driver.recall(task.group_name, task.content, files, task.mentions, task.sent_at)
+                    result = self.driver.recall(task.group_name, task.content, files, task.mentions, task.sent_at,
+                                                single=task.chat_type == "single")
                 except Exception as exc:  # noqa: BLE001
                     log.exception("撤回出错")
                     result = RecallResult(False, f"发送程序撤回时出错，请到企业微信群里看一下撤回了没有：{exc}")
@@ -173,8 +174,9 @@ class Runner:
                     log.warning("下载要引用的图片失败：%s", exc)
             with self.ui_lock:
                 try:
-                    result = (self.driver.send(task.group_name, task.content, files, task.mentions, quote) if quote
-                              else self.driver.send(task.group_name, task.content, files, task.mentions))
+                    result = self.driver.send(task.group_name, task.content, files,
+                                              [] if task.chat_type == "single" else task.mentions, quote,
+                                              single=task.chat_type == "single")
                 except Exception as exc:  # noqa: BLE001
                     log.exception("发送出错")
                     result = SendResult(False, f"发送程序出错，未确认是否发出，请到群里确认：{exc}")

@@ -97,20 +97,21 @@ def _test(log: logging.Logger) -> int:
     print(f"企业微信状态：{detail}")
     if not ready:
         return 1
-    name = _ask("请输入要测试的群名（建议用测试群）：").strip()
+    single = _ask("测群聊还是单聊（直接回车=群聊，输入 2=单聊）：").strip() == "2"
+    name = _ask("请输入联系人在企业微信里显示的名字：" if single else "请输入要测试的群名（建议用测试群）：").strip()
     try:
-        driver.open_group(name)
+        driver.open_group(name, single=single)
     except UIError as exc:
         log.error("打开群失败：%s", exc)
         return 1
-    log.info("已打开并核对群「%s」，这一步没有发送任何消息。", name)
-    if _ask("要真的发一条测试消息到这个群吗？输入 y 并回车确认，直接回车跳过：").strip().lower() != "y":
+    log.info("已打开并核对%s「%s」，这一步没有发送任何消息。", "联系人" if single else "群", name)
+    if _ask(f"要真的发一条测试消息到{'这个联系人' if single else '这个群'}吗？输入 y 并回车确认，直接回车跳过：").strip().lower() != "y":
         return 0
-    result = driver.send(name, "【测试】这是售后工作台自动发送的测试消息，请忽略。")
+    result = driver.send(name, "【测试】这是售后工作台自动发送的测试消息，请忽略。", single=single)
     if not result.ok:
         log.error("测试文字发送失败：%s", result.error)
         return 1
-    log.info("测试文字发送检查通过，请到企业微信群里看一下。")
+    log.info("测试文字发送检查通过，请到企业微信对应聊天里看一下。")
 
     with tempfile.TemporaryDirectory(prefix="wecom-agent-test-") as tmp:
         image, document = _test_files(Path(tmp))
@@ -123,11 +124,11 @@ def _test(log: logging.Logger) -> int:
             prompt = f"要发{label}到「{name}」吗？输入 y 并回车确认，直接回车结束测试："
             if _ask(prompt).strip().lower() != "y":
                 return 0
-            result = driver.send(name, content, files)
+            result = driver.send(name, content, files, single=single)
             if not result.ok:
                 log.error("%s发送失败：%s", label, result.error)
                 return 1
-            log.info("%s发送检查通过，请到企业微信群里看一下。", label)
+            log.info("%s发送检查通过，请到企业微信对应聊天里看一下。", label)
     return 0
 
 

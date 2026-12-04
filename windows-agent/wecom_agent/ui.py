@@ -18,7 +18,8 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import (find_file_name, find_text_block, find_title, match_title, match_truncated, message_text, normalize,
+from wecom_agent.matching import (find_file_name, find_text_block, find_title, find_contact_title, match_contact,
+                                  match_contact_truncated, _visual_rows, match_title, match_truncated, message_text, normalize,
                                   quote_target)
 from wecom_agent.mention import Mention
 from wecom_agent.runner import RecallResult, SendResult
@@ -774,6 +775,7 @@ class WeComDriver:
         self._reset()
 
     def _reset(self) -> None:
+        self._single = False
         self._result_texts: list[str] = []
         self._result_lines: list[OcrLine] = []
         self._in_popup = False  # 这次的搜索结果是不是在搜索下拉面板里找的
@@ -1017,11 +1019,13 @@ class WeComDriver:
     def _header_is(self, rect: Rect, name: str, frame, slow: bool = True) -> tuple[bool, list[str]]:
         """截好的标题图里是不是这个群。先用快办法识字；没对上再用原来的慢办法认一遍，两种都对不上才算不是。"""
         texts = [line.text for line in self.header_lines(rect, frame)]
-        if find_title(texts, name, self.cfg.require_member_count, exact_name=True):
+        matches = (lambda lines: find_contact_title(lines, name)) if self._single else (
+            lambda lines: find_title(lines, name, self.cfg.require_member_count, exact_name=True))
+        if matches(texts):
             return True, texts
         if slow:
             again = [line.text for line in self.header_lines(rect, frame, tuned=False)]
-            if find_title(again, name, self.cfg.require_member_count, exact_name=True):
+            if matches(again):
                 self.ocr.fallbacks = getattr(self.ocr, "fallbacks", 0) + 1
                 if "标题识字用了慢办法" not in self._notes:
                     self._notes.append("标题识字用了慢办法")
@@ -1038,6 +1042,8 @@ class WeComDriver:
         ok, texts = self._header_is(rect, name, frame)
         if not ok:
             seen_text = "、".join(texts) or "没有识别到文字"
+            if self._single:
+                raise UIError(f"当前打开的聊天不是和「{name}」的单聊（标题识别为：{seen_text}），未发送")
             raise UIError(f"当前打开的聊天不是「{name}」（标题识别为：{seen_text}），未发送")
         self._header_seen = (name, frame)
 
@@ -1093,6 +1099,15 @@ class WeComDriver:
                     and not (hx0 <= cx <= hx1 and hy0 <= cy <= hy1))  # 当前打开的聊天标题
 
         shown = [line for line in lines if is_result(line)]
+        if self._single:
+            rows = _visual_rows(shown)
+            combined = [OcrLine("".join(ln.text for ln in row), min(ln.x0 for ln in row),
+                                min(ln.y0 for ln in row), max(ln.x1 for ln in row),
+                                max(ln.y1 for ln in row)) for row in rows]
+            hits = [line for line in combined if match_contact(line.text, name)]
+            truncated = [line for line in combined if match_contact_truncated(line.text, name)]
+            self._truncated_hit = bool(truncated) and not hits
+            return hits + truncated
         hits = [line for line in shown if match_title(line.text, name, exact_name=True)]
         # 搜索面板宽度固定，长群名会被省略号截断：没有一字不差的结果时，认开头一截对得上的。
         # 点开后 _wait_header 还会逐字核对聊天标题，对不上就不发
@@ -1177,7 +1192,8 @@ class WeComDriver:
                     "搜索面板" if self._in_popup else "左侧整列", seen, shot)
         self._keys("esc")
 
-    def open_group(self, name: str) -> Rect:
+    def open_group(self, name: str, *, single: bool = False) -> Rect:
+        self._single = single
         try:
             return self._open_group(name)
         except StrayWindow as exc:
@@ -1205,9 +1221,13 @@ class WeComDriver:
             if cut := truncated_name(self._result_texts, name):
                 raise NameTruncated(f"搜索结果里群名显示不全（只看到「{cut}」），无法确认是不是「{name}」，未发送。"
                               "请在发送电脑的 config.ini 里把 window_width 调大后重新校准")
+            if self._single:
+                raise GroupNotFound(f"在企业微信里搜不到联系人「{name}」（备注可能改了，或这个号没有加他），未发送")
             raise GroupNotFound(f"在企业微信里搜不到群「{name}」（这个号可能不在这个群里，或群名改了），未发送")
         if len(hits) > 1:
             self._search_failed()
+            if self._single:
+                raise GroupAmbiguous(f"搜索「{name}」有 {len(hits)} 个同名的联系人，无法确定是哪一个，未发送")
             if self._truncated_hit:
                 raise GroupAmbiguous(f"搜索「{name}」有 {len(hits)} 个结果群名显示不全、开头都和它一样，"
                                      "无法确定是哪个群，未发送")
@@ -1244,7 +1264,7 @@ class WeComDriver:
     # ---- 撤回 ----
 
     def recall(self, group_name: str, content: str, files: list[Path] | None = None,
-               mentions: list[Mention] | None = None, sent_at: str | None = None) -> RecallResult:
+               mentions: list[Mention] | None = None, sent_at: str | None = None, *, single: bool = False) -> RecallResult:
         """按发送顺序逐条撤回，并在每次操作前核对群名。"""
         from wecom_agent.clipboard import is_image
 
@@ -1259,7 +1279,7 @@ class WeComDriver:
         self._marks, self._notes, self._warnings = [("开始", time.monotonic())], [], []
         self.ocr.spent = 0.0
         try:
-            rect = self.open_group(group_name)
+            rect = self.open_group(group_name, single=single)
             box = rect.box(self.cfg.header_left, self.cfg.header_bottom, 1,
                            self.cfg.input_y - RECALL_TOOLBAR_HEIGHT)
             if self.cfg.recall_debug:
@@ -1794,12 +1814,13 @@ class WeComDriver:
     # ---- 发送 ----
 
     def send(self, group_name: str, content: str, files: list[Path] | None = None,
-             mentions: list[Mention] | None = None, quote=None) -> SendResult:
+             mentions: list[Mention] | None = None, quote=None, *, single: bool = False) -> SendResult:
         """先逐个发图片、文件（各算一条消息），再发文字。mentions 是文字里要真正 @ 的人，按出现的先后。
 
         quote：文字要引用的群消息（server.Quote）。在聊天里找到它、右键「引用」再填回复；
         找不到或引用不上就在回复开头加上 quote.prefix（写明引用了谁的哪句话）照常发出，并报给工作台。
         """
+        self._single = single
         done: list[str] = []
         self._pressed = False  # 是否已按下发送键、还没核对结果
         self._ever_pressed = False
@@ -1807,7 +1828,7 @@ class WeComDriver:
         self._quote_mode = None
         self.ocr.spent = 0.0
         try:
-            self._send(group_name, content, files or [], done, mentions or [], quote)
+            self._send(group_name, content, files or [], done, [] if single else mentions or [], quote)
             return SendResult(True, warning="；".join(self._warnings) or None, quote_mode=self._quote_mode)
         except UIError as exc:
             shot = save_screen("failed")
@@ -1856,7 +1877,7 @@ class WeComDriver:
     def _send(self, name: str, content: str, files: list[Path], done: list[str], at: list[Mention], quote=None) -> None:
         from wecom_agent.clipboard import is_image
 
-        rect = self.open_group(name)
+        rect = self.open_group(name, single=self._single)
         ix, iy = rect.point(self.cfg.input_x, self.cfg.input_y)
         pane = self._pane_box(rect)
         self._clear_input(ix, iy)  # 清掉输入框里可能残留的草稿
