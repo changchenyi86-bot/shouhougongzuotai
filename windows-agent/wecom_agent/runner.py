@@ -86,9 +86,12 @@ class Driver(Protocol):
 
 
 class Runner:
-    def __init__(self, server: Server, driver: Driver, cfg: AgentConfig, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, server: Server, driver: Driver, cfg: AgentConfig, sleep=time.sleep, clock=time.monotonic,
+                 watcher=None):
         self.server, self.driver, self.cfg = server, driver, cfg
         self.sleep, self.clock = sleep, clock
+        self.watcher = watcher  # scan.Watcher：企业微信要扫码时把画面传给工作台（没有就不管扫码）
+        self._scan_warned: float | None = None
         self.pending: tuple[str, SendResult | RecallResult] | None = None  # 已发送（或撤回）但还没成功回报的结果
         self.last_send: float | None = None
         self.stop = threading.Event()
@@ -96,21 +99,53 @@ class Runner:
 
     # ---------- 心跳 ----------
 
-    def heartbeat_once(self) -> None:
+    def heartbeat_once(self) -> float:
+        """报一次状态，返回过多久再报。企业微信要扫码时顺便把画面传给工作台、照做工作台上点的按钮，几秒一次。"""
+        shot = None
         with self.ui_lock:
             ready, detail = self.driver.status()
+            if self.watcher is not None:
+                try:
+                    shot = self.watcher.tick()
+                except Exception:  # noqa: BLE001  看扫码出错不影响心跳和发送
+                    log.exception("看企业微信要不要扫码时出错")
+        if shot is not None and shot.blocking:
+            ready, detail = False, f"{shot.note}。请管理员在工作台「团队设置 · 发送号」里扫码"
+        elif shot is not None and shot.kind == "not_running":
+            detail = shot.note
+        commands: list[dict] = []
         try:
-            self.server.heartbeat(ready, detail)
+            commands = self.server.heartbeat(ready, detail) or []
         except (ServerError, ServerRejected) as exc:
             log.warning("心跳失败：%s", exc)
+        if self.watcher is not None:
+            self._publish()
+            if commands:
+                with self.ui_lock:
+                    self.watcher.handle(commands)
+                self._publish()
+            if self.watcher.interval:
+                return self.watcher.interval
+        return self.cfg.heartbeat_seconds
+
+    def _publish(self) -> None:
+        try:
+            self.watcher.publish(self.server)
+        except (ServerError, ServerRejected) as exc:
+            if self._scan_warned is None or self.clock() - self._scan_warned >= 60:  # 工作台连不上时不刷屏
+                log.warning("把扫码画面传给工作台失败：%s", exc)
+                self._scan_warned = self.clock()
+        except Exception:  # noqa: BLE001
+            log.exception("把扫码画面传给工作台出错")
 
     def heartbeat_loop(self) -> None:
         while not self.stop.is_set():
+            wait = self.cfg.heartbeat_seconds
             try:
-                self.heartbeat_once()
+                wait = self.heartbeat_once()
             except Exception:  # noqa: BLE001  心跳出错不能让程序退出
                 log.exception("检查企业微信状态出错")
-            self.stop.wait(self.cfg.heartbeat_seconds)
+            self.stop.wait(wait)
 
     # ---------- 发送 ----------
 

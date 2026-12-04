@@ -169,8 +169,15 @@ def cmd_run() -> int:
         log.info("识字组件已就绪（加载用了 %.1f 秒）", time.monotonic() - started)
     except Exception:  # noqa: BLE001  加载失败不退出：发送时会再试，失败原因会报给工作台
         log.exception("提前加载识字组件失败")
+    watcher = None
+    if cfg.agent.scan:
+        from wecom_agent.desk import WinDesk
+        from wecom_agent.scan import Watcher
+
+        watcher = Watcher(WinDesk(cfg.ui, driver.ocr), auto_open=cfg.agent.auto_open_wecom)
+        log.info("企业微信要扫码（登录、安全验证）时会把画面传给工作台，管理员在工作台「团队设置 · 发送号」里扫")
     try:
-        Runner(server, driver, cfg.agent).run()
+        Runner(server, driver, cfg.agent, watcher=watcher).run()
     except KeyboardInterrupt:
         log.info("已停止")
     finally:

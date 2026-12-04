@@ -10,6 +10,7 @@ import {
   type SendAgent,
   type Team,
 } from "./api";
+import ScanDialog, { scanShort } from "./WecomScan";
 
 type Account = { account_id: string; name: string | null; last_seen: string | null };
 
@@ -21,7 +22,23 @@ function seen(iso: string) {
     : `${d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${time}`;
 }
 
-function StateCell({ a }: { a: SendAgent }) {
+/** #team/scan/<发送电脑> 直接打开那台的二维码（泡泡告警卡片上的按钮用） */
+export function scanFromHash(): string | null {
+  return location.hash.startsWith("#team/scan/") ? decodeURIComponent(location.hash.slice("#team/scan/".length)) : null;
+}
+
+function StateCell({ a, onScan }: { a: SendAgent; onScan: () => void }) {
+  if (a.online && a.scan) {
+    return (
+      <span className="st warn-text">
+        <i className="st-dot away" />
+        {scanShort(a.scan)}
+        <button className="scan-btn" onClick={onScan}>
+          {a.scan.kind === "verify" || a.scan.kind === "login" ? "看二维码扫码" : "看画面"}
+        </button>
+      </span>
+    );
+  }
   if (a.ready) return <span className="st"><i className="st-dot online" />可以发送</span>;
   if (a.online) return <span className="st warn-text"><i className="st-dot away" />{a.detail || "企业微信未就绪"}</span>;
   return <span className="st muted"><i className="st-dot off" />离线 · 最近 {seen(a.last_seen)}</span>;
@@ -37,6 +54,7 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
   const [newTeam, setNewTeam] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [scanning, setScanning] = useState<string | null>(scanFromHash);
 
   const load = useCallback(() => {
     Promise.all([fetchSendAgents(), fetchSendAccounts(), fetchTeams()])
@@ -51,7 +69,7 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
 
   useEffect(() => {
     load();
-    const timer = setInterval(() => fetchSendAgents().then(setAgents).catch(() => undefined), 15_000);
+    const timer = setInterval(() => fetchSendAgents().then(setAgents).catch(() => undefined), 5_000);
     return () => clearInterval(timer);
   }, [load]);
 
@@ -137,7 +155,7 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
                 <tr key={a.agent_id}>
                   <td className="group-cell">{a.agent_id}</td>
                   <td>
-                    <StateCell a={a} />
+                    <StateCell a={a} onScan={() => setScanning(a.agent_id)} />
                   </td>
                   <td>
                     <select
@@ -249,6 +267,16 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
         </table>
         {loaded && agents.length === 0 && <p className="empty pad">还没有发送电脑连上工作台</p>}
       </div>
+      {scanning && (
+        <ScanDialog
+          agentId={scanning}
+          notify={notify}
+          onClose={() => {
+            setScanning(null);
+            if (location.hash.startsWith("#team/scan/")) history.replaceState(null, "", "#team");
+          }}
+        />
+      )}
       {agents.length > 0 && (
         <p className="sub pad">
           共 {agents.length} 台，{agents.filter((a) => a.ready).length} 台可以发送：

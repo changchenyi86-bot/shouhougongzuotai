@@ -198,6 +198,20 @@ class AdoptOut(BaseModel):
 # ---------- 自动发送 ----------
 
 
+class AgentScanOut(BaseModel):
+    kind: Literal["login", "verify", "screen", "not_running"] = Field(
+        description="login 要扫码登录；verify 登录着、弹出要扫码确认本人的验证；screen 没登录、画面上没认出二维码；not_running 企业微信没有运行")
+    note: str
+    seq: int = Field(description="画面编号，换了画面就变；点截图上的按钮要带上，免得点到旧画面上")
+    has_image: bool
+    width: int
+    height: int
+    captured_at: datetime
+    since: datetime = Field(description="这一次要扫码从什么时候开始")
+    qr: list[int] | None = Field(default=None, description="二维码在画面里的位置：左、上、右、下")
+    expires_at: datetime | None = Field(default=None, description="验证窗口上的倒计时到点的时间（到点企业微信会自动退出登录）")
+
+
 class AgentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -216,6 +230,27 @@ class AgentOut(BaseModel):
     online: bool
     ready: bool
     created_at: datetime | None = None
+    # 企业微信要扫码（被踢下线要重新登录、弹出扫码验证）时发送程序传上来的画面的情况；画面本身只有管理员能看
+    scan: AgentScanOut | None = None
+    can_scan: bool = Field(default=False, description="发送程序会传扫码画面、会照做工作台的「刷新二维码」等操作")
+
+
+class AgentScanIn(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=64)
+    kind: Literal["none", "login", "verify", "screen", "not_running"]
+    note: str = Field(default="", max_length=300)
+    image: str | None = Field(default=None, max_length=9_000_000, description="PNG，base64")
+    width: int = Field(default=0, ge=0, le=20000)
+    height: int = Field(default=0, ge=0, le=20000)
+    qr: list[int] | None = Field(default=None, min_length=4, max_length=4)
+    seq: int = Field(default=0, ge=0)
+    expires_in: int | None = Field(default=None, ge=0, le=3600, description="验证窗口上的倒计时还剩几秒")
+
+
+class ScanClickIn(BaseModel):
+    seq: int = Field(ge=0, description="点的是哪一张画面")
+    x: int = Field(ge=0, le=20000)
+    y: int = Field(ge=0, le=20000)
 
 
 class AgentPatch(BaseModel):

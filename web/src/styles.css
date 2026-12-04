@@ -416,6 +416,28 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .dingtalk-login a { word-break: break-all; margin-left: 4px; }
 .dingtalk-login .note { margin: 6px 0 0; font-size: 12px; }
 .login-code { font-size: 15px; font-weight: 600; letter-spacing: 2px; padding: 1px 8px; border-radius: 5px; background: var(--panel); color: var(--accent-text); font-family: var(--mono); }
+/* 发送电脑上的企业微信要扫码：管理员在顶部看到提示，点开看二维码 */
+.scan-alert {
+  display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; margin-left: 10px;
+  border-radius: 999px; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  color: var(--warn); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+}
+.scan-alert i { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); animation: scan-pulse 1.4s ease-in-out infinite; }
+@keyframes scan-pulse { 50% { opacity: .35; } }
+.scan-btn { margin-left: 8px; height: 24px; padding: 0 10px; font-size: 12px; }
+.dialog.scan-dialog { max-width: 640px; max-height: calc(100vh - 32px); overflow: auto; gap: 10px; }
+.scan-dialog .scan-steps { margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 1.8; color: var(--text); }
+.scan-dialog .scan-tip { margin: 0; font-size: 13.5px; line-height: 1.7; }
+.scan-dialog .scan-tip .warn-text { margin-left: 4px; }
+.scan-dialog .scan-count { margin: 0; font-size: 13px; }
+.scan-dialog .scan-count b { font-size: 15px; font-family: var(--mono); }
+.scan-dialog .scan-meta { margin: 0; font-size: 12px; }
+.scan-shot { position: relative; align-self: center; max-width: 100%; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #fff; }
+.scan-shot img { display: block; max-width: 100%; height: auto; }
+.scan-shot.clickable img { cursor: crosshair; }
+.scan-dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid var(--danger); background: color-mix(in srgb, var(--danger) 25%, transparent); pointer-events: none; }
+.scan-done { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-radius: 8px; font-size: 14px; color: var(--ok); background: var(--ok-soft); }
+.scan-done b { font-size: 18px; }
 /* 企业微信发送电脑、飞书机器人各一个，并排放在标题右边 */
 .send-indicators { display: flex; gap: 8px; min-width: 0; margin-left: 14px; margin-right: auto; }
 .send-indicators .send-indicator { margin: 0; white-space: nowrap; }

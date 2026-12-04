@@ -1894,3 +1894,49 @@ def test_cli_single_routes_all_steps(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     assert agent_cli.cmd_test() == 0
     assert calls == [("open", "sln", True)] + [("send", "sln", True)] * 4
+
+
+# ---------- 企业微信弹出登录 / 扫码验证窗口（12-04 真机） ----------
+
+
+def _spy_gui(chat):
+    acted = []
+    gui = chat.driver.gui
+    chat.driver.gui = types.SimpleNamespace(
+        click=lambda *a, **k: acted.append(("click", a)) or gui.click(*a, **k),
+        press=lambda *a, **k: acted.append(("press", a)) or gui.press(*a, **k),
+        hotkey=lambda *a, **k: acted.append(("hotkey", a)) or gui.hotkey(*a, **k),
+        rightClick=lambda *a, **k: acted.append(("rightClick", a)) or gui.rightClick(*a, **k),
+        moveTo=gui.moveTo, scroll=gui.scroll, FailSafeException=gui.FailSafeException)
+    return acted
+
+
+def test_verify_window_up_touches_nothing(chat, monkeypatch):
+    # 12-04 17:09、17:54：「当前设备环境异常，需通过手机企业微信扫码进行安全验证」窗口铺满屏幕，
+    # 旧版当成主窗口去搜群、按了 Esc，企业微信随即退出了登录。现在一个键都不按
+    monkeypatch.setattr(ui, "login_window", lambda name: 777)
+    acted = _spy_gui(chat)
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and "扫码" in r.error and acted == [] and chat.sent == []
+    assert r.reason == "wecom_unavailable" and r.nothing_sent  # 工作台换同组别的号发，不记成不在群里
+
+
+def test_verify_window_popping_up_mid_send_stops_before_next_key(chat, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ui, "login_window", lambda name: (seen.append(1), 777 if len(seen) > 2 else None)[1])
+    acted = _spy_gui(chat)
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and "扫码" in r.error and chat.sent == [] and r.nothing_sent
+    assert not any(kind == "press" and a == ("esc",) for kind, a in acted)  # 弹出来以后没再按键
+
+
+def test_main_window_never_the_verify_window(monkeypatch):
+    W = types.SimpleNamespace
+    main = W(hwnd=1, title="企业微信", class_name="WeWorkWindow", visible=False, width=1280, height=752, pid=9)
+    verify = W(hwnd=2, title="企业微信", class_name="WeChatLogin", visible=True, width=1280, height=752, pid=9)
+    monkeypatch.setattr(ui, "list_windows", lambda name: (True, [verify, main]))
+    win, detail = ui.find_main_window(UIConfig())
+    assert win is None and "扫码" in detail  # 以前按大小认成了主窗口
+    monkeypatch.setattr(ui, "list_windows", lambda name: (True, [main]))
+    win, detail = ui.find_main_window(UIConfig())
+    assert win is main and "托盘" in detail

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, type Channel, type DingTalkState, type FeishuState, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type DingTalkState, type FeishuState, type SendState, type Staff } from "./api";
+import ScanDialog, { scanShort } from "./WecomScan";
 import Conversations from "./Conversations";
 import EvalPage from "./EvalPage";
 import KnowledgePage from "./KnowledgePage";
@@ -104,6 +105,8 @@ export default function App() {
   const [navExpanded, setNavExpanded] = useState(loadNavExpanded);
   const [toast, setToast] = useState<string | null>(null);
   const [sendState, setSendState] = useState<SendState | null>(null);
+  // 发送电脑上的企业微信要扫码：管理员点顶部的提示直接看二维码
+  const [scanFor, setScanFor] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
 
   const notify = useCallback((text: string) => {
@@ -239,6 +242,7 @@ export default function App() {
 
   const admin = me.role === "admin";
   const current: Page = ADMIN_PAGES.includes(page) && !admin ? "会话" : page;
+  const needScan = admin ? (sendState?.agents ?? []).filter((a) => a.online !== false && scanBlocking(a.scan)) : [];
 
   return (
     <div className="layout">
@@ -304,6 +308,17 @@ export default function App() {
               {sendState.dingtalk?.logged_in && <DingTalkIndicator state={sendState.dingtalk} />}
             </div>
           )}
+          {needScan.length > 0 && (
+            <button
+              className="scan-alert"
+              title="发送电脑上的企业微信要用手机扫码，扫之前这台发不了消息。点开看二维码"
+              onClick={() => setScanFor(needScan[0].agent_id)}
+            >
+              <i />
+              {agentLabel(needScan[0])} {scanShort(needScan[0].scan!)}
+              {needScan.length > 1 && `（还有 ${needScan.length - 1} 台）`}，点这里扫码
+            </button>
+          )}
           <div className="header-tools">
             <div className="theme-switch" role="radiogroup" aria-label="界面风格" title="切换界面风格">
               {THEMES.map((t) => (
@@ -357,6 +372,7 @@ export default function App() {
         {current === "模型用量" && <UsagePage notify={notify} />}
         {current === "团队设置" && <TeamSettings me={me} notify={notify} />}
       </main>
+      {scanFor && <ScanDialog agentId={scanFor} notify={notify} onClose={() => setScanFor(null)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

@@ -23,6 +23,8 @@ class AgentConfig:
     long_poll_seconds: float = 20  # 领任务时让工作台最多留着这次请求多久：一有任务马上返回，不用等下一次询问
     heartbeat_seconds: float = 15
     min_interval_seconds: float = 5  # 本机两次发送至少间隔（服务端也有限制）
+    scan: bool = True  # 企业微信要扫码（登录、安全验证）时把画面传给工作台，管理员在工作台扫
+    auto_open_wecom: bool = True  # 企业微信登录过（或弹过验证）后退出了，自动重新打开一次，好出新的二维码
 
 
 @dataclass

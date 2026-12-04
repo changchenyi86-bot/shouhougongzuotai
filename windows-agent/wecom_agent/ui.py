@@ -111,6 +111,13 @@ class FocusLost(WindowBlocked):
         self.who = who
 
 
+class NeedsScan(WeComUnavailable):
+    """企业微信弹出了登录 / 扫码验证窗口（真机 12-04：「当前设备环境异常，需通过手机企业微信扫码进行安全验证」）。
+
+    这时一个键都不能按：12-04 两台都是发送程序把这个窗口当成主窗口去搜群、按了 Esc，企业微信随即退出了登录。
+    """
+
+
 class GroupAmbiguous(UIError):
     """搜出几个同名的群，分不清是哪个。再试也一样，工作台不自动重试。"""
 
@@ -360,11 +367,38 @@ def desktop_locked() -> bool:
         user32.CloseDesktop(hdesk)
 
 
+LOGIN_CLASSES = ("WeChatLogin",)  # 企业微信的登录窗口、扫码安全验证窗口（12-04 真机：验证窗口几乎铺满屏幕，和主窗口一样大）
+NEEDS_SCAN = "企业微信弹出了登录或扫码验证窗口，要用手机扫码（发送程序不会去点它），请管理员在工作台「团队设置 · 发送号」里扫码"
+
+
+def login_window(process_name: str) -> int | None:
+    """企业微信现在有没有看得见的登录 / 扫码验证窗口（有就返回它）。只按窗口类名找，很快，每次点击、打字前都能查。"""
+    if sys.platform != "win32":
+        return None
+    own = process_name[:-4] if process_name.lower().endswith(".exe") else process_name
+    user32.FindWindowExW.restype = wintypes.HWND
+    user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    for cls in LOGIN_CLASSES:
+        hwnd = user32.FindWindowExW(None, None, cls, None)
+        while hwnd:
+            if user32.IsWindowVisible(hwnd):
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if _process_name(pid.value).lower() == own.lower():
+                    return hwnd
+            hwnd = user32.FindWindowExW(None, hwnd, cls, None)
+    return None
+
+
 def find_main_window(cfg: UIConfig) -> tuple[Window | None, str]:
     running, windows = list_windows(cfg.process_name)
     if not running:
         return None, "企业微信没有运行"
-    big = [w for w in windows if w.width >= cfg.min_main_width and w.height >= cfg.min_main_height]
+    if any(w.visible and w.class_name in LOGIN_CLASSES for w in windows):
+        # 验证窗口和主窗口一样大，以前按大小认成了主窗口，去搜群、按 Esc，企业微信就退出了登录（12-04）
+        return None, NEEDS_SCAN
+    big = [w for w in windows if w.width >= cfg.min_main_width and w.height >= cfg.min_main_height
+           and w.class_name not in LOGIN_CLASSES]
     visible = [w for w in big if w.visible]
     if visible:
         # 优先标题就是「企业微信」的主窗口（单独弹出的聊天窗口标题是群名）
@@ -881,6 +915,9 @@ class WeComDriver:
     # ---- 基本操作 ----
 
     def _keys(self, combo: str) -> None:
+        if login_window(self.cfg.process_name):
+            # 12-04 真机：验证窗口弹出来时按了 Esc，企业微信随即退出了登录。弹着这个窗口一个键都不按
+            raise NeedsScan(f"{NEEDS_SCAN}，未发送")
         keys = [k.strip().lower() for k in combo.split("+") if k.strip()]
         if len(keys) == 1:
             self.gui.press(keys[0])
@@ -1014,11 +1051,13 @@ class WeComDriver:
     def window(self) -> Rect:
         if desktop_locked():
             raise UIError("发送电脑的屏幕已锁定，无法操作企业微信，未发送")
+        if login_window(self.cfg.process_name):
+            raise NeedsScan(f"{NEEDS_SCAN}，未发送")
         win = self._win if self._win is not None and window_alive(self._win) else None
         if win is None:
             win, detail = find_main_window(self.cfg)
             if win is None:
-                raise UIError(f"{detail}，未发送")
+                raise (NeedsScan if detail == NEEDS_SCAN else UIError)(f"{detail}，未发送")
             self._win = win
         rect = prepare_window(win, self.cfg)
         self._ensure_front(rect)
@@ -1032,7 +1071,10 @@ class WeComDriver:
         return [rect.point(fx, fy) for fx, fy in spots if fx or fy]
 
     def _ensure_front(self, rect: Rect, points: list[tuple[int, int]] | None = None) -> None:
-        """点击、粘贴之前确认这些位置上露出来的是企业微信，不是别的程序（不然字会打进别的程序里）。"""
+        """点击、粘贴之前确认这些位置上露出来的是企业微信，不是别的程序（不然字会打进别的程序里）；
+        企业微信弹出了登录 / 扫码验证窗口就停手（按一个键都可能让它退出登录）。"""
+        if login_window(self.cfg.process_name):
+            raise NeedsScan(f"{NEEDS_SCAN}，未发送")
         points = points or self._key_points(rect)
         who = cover_at(self._win, points)
         if who:
