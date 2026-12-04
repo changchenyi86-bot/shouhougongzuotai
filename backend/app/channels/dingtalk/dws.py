@@ -281,6 +281,10 @@ class Dws:
         return self.run(['chat', 'message', 'download-media', '--type', 'mediaId', '--resource-id', media_id, '--message-id', message_id,
                          '--open-conversation-id', cid, '--output', str(out_path)], timeout=120, json_out=False)
 
+    def download_file(self, file_id, out_path):
+        """群里发的文件存在钉盘，消息里给的 fileId 就是钉盘 dentryUuid。"""
+        return self.run(['drive', 'download', '--node', file_id, '--output', str(out_path)], timeout=300, json_out=False)
+
     def grant_cross_org(self):
         try:
             # 不加 --yes 会要求交互确认，服务器上没法确认（12-02 实测）
