@@ -880,6 +880,23 @@ class ModelPrice(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
+class SenderAlias(Base):
+    """渠道给不了真名的人，管理员填的真名。
+
+    飞书里跨企业、对方企业不让应用看成员信息的人，事件、群成员、查消息接口给的都是「用户481061」这样的打码名，
+    工作台里（发言人、消息里的 @、引用）改显示这里填的名字。
+    """
+
+    __tablename__ = "sender_aliases"
+
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), primary_key=True)
+    sender_id: Mapped[str] = mapped_column(String(128), primary_key=True, comment="渠道侧发送人 ID（飞书 open_id）")
+    name: Mapped[str] = mapped_column(String(128))
+    masked: Mapped[str | None] = mapped_column(String(128), comment="渠道给的名字（打码名）")
+    set_by: Mapped[str | None] = mapped_column(String(64))
+    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class ColleagueAccount(Base):
     """用个人微信（或别的外部账号）在客户群里回复的同事。名单上的人按我方处理：不生成建议，说的话算作回复。
 

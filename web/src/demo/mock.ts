@@ -238,6 +238,7 @@ const PEOPLE: Record<string, [name: string, kind: SenderKind]> = {
   h5Bz: ["周婷", "external"],
   q8Fs: ["券商_陈伟", "wechat"],
   jJ0x: ["姜姜不吃姜", "wechat"], // 同事的个人微信，按我方处理
+  m4Sk: ["用户481061", "external"], // 飞书跨企业、对方企业不让应用看姓名：只给打码名
 };
 const ID_PREFIX: Record<SenderKind, string> = { wechat: "wm", wecom: "wo", external: "ou_", internal: "" };
 
@@ -689,6 +690,7 @@ function build(): Room[] {
     missed_by: "姜瑜",
     missed_at: at(9, 26),
   });
+  say(retail, "m4Sk", 9, 28, "这个是同步任务超时，我刚帮你们重跑了一次");
   m = say(retail, "k2Rn", 9, 31, "另外大屏今天早上打开特别慢");
   suggest(retail, m, "generating");
   m = say(retail, "h5Bz", 9, 35, "定时邮件今天没收到，是不是任务挂了？");
@@ -1410,6 +1412,25 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return s;
   }
 
+  if (path === "sender-aliases" && method === "POST") {
+    const b = body as { sender_id: string; name: string };
+    let masked: string | null = null;
+    let changed = 0;
+    for (const r of rooms)
+      for (const it of r.items)
+        if (it.message.sender_id === b.sender_id) {
+          masked = masked ?? it.message.sender_name;
+          Object.assign(it.message, { sender_name: b.name });
+          changed++;
+        }
+    for (const r of rooms)
+      for (const it of r.items)
+        if (masked && it.message.content.includes("@" + masked)) {
+          it.message.content = it.message.content.split("@" + masked).join("@" + b.name);
+          changed++;
+        }
+    return { name: b.name, masked, changed };
+  }
   if (path === "colleague-accounts" && method === "GET") return COLLEAGUES;
   if (path === "colleague-accounts/candidates") return COLLEAGUE_CANDIDATES;
   if (path === "colleague-accounts" && method === "POST") {

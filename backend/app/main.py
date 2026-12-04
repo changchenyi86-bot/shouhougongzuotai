@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app import answered, auth, customers, db, routing
 from app.ai import auto_review, converge, evaluate, eval_refresh, similar, worker
-from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
+from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
@@ -323,6 +323,7 @@ app.include_router(group_products.router)
 app.include_router(attachments.router)
 app.include_router(staff.router)
 app.include_router(colleague_accounts.router)
+app.include_router(sender_aliases.router)
 app.include_router(sso.router)
 app.include_router(assist.router)
 app.include_router(tickets.router)

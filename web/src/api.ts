@@ -846,6 +846,11 @@ export const addColleague = (channel: Channel, sender_id: string, name = "") =>
   post<{ account: ColleagueAccount; closed: number }>("/api/colleague-accounts", { channel, sender_id, name });
 export const markNotColleague = (channel: Channel, sender_id: string, name = "") =>
   post<ColleagueAccount>("/api/colleague-accounts/not-colleague", { channel, sender_id, name });
+/** 飞书只给打码名（「用户481061」）的人，管理员填真名；之前的消息一起改好 */
+export const setSenderAlias = (channel: Channel, sender_id: string, name: string) =>
+  post<{ name: string; masked: string | null; changed: number }>("/api/sender-aliases", { channel, sender_id, name });
+/** 飞书给的打码名：跨企业、对方企业不让应用看成员姓名时，飞书只给「用户」加一串数字 */
+export const isMaskedName = (name: string | null | undefined) => !!name && /^用户\d{4,}$/.test(name.trim());
 export const removeColleague = (channel: Channel, sender_id: string) =>
   call<void>(`/api/colleague-accounts/${channel}/${encodeURIComponent(sender_id)}`, { method: "DELETE" });
 
