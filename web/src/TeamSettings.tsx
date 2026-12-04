@@ -40,9 +40,23 @@ function lastSeen(iso: string | null) {
     : `最近 ${d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${time}`;
 }
 
-function StatusCell({ s }: { s: Staff }) {
+function StatusCell({ s, pwOn }: { s: Staff; pwOn: boolean }) {
   if (!s.active) return <span className="st muted">已停用</span>;
-  if (!s.has_password && !s.sso_subject) return <span className="st warn-text">还没设密码，登录不了</span>;
+  if (!pwOn && !s.sso_subject && s.has_password) {
+    return (
+      <span className="st muted" title="没绑公司账号、设过密码：平时登录不了，公司登录出故障、服务器上临时打开账号密码登录时才能用">
+        只在应急时能用密码登录
+      </span>
+    );
+  }
+  if (!pwOn && !s.sso_subject) {
+    return (
+      <span className="st warn-text" title="第一次用网易账号登录时按工作台账号或姓名自动绑上；对不上的会出现在上面「等待绑定」，也可以点「编辑」直接填公司账号">
+        还没绑公司账号
+      </span>
+    );
+  }
+  if (pwOn && !s.has_password && !s.sso_subject) return <span className="st warn-text">还没设密码，登录不了</span>;
   if (s.online) return <span className="st"><i className="st-dot online" />在线</span>;
   if (s.status === "away") return <span className="st"><i className="st-dot away" />离开</span>;
   return <span className="st muted"><i className="st-dot off" />不在线 · {lastSeen(s.last_seen)}</span>;
@@ -87,6 +101,8 @@ function Members({ me, notify }: Props) {
   const [editing, setEditing] = useState<{ id: string; draft: Draft; active: boolean; sso: string } | null>(null);
   const [accounts, setAccounts] = useState<SsoAccount[]>([]);
   const [ssoOn, setSsoOn] = useState(false);
+  // 能用账号密码登录（没配单点登录、或应急打开）时才有设密码的地方
+  const [pwOn, setPwOn] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
@@ -96,6 +112,7 @@ function Members({ me, notify }: Props) {
         setTeams(t);
         setAccounts(a);
         setSsoOn(auth.sso_enabled);
+        setPwOn(auth.password_login);
       })
       .catch((e: Error) => notify(`加载失败：${e.message}`));
   }, [notify]);
@@ -123,11 +140,21 @@ function Members({ me, notify }: Props) {
 
   const saveNew = async () => {
     if (!adding) return;
-    const { sso, ...body } = adding;
-    const ok = await run(async () => {
-      const s = await addStaff({ ...body, team_id: body.team_id || null, email: body.email.trim() || null });
-      if (sso.trim()) await bindSsoAccount(sso.trim(), s.id);
-    }, `已添加${adding.name}，把账号和初始密码发给对方就能登录${adding.sso.trim() ? "，也能用网易账号登录" : ""}`);
+    const { sso, password, ...body } = adding;
+    const ok = await run(
+      async () => {
+        const s = await addStaff({
+          ...body,
+          ...(pwOn && password ? { password } : {}),
+          team_id: body.team_id || null,
+          email: body.email.trim() || null,
+        });
+        if (sso.trim()) await bindSsoAccount(sso.trim(), s.id);
+      },
+      pwOn
+        ? `已添加${adding.name}，把账号和初始密码发给对方就能登录${sso.trim() ? "，也能用网易账号登录" : ""}`
+        : `已添加${adding.name}，让对方用网易账号登录就行`,
+    );
     if (ok) setAdding(null);
   };
 
@@ -143,13 +170,13 @@ function Members({ me, notify }: Props) {
           ...(draft.team_id ? { team_id: draft.team_id } : { clear_team: true }),
           active,
           email: draft.email.trim(),
-          ...(draft.password ? { password: draft.password } : {}),
+          ...(pwOn && draft.password ? { password: draft.password } : {}),
         });
         // 公司账号：换了就绑新的（旧的自动解除），清空就解除
         if (nextSso && nextSso !== sso) await bindSsoAccount(nextSso, id);
         else if (!nextSso && sso) await bindSsoAccount(sso, null);
       },
-      draft.password ? "已保存，密码已重设" : "已保存",
+      pwOn && draft.password ? "已保存，密码已重设" : "已保存",
     );
     if (ok) setEditing(null);
   };
@@ -157,7 +184,7 @@ function Members({ me, notify }: Props) {
   const field = (d: Draft, set: (d: Draft) => void, withUsername: boolean) => ({
     name: <input value={d.name} maxLength={32} placeholder="姓名" onChange={(e) => set({ ...d, name: e.target.value })} />,
     username: withUsername ? (
-      <input value={d.username} maxLength={64} placeholder="登录账号" onChange={(e) => set({ ...d, username: e.target.value })} />
+      <input value={d.username} maxLength={64} placeholder={pwOn ? "登录账号" : "工作台账号"} onChange={(e) => set({ ...d, username: e.target.value })} />
     ) : null,
     role: (
       <select value={d.role} onChange={(e) => set({ ...d, role: e.target.value as Role })}>
@@ -211,7 +238,7 @@ function Members({ me, notify }: Props) {
                 <th>角色</th>
                 <th>分组</th>
                 <th title="提到 EP、泡泡通知要用；没填时用绑定的公司账号的邮箱">公司邮箱</th>
-                <th>{adding || editing ? "状态 / 密码" : "状态"}</th>
+                <th>{pwOn && (adding || editing) ? "状态 / 密码" : "状态"}</th>
                 <th />
               </tr>
             </thead>
@@ -227,10 +254,14 @@ function Members({ me, notify }: Props) {
                     <td>{f.team}</td>
                     <td>{f.email}</td>
                     <td>
-                      <input type="password" value={adding.password} maxLength={128} autoComplete="new-password" placeholder="初始密码，至少 8 位" onChange={(e) => setAdding({ ...adding, password: e.target.value })} />
+                      {pwOn ? (
+                        <input type="password" value={adding.password} maxLength={128} autoComplete="new-password" placeholder={ssoOn ? "初始密码，可不填" : "初始密码，至少 8 位"} onChange={(e) => setAdding({ ...adding, password: e.target.value })} />
+                      ) : (
+                        <span className="muted">用网易账号登录</span>
+                      )}
                     </td>
                     <td className="row-actions">
-                      <button className="primary" disabled={busy || !adding.name.trim() || !adding.username.trim() || !adding.password} onClick={saveNew}>添加</button>
+                      <button className="primary" disabled={busy || !adding.name.trim() || !adding.username.trim() || (pwOn && !ssoOn && !adding.password)} onClick={saveNew}>添加</button>
                       <button disabled={busy} onClick={() => setAdding(null)}>取消</button>
                     </td>
                   </tr>
@@ -249,7 +280,9 @@ function Members({ me, notify }: Props) {
                       <td>{f.email}</td>
                       <td>
                         <div className="edit-extra">
-                          <input type="password" value={editing.draft.password} maxLength={128} autoComplete="new-password" placeholder={s.has_password ? "重设密码，不改就留空" : "设初始密码，至少 8 位"} onChange={(e) => setEditing({ ...editing, draft: { ...editing.draft, password: e.target.value } })} />
+                          {pwOn && (
+                            <input type="password" value={editing.draft.password} maxLength={128} autoComplete="new-password" placeholder={s.has_password ? "重设密码，不改就留空" : "设初始密码，至少 8 位"} onChange={(e) => setEditing({ ...editing, draft: { ...editing.draft, password: e.target.value } })} />
+                          )}
                           <label className="check">
                             <input type="checkbox" checked={!editing.active} disabled={s.id === me.id} onChange={(e) => setEditing({ ...editing, active: !e.target.checked })} />
                             停用这个账号
@@ -284,7 +317,7 @@ function Members({ me, notify }: Props) {
                           <span className="muted">未填</span>
                         ))}
                     </td>
-                    <td><StatusCell s={s} /></td>
+                    <td><StatusCell s={s} pwOn={pwOn} /></td>
                     <td className="row-actions">
                       <button
                         className="link"

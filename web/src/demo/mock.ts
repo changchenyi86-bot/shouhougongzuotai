@@ -1043,7 +1043,7 @@ function routeFor(groupId: string, agentId: unknown) {
 async function handle(path: string, query: URLSearchParams, method: string, body: unknown): Promise<unknown> {
   const data = (body && typeof body === "object" && !(body instanceof FormData) ? body : {}) as Record<string, unknown>;
 
-  if (path === "auth/state") return { needs_setup: false, sso_enabled: true, sso_login_url: "/api/auth/sso/login", sso_logout_url: null };
+  if (path === "auth/state") return { needs_setup: false, sso_enabled: true, sso_login_url: "/api/auth/sso/login", sso_logout_url: null, password_login: false };
   if (path === "sso/accounts") return SSO_ACCOUNTS;
   const ssoNew = path.match(/^sso\/accounts\/([^/]+)\/staff$/);
   if (ssoNew) {

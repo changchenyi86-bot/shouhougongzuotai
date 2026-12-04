@@ -9,13 +9,15 @@ const STATUS: { key: StaffStatus; label: string; hint: string }[] = [
 
 interface Props {
   me: Staff;
+  /** 只在能用账号密码登录时（没配单点登录、或应急打开）才有「修改密码」 */
+  canChangePassword: boolean;
   onChange: (me: Staff) => void;
   onLogout: () => void;
   notify: (text: string) => void;
 }
 
 /** 右上角：我是谁、在线状态、新消息提醒、改密码、退出。 */
-export default function UserMenu({ me, onChange, onLogout, notify }: Props) {
+export default function UserMenu({ me, canChangePassword, onChange, onLogout, notify }: Props) {
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -83,7 +85,9 @@ export default function UserMenu({ me, onChange, onLogout, notify }: Props) {
           <hr />
           <AlertMenuItems notify={notify} />
           <hr />
-          <button role="menuitem" onClick={() => { setOpen(false); setPwOpen(true); }}>修改密码</button>
+          {canChangePassword && (
+            <button role="menuitem" onClick={() => { setOpen(false); setPwOpen(true); }}>修改密码</button>
+          )}
           <button role="menuitem" onClick={quit}>退出登录</button>
         </div>
       )}

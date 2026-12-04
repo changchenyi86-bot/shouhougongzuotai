@@ -70,6 +70,23 @@ function Icon({ d }: { d: string }) {
   );
 }
 
+/**
+ * 只能用网易账号登录时，当前网址（比如 http://IP:端口）和登记的回调网址不是同一个，就换到登记的网址，路径、#页面保持不变。
+ * 换了返回 true（页面正在跳走）。
+ */
+function moveToSsoSite(s: AuthState): boolean {
+  if (s.password_login || !s.sso_login_url) return false;
+  let site: string;
+  try {
+    site = new URL(s.sso_login_url, location.href).origin;
+  } catch {
+    return false;
+  }
+  if (site === location.origin) return false;
+  location.replace(site + location.pathname + location.search + location.hash);
+  return true;
+}
+
 export default function App() {
   const [auth, setAuth] = useState<"loading" | "login" | "setup" | "in">("loading");
   const [authInfo, setAuthInfo] = useState<AuthState | null>(null);
@@ -112,12 +129,15 @@ export default function App() {
       return s;
     });
     state.catch(() => {}); // 已登录时不用它，取不到也不报错
+    // 只能用网易账号登录时，从 IP 等别的地址打开要先换到登记的网址（公司登录只回那里，登录也只记在那里）
+    const moved = state.then(moveToSsoSite, () => false);
     fetchMe()
-      .then(signedIn)
+      .then((m) => moved.then((away) => !away && signedIn(m)))
       .catch(() =>
-        state
-          .then((s) => setAuth(s.needs_setup ? "setup" : "login"))
-          .catch(() => setAuth("login")),
+        moved.then((away) => {
+          if (away) return;
+          state.then((s) => setAuth(s.needs_setup ? "setup" : "login")).catch(() => setAuth("login"));
+        }),
       );
   }, []);
 
@@ -205,7 +225,16 @@ export default function App() {
   };
 
   if (auth === "loading") return <div className="auth-page" />;
-  if (auth !== "in" || !me) return <Login setup={auth === "setup"} ssoUrl={authInfo?.sso_login_url ?? null} onDone={signedIn} />;
+  if (auth !== "in" || !me) {
+    return (
+      <Login
+        setup={auth === "setup"}
+        ssoUrl={authInfo?.sso_login_url ?? null}
+        passwordLogin={authInfo?.password_login ?? true}
+        onDone={signedIn}
+      />
+    );
+  }
 
   const admin = me.role === "admin";
   const current: Page = ADMIN_PAGES.includes(page) && !admin ? "会话" : page;
@@ -285,6 +314,7 @@ export default function App() {
             </div>
             <UserMenu
               me={me}
+              canChangePassword={authInfo?.password_login ?? false}
               onChange={setMe}
               onLogout={() => {
                 // 公司登录站点设了跳过二步确认时，一起退出公司登录，不然再点「用网易账号登录」会直接进来

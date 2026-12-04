@@ -592,6 +592,7 @@ class AuthState(BaseModel):
     sso_enabled: bool = Field(default=False, description="配好了公司单点登录，登录页显示「用网易账号登录」")
     sso_login_url: str | None = Field(default=None, description="「用网易账号登录」按钮的地址（和登记的回调地址同一个网址）")
     sso_logout_url: str | None = Field(default=None, description="退出工作台后要跳去退出公司登录的地址")
+    password_login: bool = Field(default=True, description="能用工作台账号密码登录；配了单点登录后只在应急时打开")
 
 
 class LoginIn(BaseModel):
@@ -660,7 +661,7 @@ class StaffOut(BaseModel):
 class StaffIn(BaseModel):
     name: str = Field(max_length=32)
     username: str = Field(max_length=64)
-    password: str = Field(max_length=128)
+    password: str | None = Field(default=None, max_length=128, description="初始密码；只用网易账号登录时不填")
     role: Role = Role.SUPPORT
     team_id: uuid.UUID | None = None
     email: str | None = Field(default=None, max_length=128)
@@ -674,7 +675,11 @@ class StaffIn(BaseModel):
         return value or None
 
     _name = field_validator("name", "username")(_strip_required)
-    _pw = field_validator("password")(_password_ok)
+
+    @field_validator("password")
+    @classmethod
+    def _pw(cls, v: str | None) -> str | None:
+        return _password_ok(v) if v else None
 
 
 class StaffPatch(BaseModel):
