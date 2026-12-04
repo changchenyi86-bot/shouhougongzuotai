@@ -25,9 +25,18 @@ const SOURCE: Record<SenderKind, { label: string; title: string }> = {
   external: { label: "外部", title: "外部人员" },
 };
 
-export function Avatar({ name, customer }: { name: string | null; customer: boolean }) {
+/** 头像。给了 onAt 时可以点：点一下在输入框里 @ 这个人（和企业微信、钉钉里点头像 @ 一样）。 */
+export function Avatar({ name, customer, onAt, title }: { name: string | null; customer: boolean; onAt?: () => void; title?: string }) {
+  if (onAt) {
+    return (
+      <button type="button" className="avatar as-btn" title={title} aria-label={title} onClick={onAt}>
+        <span className="avatar-txt" aria-hidden>{avatarText(name, customer)}</span>
+        <span className="avatar-at" aria-hidden>@</span>
+      </button>
+    );
+  }
   return (
-    <span className="avatar" aria-hidden>
+    <span className="avatar" aria-hidden={!title} title={title}>
       {avatarText(name, customer)}
     </span>
   );

@@ -388,7 +388,7 @@ class GroupOut(BaseModel):
     last_message_at: datetime
     last_content: str
     message_count: int
-    pending_count: int = Field(description="待处理数：待回复的客户消息、还没发出或发送失败的回复")
+    pending_count: int = Field(description="待处理数：客户发来、我方还没回的消息条数（我方一回话就清零），加上没发出去的回复")
     owner: StaffBrief | None = Field(default=None, description="群负责人")
     mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
     line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")

@@ -179,6 +179,7 @@ function MergedChip({ target, focused, onFocus }: { target: Suggestion | null; f
       </span>
     );
   if (t && t.status === "dismissed") return <span className="chip-status">已一并标为无需回复</span>;
+  if (t && t.status === "answered") return <AnsweredChip s={t} />;
   if (t && t.status === "closed") return <span className="chip-status">会话已结束</span>;
   const tip = "客户接着又说了话，AI 把这几条合在一起写了一条建议";
   if (!t) return <span className="chip-status merged" title={tip}>已并入后面的建议</span>;
@@ -186,6 +187,23 @@ function MergedChip({ target, focused, onFocus }: { target: Suggestion | null; f
     <button className={`chip-status merged ${focused ? "on" : ""}`} title={tip} onClick={onFocus}>
       已并入下面的建议
     </button>
+  );
+}
+
+/** 之后我方在群里回了话，这条一并算已回复；回的没答到这条，点「要回复」改回待回复 */
+function AnsweredChip({ s, onReopen }: { s: Suggestion; onReopen?: () => void }) {
+  return (
+    <span
+      className="chip-status ok"
+      title={`${s.handled_by ? `${s.handled_by} ` : "我方"}在后面回了话，之前没回的这几条一起算已回复${onReopen ? "。回的没答到这条，点「要回复」改回待回复" : ""}`}
+    >
+      已一并回复{s.handled_by ? ` · ${s.handled_by}` : ""}
+      {onReopen && (
+        <button className="link" onClick={onReopen}>
+          要回复
+        </button>
+      )}
+    </span>
   );
 }
 
@@ -207,7 +225,11 @@ function SugChip({ s, focused, recalled, onFocus, onReopen, onOpenTicket }: { s:
             {{ generating: "AI 生成中…", ready: "AI 建议待处理", failed: "AI 建议生成失败" }[s.status as "generating" | "ready" | "failed"]}
           </button>
         ) : (
-          <span className="chip-status">{s.status === "closed" ? "会话已结束" : "无需回复"}</span>
+          s.status === "answered" ? (
+            <AnsweredChip s={s} />
+          ) : (
+            <span className="chip-status">{s.status === "closed" ? "会话已结束" : "无需回复"}</span>
+          )
         )}
         <TicketChip s={s} onOpen={onOpenTicket} />
       </span>
@@ -235,6 +257,7 @@ function SugChip({ s, focused, recalled, onFocus, onReopen, onOpenTicket }: { s:
       </span>
     );
   if (s.status === "dismissed") return <span className="chip-status">无需回复</span>;
+  if (s.status === "answered") return <AnsweredChip s={s} onReopen={onReopen} />;
   if (s.status === "closed")
     return (
       <span className="chip-status" title={`${s.handled_by ?? ""}结束会话时这条还没回复`}>
@@ -1152,6 +1175,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
+  // 点头像 @ 他：输入框光标处插入「@名字 」；atIds 是群成员名单里能 @ 的人（null 是名单还没拿到）
+  const [atReq, setAtReq] = useState<{ message: Message; seq: number } | null>(null);
+  const [atIds, setAtIds] = useState<Set<string> | null>(null);
+  const atMessage = (m: Message) => setAtReq((prev) => ({ message: m, seq: (prev?.seq ?? 0) + 1 }));
+
   const quoteMessage = (m: Message, suggestion?: Suggestion | null) => {
     setQuoteReq((prev) => ({ quote: briefOf(m, senderName(m)), seq: (prev?.seq ?? 0) + 1 }));
     if (suggestion && open.some((i) => i.suggestion?.id === suggestion.id)) setFocusId(suggestion.id);
@@ -1225,6 +1253,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const groupName =
     current?.group_name ?? [...items].reverse().find((i) => i.message.group_name)?.message.group_name ?? null;
   const singleChat = current?.single ?? single;
+  // 能 @ 群成员的渠道（和输入框里的 @ 一样）：企业微信、飞书、钉钉的群聊
+  const canAt = !singleChat && (target?.channel === "wecom" || target?.channel === "feishu" || target?.channel === "dingtalk");
 
   // 还没处理完的：没回复的客户消息、没发出去的回复。群列表里的数是全群的，聊天里只算已加载的
   const unsent = outbox.filter((t) => t.status === "failed" || t.status === "cancelled").length;
@@ -1368,7 +1398,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       g.is_external_group && <span className="ext">客户群</span>
                     )}
                     <span className="g-preview">{g.last_content}</span>
-                    {g.pending_count > 0 && <span className="g-badge" title="待处理">{g.pending_count}</span>}
+                    {g.pending_count > 0 && (
+                      <span className="g-badge" title="客户发来、我方还没回的消息条数，我方在群里一回话就清零（没发出去的回复也算在里面）">
+                        {g.pending_count}
+                      </span>
+                    )}
                   </div>
                 </div>
               </li>
@@ -1535,7 +1569,29 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                         id={`m-${m.id}`}
                         className={`bubble-row ${m.from_customer ? "cust" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
                       >
-                        <Avatar name={m.sender_name} customer={m.from_customer} />
+                        {(() => {
+                          // 群聊里点头像 @ 他；单聊只有对方一个人，不用 @。工作台自己发的、名单里没有的人（发送号自己、已退群）点不了
+                          if (!canAt) return <Avatar name={m.sender_name} customer={m.from_customer} />;
+                          const ours = sentCopies.under.has(m.id);
+                          const ok = !ours && (atIds ? atIds.has(m.sender_id) : !!m.sender_name);
+                          if (!ok) {
+                            return (
+                              <Avatar
+                                name={m.sender_name}
+                                customer={m.from_customer}
+                                title={ours ? undefined : `群成员名单里没有「${senderName(m)}」，@ 不了（可能已退群，或是工作台自己的发送号）`}
+                              />
+                            );
+                          }
+                          return (
+                            <Avatar
+                              name={m.sender_name}
+                              customer={m.from_customer}
+                              onAt={() => atMessage(m)}
+                              title={`点头像 @ ${senderName(m)}，发出后对方会收到 @ 提醒`}
+                            />
+                          );
+                        })()}
                         <div className="msg-col">
                           <SenderLine
                             name={senderName(m)}
@@ -1703,6 +1759,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               onRefilled={() => setRefill(null)}
               quoteReq={quoteReq}
               onQuoted={() => setQuoteReq(null)}
+              atReq={atReq}
+              onAtDone={() => setAtReq(null)}
+              onMembers={setAtIds}
             />
           </>
         )}

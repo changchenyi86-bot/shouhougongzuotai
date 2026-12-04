@@ -48,7 +48,7 @@ def test_end_closes_unreplied_and_reopens_on_new_message(client, monkeypatch):
     monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
     for n in (1, 2, 3):
         _msg(client, n)
-    _msg(client, 4, sender="lisi")  # 员工发言没有建议
+    _msg(client, 0, sender="lisi")  # 员工发言没有建议（在客户提问之前，不算回复了这几条）
     _msg(client, 5, group="wrB")
     client.post(f"/api/suggestions/{_sid(client, '第2条')}/adopt", json={"content": "好的", "operator": "李四"})
     assert _todo(client) == {"wrA": 2, "wrB": 1}

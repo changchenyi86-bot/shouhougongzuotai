@@ -365,7 +365,11 @@ def latest_task(session: Session, suggestion_id: uuid.UUID) -> SendTask | None:
 
 
 def _sync(session: Session, task: SendTask) -> None:
-    """把任务状态同步到建议上（只同步该建议最近的一次任务）。"""
+    """把任务状态同步到建议上（只同步该建议最近的一次任务）。状态变了才调用。"""
+    if task.status == S.SENT:
+        from app import answered
+
+        answered.after_sent(session, task)  # 工作台回了一条：点发送之前客户发的都算已回复
     if task.suggestion_id is None:
         return
     latest = latest_task(session, task.suggestion_id)
@@ -379,6 +383,17 @@ def _sync(session: Session, task: SendTask) -> None:
     sug.sent_at = task.finished_at if task.status == S.SENT else None
 
 
+def _check_send_limits(session: Session, channel: Channel, attachment_ids: list[uuid.UUID]) -> None:
+    """渠道发不了这么大的文件：建任务前就说清楚，不等渠道接口报错。"""
+    from app import attachments
+
+    for aid in attachment_ids or []:
+        att = session.get(Attachment, aid)
+        problem = att and attachments.send_limit_problem(channel, att.filename, att.size, att.is_image)
+        if problem:
+            raise SendRejected(problem)
+
+
 def enqueue(session: Session, channel: Channel, group_id: str, content: str, attachment_ids: list[uuid.UUID],
             operator: str | None, sug: Suggestion | None = None, mentions: list[dict] | None = None,
             *, staff: Staff | None = None, agent_id: str | None = None, quote: Message | None = None) -> SendTask:
@@ -387,6 +402,7 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
     mentions：文字里要真正 @ 的群成员（mentions.check 核对过的），发送程序在企业微信里逐个 @。
     quote：引用回复的那条群消息（quotes.check 核对过的）。
     """
+    _check_send_limits(session, channel, attachment_ids)
     if channel == Channel.DINGTALK:
         from app.channels.dingtalk.sending import enqueue as enqueue_dingtalk
         task = enqueue_dingtalk(session, group_id, content, attachment_ids, operator, sug, mentions)
@@ -428,6 +444,13 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
     return task
 
 
+def _upload_allowance(session: Session, task: SendTask) -> timedelta:
+    """带附件的任务多给的发送时间：每 10MB 多给 1 分钟（发送电脑要先下载，钉钉、飞书要先上传）。"""
+    ids = [uuid.UUID(a) for a in task.attachment_ids or []]
+    total = session.scalar(select(func.sum(Attachment.size)).where(Attachment.id.in_(ids))) if ids else 0
+    return timedelta(minutes=(total or 0) / (10 * 1024 * 1024))
+
+
 def expire_stale(session: Session) -> None:
     """取消排队太久的任务；发送中太久没回报的标记为结果未知。"""
     now = _now()
@@ -461,6 +484,8 @@ def expire_stale(session: Session) -> None:
     for task in session.scalars(
         select(SendTask).where(SendTask.status == S.SENDING, SendTask.claimed_at < sending_cutoff).with_for_update(skip_locked=True)
     ).all():
+        if _aware(task.claimed_at) > sending_cutoff - _upload_allowance(session, task):
+            continue  # 带着大文件：下载、上传要多花时间，还没到它的期限
         task.status, task.finished_at, task.timed_out = S.FAILED, now, True
         task.error = ("钉钉发送结果未知，请先到钉钉群里确认是否发出，避免重复" if task.channel == Channel.DINGTALK else
                       "飞书发送结果未知，请先到飞书群里确认是否发出，避免重复" if task.channel == Channel.FEISHU else

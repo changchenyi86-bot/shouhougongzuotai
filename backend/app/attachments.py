@@ -19,8 +19,42 @@ class AttachmentTooLarge(Exception):
     pass
 
 
+MB = 1024 * 1024
+
+# 各渠道能发出的单个文件上限（MB），超了渠道接口会拒收。企业微信是发送电脑在客户端里粘贴发送，
+# 客户端能发的文件比工作台上传上限大，不另设。前端 web/src/fileLimits.ts 里有同一份，改了两边一起改
+SEND_LIMIT_MB = {
+    "feishu": {"file": 30, "image": 10},  # 飞书开放平台：上传文件不超过 30MB，上传图片不超过 10MB
+}
+CHANNEL_NAME = {"wecom": "企业微信", "dingtalk": "钉钉", "feishu": "飞书"}
+
+
 def max_bytes(video: bool = False) -> int:
-    return (settings.video_max_mb if video else settings.attachment_max_mb) * 1024 * 1024
+    """后台下载客户发来的图片、文件、视频的单个上限。"""
+    return (settings.video_max_mb if video else settings.attachment_max_mb) * MB
+
+
+def upload_max_bytes() -> int:
+    """同事在工作台上传、要发到群里的单个文件上限。"""
+    return settings.upload_max_mb * MB
+
+
+def size_text(size: int) -> str:
+    return f"{size / MB:.1f}MB" if size >= MB else f"{max(1, round(size / 1024))}KB"
+
+
+def send_limit_problem(channel: str, filename: str, size: int, is_image: bool) -> str | None:
+    """这个文件在这个渠道发不出去时，给人看的原因；发得出去返回 None。"""
+    limits = SEND_LIMIT_MB.get(str(getattr(channel, "value", channel)))
+    if not limits:
+        return None
+    kind = "image" if is_image else "file"
+    if size <= limits[kind] * MB:
+        return None
+    what = "图片" if is_image else "文件"
+    name = CHANNEL_NAME.get(str(getattr(channel, "value", channel)), "这个渠道")
+    return (f"「{filename}」有 {size_text(size)}，{name}群里最多只能发 {limits[kind]}MB 的{what}。"
+            "请压缩或拆开后再发，或改发网盘链接")
 
 
 def path_of(att_id: uuid.UUID) -> Path:
@@ -52,7 +86,7 @@ def save(session: Session, data: bytes, filename: str, source: str, operator: st
     """保存附件（调用方负责 commit）。limit 为字节上限，默认 attachment_max_mb。"""
     limit = limit or max_bytes()
     if len(data) > limit:
-        raise AttachmentTooLarge(f"文件超过 {limit // (1024 * 1024)}MB")
+        raise AttachmentTooLarge(f"文件超过 {limit // MB}MB")
     mime, filename = sniff(data, clean_name(filename))
     att = Attachment(id=uuid.uuid4(), filename=filename, mime=mime, size=len(data),
                      sha256=hashlib.sha256(data).hexdigest(), source=source, created_by=operator)

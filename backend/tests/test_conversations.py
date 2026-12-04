@@ -32,7 +32,9 @@ def test_full_history_with_staff_and_files(client):
     _msg(client, 3, msg_type="image", content="[图片]")
     page = _conv(client)
     assert _texts(page) == ["第1条", "员工回复", "[图片]"]  # 从早到晚，员工发言和图片都在
-    assert page["items"][0]["suggestion"]["status"] == "ready"  # 客户消息带 AI 建议
+    # 客户消息带 AI 建议；后面员工在群里回了话，这条一并算已回复
+    assert page["items"][0]["suggestion"]["status"] == "answered"
+    assert page["items"][2]["suggestion"] is None  # 我方回话后客户只发图片，不生成建议
     assert page["items"][1]["suggestion"] is None
     assert [i["message"]["from_customer"] for i in page["items"]] == [True, False, True]
     assert [i["message"]["sender_kind"] for i in page["items"]] == ["wechat", "internal", "wechat"]  # 来源标注
@@ -83,7 +85,9 @@ def test_groups_list(client):
     groups = client.get("/api/groups").json()
     assert [g["group_id"] for g in groups] == ["wrC", "wrB", "wrA"]  # 最近有消息的在前
     a = groups[2]
-    assert a["group_name"] == "客户A群" and a["message_count"] == 2 and a["pending_count"] == 1
+    # 员工在群里回了话：之前客户发的都算已回复，待处理清零
+    assert a["group_name"] == "客户A群" and a["message_count"] == 2 and a["pending_count"] == 0
+    assert groups[1]["pending_count"] == 1
     assert a["last_content"] == "员工回复"
     assert [g["group_id"] for g in client.get("/api/groups", params={"q": "b群"}).json()] == ["wrB"]
 

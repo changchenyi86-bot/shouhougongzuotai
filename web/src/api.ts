@@ -57,7 +57,9 @@ export type SuggestionStatus =
   /** 结束会话时还没回复，随会话一起结束 */
   | "closed"
   /** 客户接着又说了话，这条并进了同一轮后面那条建议（merged_into） */
-  | "merged";
+  | "merged"
+  /** 之后我方在群里回了话（工作台发出，或直接在企业微信、钉钉、飞书里说），这条一并算已回复；handled_by 是回话的人 */
+  | "answered";
 
 /** 生成建议时从售后数字人查到的一条参考知识。 */
 export interface KnowledgeRef {
@@ -368,7 +370,9 @@ async function failure(res: Response): Promise<Error> {
       ? d.map((x: { msg?: string }) => (x.msg ?? "").replace(/^Value error, /, "")).join("；")
       : d ?? detail;
   } catch {
-    /* 非 JSON 错误 */
+    /* 非 JSON 错误：前面的网页服务器直接挡下的，换成看得懂的话 */
+    if (res.status === 413) detail = "文件太大，超过了工作台的上传上限，请压缩或拆开后再发，或改发网盘链接";
+    else if (res.status === 502 || res.status === 504) detail = "工作台后台暂时连不上，请稍后再试";
   }
   if (res.status === 401 && !res.url.includes("/api/auth/")) window.dispatchEvent(new Event(AUTH_REQUIRED));
   return new Error(String(detail));

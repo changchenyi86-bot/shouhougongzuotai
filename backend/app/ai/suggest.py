@@ -142,6 +142,7 @@ STATUS_LABELS = {
     SuggestionStatus.ADOPTED: "已回复", SuggestionStatus.EDITED: "已回复",
     SuggestionStatus.DISMISSED: "无需回复",
     SuggestionStatus.CLOSED: "会话结束时没回复", SuggestionStatus.MERGED: "已并入别的回复",
+    SuggestionStatus.ANSWERED: "已回复",
     SuggestionStatus.READY: "还没回复", SuggestionStatus.GENERATING: "还没回复",
     SuggestionStatus.FAILED: "还没回复",
 }

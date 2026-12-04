@@ -73,7 +73,7 @@ def test_lone_or_answered_images_do_not_start_round(client):
     question = post(client, 2, "导出报错？", 10)
     post(client, 3, "请刷新再试", 20, sender="lisi")
     after_reply = post(client, 4, "[文件] 日志.txt", 30, msg_type="file")
-    assert snapshot(after_reply) is None and snapshot(question).status == S.READY
+    assert snapshot(after_reply) is None and snapshot(question).status == S.ANSWERED  # 我方回了，算已回复
     file_in_round = post(client, 5, "[文件] 报错.log", 40, msg_type="file")
     assert snapshot(file_in_round) is None  # 我方回复后客户只发文件，没有没处理完的一轮
 

@@ -495,3 +495,28 @@ def test_portrait_video_sheet_has_no_wide_margins():
     sheet, _, count = media.video_frames(video_bytes(size=(240, 320)), 6)
     with Image.open(io.BytesIO(sheet)) as im:
         assert count == 6 and im.size == (3 * 240, 2 * 320)  # 竖屏格子也是竖的
+
+
+def test_own_sent_big_file_reuses_upload(client, monkeypatch):
+    """工作台发出的大文件，存档那条直接用工作台已有的那份，不再显示「超过 20MB 未下载」；客户发的同名同大小文件照常走下载。"""
+    monkeypatch.setattr(wecom_media, 'submit', wecom_media.fetch)
+    monkeypatch.setattr(settings, 'attachment_max_mb', 0)  # 存档下载上限比文件小
+    name, data = '用户手册.docx', b'PK\x03\x04' + b'x' * 100
+    with db.SessionLocal() as session:
+        up = attachments.save(session, data, name, 'upload', limit=10**6)
+        session.commit()
+        up_id = up.id
+    archive = MediaArchive([
+        _item(1, rec('file1', 'zhangsan', msgtype='file', file={'sdkfileid': 'F1', 'filename': name, 'filesize': len(data)})),
+        _item(2, rec('file2', CUST, msgtype='file', file={'sdkfileid': 'F2', 'filename': name, 'filesize': len(data)})),
+    ], {'F1': data, 'F2': data})
+    syncer = ArchiveSyncer(lambda: archive, {'1': KEY}, FakeDirectory())
+    set_syncer(syncer)
+    try:
+        assert syncer.sync_once() == 2
+    finally:
+        set_syncer(None)
+    with db.SessionLocal() as session:
+        ours, theirs = (session.query(Message).filter(Message.external_id == i).one() for i in ('file1', 'file2'))
+        assert ours.attachment_id == up_id and ours.media_error is None
+        assert theirs.attachment_id is None and '未下载' in theirs.media_error

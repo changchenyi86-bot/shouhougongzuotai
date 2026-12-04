@@ -799,6 +799,15 @@ input.group-search {
   user-select: none;
 }
 .bubble-row.staff .avatar { color: var(--accent-text); background: var(--accent-soft); border-color: transparent; }
+/* 点头像 @ 他：鼠标移上去头像上的字换成 @ */
+.avatar.as-btn { position: relative; padding: 0; font: inherit; font-size: 14px; cursor: pointer; transition: color .15s, background .15s, border-color .15s; }
+.avatar.as-btn .avatar-txt, .avatar.as-btn .avatar-at { grid-area: 1 / 1; transition: opacity .12s; }
+.avatar.as-btn .avatar-at { opacity: 0; font-weight: 600; }
+.avatar.as-btn:hover, .avatar.as-btn:focus-visible { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent-text); }
+.avatar.as-btn:hover .avatar-txt, .avatar.as-btn:focus-visible .avatar-txt { opacity: 0; }
+.avatar.as-btn:hover .avatar-at, .avatar.as-btn:focus-visible .avatar-at { opacity: 1; }
+.avatar.as-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.avatar.as-btn:active { transform: scale(.94); }
 .who { font-size: 12px; color: var(--text-3); display: flex; align-items: center; gap: 8px; max-width: 100%; }
 .who time { flex: none; font-variant-numeric: tabular-nums; }
 .who-name { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
@@ -1859,7 +1868,7 @@ mark.mention {
   .bubble, .outbox-status, .outbox .confirm-send { max-width: 85%; }
   .bubble-line { max-width: calc(85% + 30px); }
   .bubble-row { gap: 8px; }
-  .avatar { width: 28px; height: 28px; font-size: 12.5px; }
+  .avatar, .avatar.as-btn { width: 28px; height: 28px; font-size: 12.5px; }
 }
 
 /* ============ 登录 ============ */

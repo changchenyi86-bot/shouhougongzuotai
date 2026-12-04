@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { attachmentUrl, uploadAttachment } from "../api";
 import { clipboardFiles } from "../clipboard";
+import { sizeProblem } from "../fileLimits";
 import { useImageViewer } from "../ImageViewer";
 import type { TicketAttachment } from "./api";
 
@@ -24,6 +25,12 @@ export function useTicketUpload(notify: (t: string) => void, recognize: boolean)
     setUploading((n) => n + files.length);
     for (const raw of files) {
       const f = named(raw);
+      const tooBig = sizeProblem(f.name, f);
+      if (tooBig) {
+        notify(tooBig.full);
+        setUploading((n) => n - 1);
+        continue;
+      }
       try {
         const att = await uploadAttachment(f, recognize);
         const item = { id: att.id, file_name: att.filename, mime: att.mime, size: att.size };

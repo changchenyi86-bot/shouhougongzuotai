@@ -31,20 +31,22 @@ async def upload(
     session: Session = Depends(get_session),
 ) -> Attachment:
     """上传要发到群里的图片或文件，或建工单时附的截图、文件。"""
-    data = await file.read(attachments.max_bytes() + 1)
+    limit = attachments.upload_max_bytes()
+    data = await file.read(limit + 1)
     if not data:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "文件是空的")
+    if len(data) > limit:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            f"文件超过 {settings.upload_max_mb}MB，工作台最多上传 {settings.upload_max_mb}MB 的文件。"
+                            "请压缩或拆开后再发，或改发网盘链接")
 
     def store() -> Attachment:
         # 读文件要 await，存库是同步的：放到线程里做，不在事件循环里等数据库连接（等的时候整个后台都会停住）
-        att = attachments.save(session, data, file.filename or "", "upload", staff.name)
+        att = attachments.save(session, data, file.filename or "", "upload", staff.name, limit=limit)
         session.commit()
         return att
 
-    try:
-        att = await run_in_threadpool(store)
-    except attachments.AttachmentTooLarge as exc:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
+    att = await run_in_threadpool(store)
     if recognize and settings.media_extract_enabled:
         from app.ai import media, worker
 

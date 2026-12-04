@@ -54,8 +54,12 @@ def test_upload_and_download(ws, monkeypatch):
     assert doc["filename"] == "日志.txt" and doc["mime"] == "text/plain"
     assert "attachment" in ws.get(f"/api/attachments/{doc['id']}").headers["content-disposition"]
     assert ws.post("/api/attachments", files={"file": ("空.txt", io.BytesIO(b""))}).status_code == 422
+    # 上传上限和后台下载客户文件的上限分开：下载上限调小不影响同事上传
     monkeypatch.setattr(settings, "attachment_max_mb", 0)
-    assert ws.post("/api/attachments", files={"file": ("大.txt", io.BytesIO(b"x"))}).status_code == 413
+    assert _upload(ws, "小.txt", b"x")["size"] == 1
+    monkeypatch.setattr(settings, "upload_max_mb", 0)
+    r = ws.post("/api/attachments", files={"file": ("大.txt", io.BytesIO(b"x"))})
+    assert r.status_code == 413 and "工作台最多上传 0MB" in r.json()["detail"]
     assert ws.get("/api/attachments/00000000-0000-0000-0000-000000000000").status_code == 404
 
 
@@ -78,7 +82,9 @@ def test_send_text_and_files_without_suggestion(ws):
 
     ws.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True})
     assert _conv(ws)["outbox"][0]["status"] == "sent"  # 刚发出的仍显示一会儿
-    assert ws.get("/api/groups").json()[0]["pending_count"] == 1
+    # 工作台发出了：点发送之前客户发的都算已回复，待处理清零
+    assert ws.get("/api/groups").json()[0]["pending_count"] == 0
+    assert _conv(ws)["items"][0]["suggestion"]["status"] == "answered"
 
 
 def test_cancelled_send_counts_as_pending(ws):
