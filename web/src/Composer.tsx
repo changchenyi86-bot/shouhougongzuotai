@@ -163,6 +163,12 @@ interface Props {
   quoteReq?: { quote: QuoteBrief; seq: number } | null;
   /** 放上了（父组件清掉） */
   onQuoted?: () => void;
+  /** 在聊天里点了某人的头像：在输入框光标处 @ 他（seq 变了才放） */
+  atReq?: { message: ChatMessage; seq: number } | null;
+  /** 放上了（父组件清掉） */
+  onAtDone?: () => void;
+  /** 群成员名单拿到了：告诉聊天记录哪些人的头像点了能 @（null 是名单还没拿到或拿不到） */
+  onMembers?: (ids: Set<string> | null) => void;
 }
 
 /** 引用回复在各渠道怎么发出 */
@@ -258,6 +264,18 @@ export default function Composer(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.quoteReq?.seq]);
 
+  // 点了聊天里某人的头像：@ 他。名单里有就用名单里的（同名时靠编号分清），没有就用消息上的名字
+  useEffect(() => {
+    const req = props.atReq;
+    if (!req) return;
+    props.onAtDone?.();
+    if (!canMention) return;
+    const who = memberOf(req.message, members ?? []);
+    if (!who) return notify("拿不到这个人在群里的名字，没法 @ 他");
+    atMember(who);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.atReq?.seq]);
+
   useEffect(() => {
     if (!canMention) return;
     let alive = true;
@@ -268,6 +286,12 @@ export default function Composer(props: Props) {
       alive = false;
     };
   }, [canMention, channel, groupId]);
+
+  // 告诉聊天记录哪些人的头像点了能 @：名单里没有的（发送号自己、已退群的人）点不了
+  const onMembers = props.onMembers;
+  useEffect(() => {
+    onMembers?.(canMention && members?.length ? new Set(members.map((m) => m.id)) : null);
+  }, [canMention, members, onMembers]);
 
   const spans = canMention ? findMentions(text, members ?? [], picked) : [];
   const typing = canMention && caret >= 0 ? activeQuery(text, caret) : null;
@@ -301,6 +325,34 @@ export default function Composer(props: Props) {
     onType(next);
     setCaret(pos);
     // 马上把光标放到「@名字 」后面：选完立刻接着打字时，字要打在空格后面
+    el.value = next;
+    el.setSelectionRange(pos, pos);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      setCaret(pos); // 程序改的光标不一定触发 select 事件
+    });
+  };
+
+  /** 点了聊天里某人的头像：在光标处插入「@名字 」（已经 @ 了就不重复），光标放到后面接着写 */
+  const atMember = (who: Member) => {
+    const el = textInput.current;
+    if (!el) return;
+    const pos0 = el.selectionEnd ?? text.length;
+    if (findMentions(text, members ?? [], { [who.name]: who, ...picked }).some((sp) => sp.member.name === who.name)) {
+      notify(`回复里已经 @ 了「${who.name}」`);
+      el.focus();
+      return;
+    }
+    setPicked((prev) => ({ ...prev, [who.name]: who }));
+    const before = text.slice(0, pos0);
+    const after = text.slice(pos0);
+    const insert = `${before && !/\s$/.test(before) ? " " : ""}@${who.name}${/^\s/.test(after) ? "" : " "}`;
+    const next = before + insert + after;
+    const pos = before.length + insert.length + (/^\s/.test(after) ? 1 : 0);
+    setDismissedAt(null);
+    onType(next);
+    setCaret(pos);
     el.value = next;
     el.setSelectionRange(pos, pos);
     requestAnimationFrame(() => {
@@ -346,6 +398,14 @@ export default function Composer(props: Props) {
       if (who && !out.some((x) => x.name === who.name)) out.push(who);
     }
     return out;
+  };
+
+  /** 输入框里只有先点头像 @ 好的人、还没写回复：采纳建议时把这些 @ 留在开头，不被建议盖掉 */
+  const keptAts = (): string => {
+    if (!spans.length) return "";
+    let rest = text;
+    for (const sp of [...spans].reverse()) rest = rest.slice(0, sp.start) + rest.slice(sp.end);
+    return rest.trim() ? "" : `${spans.map((sp) => text.slice(sp.start, sp.end)).join(" ")} `;
   };
 
   /** 在回复开头 @ 提问的客户（已经 @ 了就不重复） */
@@ -670,7 +730,7 @@ export default function Composer(props: Props) {
    * 建议卡上的文档截图默认一起带上（和售后数字人一样配图），不要的在卡上点「不发这张」或在输入框上方点 × 去掉。
    */
   const applySuggestion = (item: InboxItem) => {
-    const content = withAt(item.suggestion?.content ?? "", item);
+    const content = withAt(keptAts() + (item.suggestion?.content ?? ""), item);
     addDocImages(docImagesOf(item), true);
     setText(content);
     setLinked(item);
@@ -689,7 +749,7 @@ export default function Composer(props: Props) {
   const fillFromChat = (content: string) => {
     if (!focus) return;
     addDocImages(docImagesOf(focus), true);
-    setText(withAt(content, focus));
+    setText(withAt(keptAts() + content, focus));
     setLinked(focus);
     setBasis("chat");
     setAlt(null);
