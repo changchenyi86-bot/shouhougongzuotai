@@ -706,7 +706,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [groups, setGroups] = useState<Group[]>([]);
   const [search, setSearch] = useState("");
   const [target, setTarget] = useState<ChatTarget | null>(null);
-  const [items, setItems] = useState<InboxItem[]>([]);
+  const [loadedItems, setItems] = useState<InboxItem[]>([]);
   const [outbox, setOutbox] = useState<SendTask[]>([]);
   const [ends, setEnds] = useState<ConversationEnd[]>([]);
   const [starts, setStarts] = useState<ConversationStart[]>([]);
@@ -735,6 +735,16 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setCardOpenState(open);
     saveCardOpen(open);
   };
+  // 换群时，上一个群还在路上的请求（每 1–10 秒一次的刷新、加载更早/更新的消息）可能晚回来。
+  // 每打开一次群记一个序号，请求回来时序号变了就丢掉，免得把别的群的消息、发件状态显示到当前群里
+  // （12-04 企业微信陕数群里显示出钉钉中控群的消息，刷新页面才好）
+  const openSeq = useRef(0);
+  const loaded = useRef<{ seq: number; target: ChatTarget } | null>(null); // 现在的聊天记录是哪次打开拿到的
+  // 兜底：只显示当前群的消息
+  const items = useMemo(
+    () => (target ? loadedItems.filter((i) => sameGroup(target, i.message)) : []),
+    [loadedItems, target],
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true); // 停在最底部时，图片加载完撑高了页面也保持在底部
   const scrollPlan = useRef<{ kind: "bottom" } | { kind: "keep"; height: number; top: number } | null>(null);
@@ -778,6 +788,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
 
   // 打开一个群：显示最新的 50 条
   useEffect(() => {
+    const seq = ++openSeq.current;
+    loaded.current = null;
     setNameDraft(null);
     setTransferOpen(false);
     setMateAsk(null);
@@ -792,6 +804,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setLoading(true);
     fetchConversation(target.channel, target.group_id)
       .then((c) => {
+        if (openSeq.current !== seq) return; // 已经换了群
+        loaded.current = { seq, target };
         scrollPlan.current = { kind: "bottom" };
         setItems(c.items);
         setOutbox(c.outbox);
@@ -803,8 +817,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setMoreAfter(c.has_more_after);
         setError(null);
       })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
+      .catch((e: Error) => openSeq.current === seq && setError(e.message))
+      .finally(() => openSeq.current === seq && setLoading(false));
   }, [target]);
 
   // 客户档案：换群时加载；同步一小时一次，开着的群每 5 分钟重新取一次
@@ -838,39 +852,51 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     else el.scrollTop = plan.top + (el.scrollHeight - plan.height);
   }, [items, outbox]);
 
+  /** 现在显示的聊天记录是当前这个群的：返回这次打开的序号，请求回来时拿它比；刚换了群、记录还没换过来时返回 null */
+  const openedSeq = () => {
+    const at = loaded.current;
+    return target && items.length && at && sameGroup(at.target, target) ? at.seq : null;
+  };
+
   const loadOlder = async () => {
-    if (!target || !items.length) return;
+    const seq = openedSeq();
+    if (!target || seq === null) return;
     const el = listRef.current;
     try {
       const c = await fetchConversation(target.channel, target.group_id, { before: items[0].message.id });
+      if (openSeq.current !== seq) return;
       if (el) scrollPlan.current = { kind: "keep", height: el.scrollHeight, top: el.scrollTop };
       setItems((prev) => [...c.items, ...prev]);
       setEnds(c.ends);
       setStarts(c.starts ?? []);
       setMoreBefore(c.has_more_before);
     } catch (e) {
-      notify(`加载失败：${(e as Error).message}`);
+      if (openSeq.current === seq) notify(`加载失败：${(e as Error).message}`);
     }
   };
 
   const loadNewer = async () => {
-    if (!target || !items.length) return;
+    const seq = openedSeq();
+    if (!target || seq === null) return;
     try {
       const c = await fetchConversation(target.channel, target.group_id, { after: items[items.length - 1].message.id });
+      if (openSeq.current !== seq) return;
       setItems((prev) => [...prev, ...c.items]);
       setOutbox(c.outbox);
       setEnds(c.ends);
       setStarts(c.starts ?? []);
       setMoreAfter(c.has_more_after);
     } catch (e) {
-      notify(`加载失败：${(e as Error).message}`);
+      if (openSeq.current === seq) notify(`加载失败：${(e as Error).message}`);
     }
   };
 
   // 刷新已加载的最近 100 条（AI 建议会变）和发件状态，停在最新处时顺便带上新消息
   const refresh = useCallback(
     async (toBottom = false) => {
-      if (!target || !items.length) return;
+      const at = loaded.current;
+      if (!target || !items.length || !at || !sameGroup(at.target, target)) return; // 刚换了群：等打开完再刷新
+      const seq = at.seq;
       const start = Math.max(0, items.length - 100);
       const count = items.length - start;
       try {
@@ -878,6 +904,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           anchor: items[start].message.id,
           limit: Math.min(200, 2 * count + (moreAfter ? 0 : 20)),
         });
+        if (openSeq.current !== seq) return; // 请求期间换了群，这是上一个群的
         const from = c.items.findIndex((i) => i.message.id === items[start].message.id);
         let fresh = c.items.slice(from);
         if (moreAfter) fresh = fresh.slice(0, count); // 没停在最新处，只更新已显示的
@@ -885,7 +912,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         const atBottom = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 60;
         if (toBottom || (atBottom && (fresh.length > count || c.outbox.length !== outbox.length)))
           scrollPlan.current = { kind: "bottom" };
-        setItems((prev) => [...prev.slice(0, start), ...fresh]);
+        setItems((prev) => [...prev.filter((i) => sameGroup(target, i.message)).slice(0, start), ...fresh]);
         setOutbox(c.outbox);
         setEnds(c.ends);
         setStarts(c.starts ?? []);
@@ -893,6 +920,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setSingle(c.single ?? null);
         if (!moreAfter) setMoreAfter(c.has_more_after);
       } catch (e) {
+        if (openSeq.current !== seq) return;
         // 会话被转给了别人，这个群已经不归我了
         if ((e as Error).message === "这个群没有分给你") {
           setTarget(null);
