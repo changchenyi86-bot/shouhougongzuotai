@@ -1174,6 +1174,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
+  // 点头像 @ 他：输入框光标处插入「@名字 」；atIds 是群成员名单里能 @ 的人（null 是名单还没拿到）
+  const [atReq, setAtReq] = useState<{ message: Message; seq: number } | null>(null);
+  const [atIds, setAtIds] = useState<Set<string> | null>(null);
+  const atMessage = (m: Message) => setAtReq((prev) => ({ message: m, seq: (prev?.seq ?? 0) + 1 }));
+
   const quoteMessage = (m: Message, suggestion?: Suggestion | null) => {
     setQuoteReq((prev) => ({ quote: briefOf(m, senderName(m)), seq: (prev?.seq ?? 0) + 1 }));
     if (suggestion && open.some((i) => i.suggestion?.id === suggestion.id)) setFocusId(suggestion.id);
@@ -1247,6 +1252,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const groupName =
     current?.group_name ?? [...items].reverse().find((i) => i.message.group_name)?.message.group_name ?? null;
   const singleChat = current?.single ?? single;
+  // 能 @ 群成员的渠道（和输入框里的 @ 一样）：企业微信、飞书、钉钉的群聊
+  const canAt = !singleChat && (target?.channel === "wecom" || target?.channel === "feishu" || target?.channel === "dingtalk");
 
   // 还没处理完的：没回复的客户消息、没发出去的回复。群列表里的数是全群的，聊天里只算已加载的
   const unsent = outbox.filter((t) => t.status === "failed" || t.status === "cancelled").length;
@@ -1561,7 +1568,29 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                         id={`m-${m.id}`}
                         className={`bubble-row ${m.from_customer ? "cust" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
                       >
-                        <Avatar name={m.sender_name} customer={m.from_customer} />
+                        {(() => {
+                          // 群聊里点头像 @ 他；单聊只有对方一个人，不用 @。工作台自己发的、名单里没有的人（发送号自己、已退群）点不了
+                          if (!canAt) return <Avatar name={m.sender_name} customer={m.from_customer} />;
+                          const ours = sentCopies.under.has(m.id);
+                          const ok = !ours && (atIds ? atIds.has(m.sender_id) : !!m.sender_name);
+                          if (!ok) {
+                            return (
+                              <Avatar
+                                name={m.sender_name}
+                                customer={m.from_customer}
+                                title={ours ? undefined : `群成员名单里没有「${senderName(m)}」，@ 不了（可能已退群，或是工作台自己的发送号）`}
+                              />
+                            );
+                          }
+                          return (
+                            <Avatar
+                              name={m.sender_name}
+                              customer={m.from_customer}
+                              onAt={() => atMessage(m)}
+                              title={`点头像 @ ${senderName(m)}，发出后对方会收到 @ 提醒`}
+                            />
+                          );
+                        })()}
                         <div className="msg-col">
                           <SenderLine
                             name={senderName(m)}
@@ -1729,6 +1758,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               onRefilled={() => setRefill(null)}
               quoteReq={quoteReq}
               onQuoted={() => setQuoteReq(null)}
+              atReq={atReq}
+              onAtDone={() => setAtReq(null)}
+              onMembers={setAtIds}
             />
           </>
         )}
