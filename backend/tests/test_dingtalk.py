@@ -61,6 +61,9 @@ def ding(client, monkeypatch, tmp_path):
     ('file', {'fileName': 'a.pdf'}, (MessageType.FILE, '[文件] a.pdf')), ('video', {}, (MessageType.VIDEO, '[视频]')),
     ('audio', {}, (MessageType.OTHER, '[语音]')), ('link', {'title': '标题', 'url': 'https://example.invalid'}, (MessageType.TEXT, '标题 https://example.invalid')),
     ('interactiveCard', {'title': '标题'}, (MessageType.OTHER, '[卡片] 标题')), ('unknown', {}, (MessageType.OTHER, '[其他消息]')),
+    # 客户只发一串数字或 true/null 这类，原文照用，不能被当成 JSON 解析成空
+    ('text', '2026120401', (MessageType.TEXT, '2026120401')), ('text', 'true', (MessageType.TEXT, 'true')),
+    ('text', 'null', (MessageType.TEXT, 'null')), ('text', '"带引号"', (MessageType.TEXT, '"带引号"')),
 ])
 def test_content(kind, body, expected):
     assert events.content_of(events.normalize(event(msg_type=kind, content=body), 'event')) == expected
