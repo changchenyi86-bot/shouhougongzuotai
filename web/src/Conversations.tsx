@@ -34,6 +34,7 @@ import {
   type Message,
   type QuoteBrief,
   type SendTask,
+  type SingleChat,
   type Staff,
   type StaffBrief,
   type Suggestion,
@@ -138,6 +139,10 @@ const sameGroup = (a: ChatTarget | null, b: ChatTarget) => !!a && a.channel === 
 
 /** 查不到群名的群（如外部客户群没有查询权限）显示成「未命名的群」，带上群 ID 末几位方便区分 */
 const groupLabel = (name: string | null, id: string) => name ?? `未命名的群 · ${id.slice(-4)}`;
+/** 单聊标签上的说明：对方是谁、哪家公司、只能用哪个号回 */
+const singleTip = (c: SingleChat) =>
+  `客户${c.contact_type === "wecom" ? "（企业微信用户）" : "（微信用户）"}「${c.contact_name}」${c.corp_name ? `，${c.corp_name}，` : ""}` +
+  `和「${c.account_name}」的单聊，回复由这个号发出`;
 
 function day(iso: string) {
   return new Date(iso).toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
@@ -678,6 +683,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [nameDraft, setNameDraft] = useState<string | null>(null); // 正在填写的群名
   const [mateAsk, setMateAsk] = useState<string | null>(null); // 管理员点了哪条消息的来源标签：问是不是同事
   const [card, setCard] = useState<CustomerCardData | null>(null);
+  const [single, setSingle] = useState<SingleChat | null>(null); // 企业微信单聊：对方是谁、经哪个号
   const [groupTickets, setGroupTickets] = useState<TicketBrief[]>([]); // 这个群还没结的工单
   const [ticketAsk, setTicketAsk] = useState<TicketAsk | null>(null);
   const [inject, setInject] = useState<{ text: string; key: number } | null>(null); // 放进输入框的文字（回执、回复客户）
@@ -739,6 +745,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setEnds([]);
     setStarts([]);
     setWho(NOBODY);
+    setSingle(null);
     setFocusId(null);
     setLoading(true);
     fetchConversation(target.channel, target.group_id)
@@ -749,6 +756,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setEnds(c.ends);
         setStarts(c.starts ?? []);
         setWho(whoOf(c));
+        setSingle(c.single ?? null);
         setMoreBefore(c.has_more_before);
         setMoreAfter(c.has_more_after);
         setError(null);
@@ -840,6 +848,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setEnds(c.ends);
         setStarts(c.starts ?? []);
         setWho(whoOf(c));
+        setSingle(c.single ?? null);
         if (!moreAfter) setMoreAfter(c.has_more_after);
       } catch (e) {
         // 会话被转给了别人，这个群已经不归我了
@@ -1214,6 +1223,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const current = target ? groups.find((g) => sameGroup(target, g)) : undefined;
   const groupName =
     current?.group_name ?? [...items].reverse().find((i) => i.message.group_name)?.message.group_name ?? null;
+  const singleChat = current?.single ?? single;
 
   // 还没处理完的：没回复的客户消息、没发出去的回复。群列表里的数是全群的，聊天里只算已加载的
   const unsent = outbox.filter((t) => t.status === "failed" || t.status === "cancelled").length;
@@ -1351,7 +1361,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   </div>
                   <div className="g-bottom">
                     <span className={`tag ${g.channel}`}>{CHANNEL_LABEL[g.channel]}</span>
-                    {g.is_external_group && <span className="ext">客户群</span>}
+                    {g.single ? (
+                      <span className="ext single" title={singleTip(g.single)}>单聊</span>
+                    ) : (
+                      g.is_external_group && <span className="ext">客户群</span>
+                    )}
                     <span className="g-preview">{g.last_content}</span>
                     {g.pending_count > 0 && <span className="g-badge" title="待处理">{g.pending_count}</span>}
                   </div>
@@ -1370,8 +1384,14 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               {nameDraft === null ? (
                 <>
                   <b className={groupName ? "" : "unnamed"}>{groupName ?? "未命名的群"}</b>
-                  {/* 飞书、钉钉的群名由工作台自动取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差 */}
-                  {((target.channel !== "feishu" && target.channel !== "dingtalk") || !groupName) && (
+                  {/* 飞书、钉钉的群名由工作台自动取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差。
+                      单聊的名字是这个号给对方的备注，跟着企业微信变，不在这里改 */}
+                  {singleChat && (
+                    <span className="ext single" title={singleTip(singleChat)}>
+                      单聊 · {singleChat.account_name}
+                    </span>
+                  )}
+                  {!singleChat && ((target.channel !== "feishu" && target.channel !== "dingtalk") || !groupName) && (
                     <button
                       className="link name-btn"
                       title={
@@ -1641,7 +1661,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             {!loading && !who.open && items.length > 0 && openCount === 0 && (
               <div className="start-tip">
                 <MessageSquarePlus size={15} aria-hidden />
-                <span>这个群现在没有进行中的会话。直接在下面发消息，就会重新发起会话，由你跟进，客户回复也先到你这里。</span>
+                <span>
+                  {singleChat ? "这个单聊" : "这个群"}现在没有进行中的会话。直接在下面发消息，就会重新发起会话，由你跟进，客户回复也先到你这里。
+                </span>
               </div>
             )}
             <Composer
@@ -1649,6 +1671,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               channel={target.channel}
               groupId={target.group_id}
               groupName={groupName}
+              single={singleChat}
               canAutoSend={canAutoSend(target.channel)}
               admin={admin}
               focus={focus}

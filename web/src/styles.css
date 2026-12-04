@@ -439,6 +439,7 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .tag.feishu { color: #0b9ec2; background: rgba(11, 158, 194, .1); }
 .tag.auto-mate { color: var(--accent-text); background: var(--accent-soft); }
 .ext { color: var(--warn); background: var(--warn-soft); }
+.ext.single { color: var(--accent-text); background: var(--accent-soft); }
 
 .badge {
   display: inline-flex;
@@ -2574,6 +2575,11 @@ nav a { text-decoration: none; }
 .lvl.imp { color: var(--warn); background: var(--warn-soft); }
 .cust-card .co { color: var(--text); line-height: 1.55; }
 .cust-card .co small { color: var(--text-3); font-size: 11.5px; margin-left: 4px; }
+/* 企业微信单聊：对方是谁，放在客户档案上面，和档案用一条细线隔开 */
+.cust-card .cc-contact { padding: 2px 0 10px; margin-bottom: 8px; border-bottom: 1px dashed var(--border); }
+.cust-card .cc-contact-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-size: 14px; font-weight: 600; color: var(--text); margin: 4px 0 2px; }
+.cust-card .cc-contact-name small { font-size: 11.5px; font-weight: 400; color: var(--text-3); }
+.cust-card .cc-contact .cc-src { margin-top: 4px; }
 .cust-card .kv { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 5px 8px; align-items: baseline; margin: 8px 0 0; }
 .cust-card .kv dt { color: var(--text-3); }
 .cust-card .kv dd { margin: 0; color: var(--text); min-width: 0; }

@@ -413,6 +413,20 @@ export const fetchChat = (suggestionId: string) => call<ChatTurn[]>(`/api/sugges
 export const sendChat = (suggestionId: string, content: string) =>
   post<ChatTurn[]>(`/api/suggestions/${suggestionId}/chat`, { content });
 
+/** 企业微信单聊：客户和我方某个发送号的一对一私聊，在工作台里当成一个「群」处理，只能用这个号回复 */
+export interface SingleChat {
+  /** 我方号的企业微信 userid */
+  account_id: string;
+  /** 我方号的名字，如「平台-小数」 */
+  account_name: string;
+  /** 对方在这个号里显示的名字（备注，没有就是昵称），发送电脑靠它找人 */
+  contact_name: string;
+  /** 对方的公司（企业微信用户自带的，或这个号备注的企业），没有为空 */
+  corp_name: string | null;
+  /** wechat 微信用户 / wecom 别的企业的企业微信用户 */
+  contact_type: "wechat" | "wecom";
+}
+
 export interface Group {
   channel: Channel;
   group_id: string;
@@ -439,6 +453,8 @@ export interface Group {
   ended_by?: string | null;
   /** 进行中的会话是技术支持主动发起的：谁发起的（客户先发的为空） */
   started_by?: string | null;
+  /** 企业微信单聊（群为空） */
+  single?: SingleChat | null;
 }
 
 export interface StaffBrief {
@@ -548,6 +564,8 @@ export interface Conversation {
   conversation_open: boolean;
   /** 进行中的会话是谁主动发起的 */
   started_by?: string | null;
+  /** 企业微信单聊（群为空） */
+  single?: SingleChat | null;
 }
 
 export type GroupView = "todo" | "unassigned" | "all";
@@ -588,6 +606,8 @@ export interface DirectoryGroup {
   conversation_open: boolean;
   ended_at?: string | null;
   ended_by?: string | null;
+  /** 企业微信单聊（群为空） */
+  single?: SingleChat | null;
 }
 
 /** 正在处理这个群的人里有没有我（两组一起处理时有两个人） */
@@ -1275,7 +1295,7 @@ export interface CustomerCard {
   group_name: string | null;
   link: {
     customer: string | null;
-    /** bind 售后系统群绑定 / tasks 任务表群对照 / manual 人工选 */
+    /** bind 售后系统群绑定 / tasks 任务表群对照 / manual 人工选；单聊：corp 公司名 / groups 他所在的客户群 / remark 备注 */
     source: string | null;
     candidates: string[];
     updated_by: string | null;
@@ -1287,8 +1307,10 @@ export interface CustomerCard {
   records: ServiceRecord[];
   record_total: number;
   sync: { configured: boolean; synced_at: string | null; error: string | null; maintenance_updated_on: string | null };
-  /** 能不能改这个群对应的客户（管理员、群负责人） */
+  /** 能不能改这个群对应的客户（管理员、群负责人；单聊还有正在处理的人） */
   can_link: boolean;
+  /** 企业微信单聊的对方（群为空） */
+  contact?: SingleChat | null;
 }
 
 const groupQs = (channel: Channel, groupId: string, extra: Record<string, string> = {}) =>
