@@ -99,6 +99,7 @@ class SuggestionStatus(str, enum.Enum):
     DISMISSED = "dismissed"  # 忽略（无需回复）
     CLOSED = "closed"  # 结束会话时还没回复，随会话一起结束
     MERGED = "merged"  # 已并入同一轮的另一条建议
+    ANSWERED = "answered"  # 之后我方在群里回了话（工作台发出，或直接在企业微信、钉钉、飞书里说），这条一并算已回复
 
 
 # 还没处理完的建议；结束会话时这些随会话结束

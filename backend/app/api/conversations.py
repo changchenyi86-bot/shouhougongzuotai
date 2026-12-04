@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, distinct, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from datetime import datetime, timedelta, timezone
 
@@ -166,16 +166,21 @@ def list_groups(
     有没回复的客户消息、没发出去的回复的排在前面。管理员另外还看所有有待处理消息的群。
     view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
     """
+    # 待处理数：客户发来、我方还没回的消息条数（连发几句各算一条：并进同一轮建议的，那一轮没处理就都算），
+    # 加上工作台没发出去的回复。我方在群里一回话，之前的都记为已回复，数字清零（见 app/answered.py）
+    lead = aliased(Suggestion)
     stats = (
         select(
             Message.channel, Message.group_id,
             func.max(Message.sent_at).label("last_at"),
             func.count(Message.id).label("total"),
             func.count(Suggestion.id).filter(
-                or_(Suggestion.status.in_(TODO), Suggestion.send_status.in_(send_queue.NEEDS_ACTION))
+                or_(Suggestion.status.in_(TODO), Suggestion.send_status.in_(send_queue.NEEDS_ACTION),
+                    and_(Suggestion.status == S.MERGED, lead.status.in_(TODO)))
             ).label("pending"),
         )
         .outerjoin(Suggestion, Suggestion.message_id == Message.id)
+        .outerjoin(lead, lead.id == Suggestion.merged_into)
         .group_by(Message.channel, Message.group_id)
     )
     if channel:

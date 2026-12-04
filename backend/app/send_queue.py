@@ -365,7 +365,11 @@ def latest_task(session: Session, suggestion_id: uuid.UUID) -> SendTask | None:
 
 
 def _sync(session: Session, task: SendTask) -> None:
-    """把任务状态同步到建议上（只同步该建议最近的一次任务）。"""
+    """把任务状态同步到建议上（只同步该建议最近的一次任务）。状态变了才调用。"""
+    if task.status == S.SENT:
+        from app import answered
+
+        answered.after_sent(session, task)  # 工作台回了一条：点发送之前客户发的都算已回复
     if task.suggestion_id is None:
         return
     latest = latest_task(session, task.suggestion_id)

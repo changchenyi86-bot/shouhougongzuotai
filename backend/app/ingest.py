@@ -57,6 +57,12 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
     from app.ai.suggest import joins_round
 
     msg, created = save_message(session, data)
+    if created and not ADAPTERS[msg.channel].is_customer(msg):
+        # 我方在群里说了话（工作台发的、同事直接在企业微信等里回的）：之前客户发的都算已回复
+        from app import answered
+
+        answered.after_our_message(session, msg)
+        return msg, created
     if created and _is_recent(msg) and (ADAPTERS[msg.channel].needs_reply(msg) or joins_round(session, msg)):
         # 群里没有进行中的会话就开一个，按分流规则分给人
         routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at)
