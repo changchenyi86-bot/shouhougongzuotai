@@ -37,12 +37,14 @@ function replyText(g: Gap) {
   if (g.final_content) return null;
   if (g.status === "dismissed") return "标为无需回复";
   if (g.status === "closed") return "会话结束时还没回复";
+  if (g.status === "answered") return `${g.handled_by ?? "同事"}在群里直接回复了`;
   return "还没回复";
 }
 
 function step(g: Gap): { text: string; view?: CandidateView } {
   if (g.candidate) return CANDIDATE_STEP[g.candidate.status];
   if (g.status === "dismissed") return { text: "标为无需回复，不用补" };
+  if (g.status === "answered" && !g.final_content) return { text: "在群里直接回的，AI 不会自动整理成问答" };
   if (!g.final_content) return { text: "回复后 AI 会把答案整理成问答" };
   return { text: "还没整理成问答" };
 }

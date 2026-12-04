@@ -182,7 +182,8 @@ def test_pending_before_support_is_not_left_generating(client, monkeypatch):
     post(client, 2, "收到，正在处理", 1, sender="lisi")
     last = post(client, 3, "新的问题？", 2)
     run_pending(pending)
-    assert snapshot(first).status == S.READY and snapshot(first).covers == [str(first)]
+    # 生成前我方已经回了话：这条记为已回复，不再生成，也不会一直卡在生成中
+    assert snapshot(first).status == S.ANSWERED
     assert snapshot(last).status == S.READY and snapshot(last).covers == [str(last)]
 
 

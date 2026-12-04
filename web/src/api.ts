@@ -57,7 +57,9 @@ export type SuggestionStatus =
   /** 结束会话时还没回复，随会话一起结束 */
   | "closed"
   /** 客户接着又说了话，这条并进了同一轮后面那条建议（merged_into） */
-  | "merged";
+  | "merged"
+  /** 之后我方在群里回了话（工作台发出，或直接在企业微信、钉钉、飞书里说），这条一并算已回复；handled_by 是回话的人 */
+  | "answered";
 
 /** 生成建议时从售后数字人查到的一条参考知识。 */
 export interface KnowledgeRef {

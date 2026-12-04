@@ -179,6 +179,7 @@ function MergedChip({ target, focused, onFocus }: { target: Suggestion | null; f
       </span>
     );
   if (t && t.status === "dismissed") return <span className="chip-status">已一并标为无需回复</span>;
+  if (t && t.status === "answered") return <AnsweredChip s={t} />;
   if (t && t.status === "closed") return <span className="chip-status">会话已结束</span>;
   const tip = "客户接着又说了话，AI 把这几条合在一起写了一条建议";
   if (!t) return <span className="chip-status merged" title={tip}>已并入后面的建议</span>;
@@ -186,6 +187,23 @@ function MergedChip({ target, focused, onFocus }: { target: Suggestion | null; f
     <button className={`chip-status merged ${focused ? "on" : ""}`} title={tip} onClick={onFocus}>
       已并入下面的建议
     </button>
+  );
+}
+
+/** 之后我方在群里回了话，这条一并算已回复；回的没答到这条，点「要回复」改回待回复 */
+function AnsweredChip({ s, onReopen }: { s: Suggestion; onReopen?: () => void }) {
+  return (
+    <span
+      className="chip-status ok"
+      title={`${s.handled_by ? `${s.handled_by} ` : "我方"}在后面回了话，之前没回的这几条一起算已回复${onReopen ? "。回的没答到这条，点「要回复」改回待回复" : ""}`}
+    >
+      已一并回复{s.handled_by ? ` · ${s.handled_by}` : ""}
+      {onReopen && (
+        <button className="link" onClick={onReopen}>
+          要回复
+        </button>
+      )}
+    </span>
   );
 }
 
@@ -207,7 +225,11 @@ function SugChip({ s, focused, recalled, onFocus, onReopen, onOpenTicket }: { s:
             {{ generating: "AI 生成中…", ready: "AI 建议待处理", failed: "AI 建议生成失败" }[s.status as "generating" | "ready" | "failed"]}
           </button>
         ) : (
-          <span className="chip-status">{s.status === "closed" ? "会话已结束" : "无需回复"}</span>
+          s.status === "answered" ? (
+            <AnsweredChip s={s} />
+          ) : (
+            <span className="chip-status">{s.status === "closed" ? "会话已结束" : "无需回复"}</span>
+          )
         )}
         <TicketChip s={s} onOpen={onOpenTicket} />
       </span>
@@ -235,6 +257,7 @@ function SugChip({ s, focused, recalled, onFocus, onReopen, onOpenTicket }: { s:
       </span>
     );
   if (s.status === "dismissed") return <span className="chip-status">无需回复</span>;
+  if (s.status === "answered") return <AnsweredChip s={s} onReopen={onReopen} />;
   if (s.status === "closed")
     return (
       <span className="chip-status" title={`${s.handled_by ?? ""}结束会话时这条还没回复`}>
@@ -1367,7 +1390,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       g.is_external_group && <span className="ext">客户群</span>
                     )}
                     <span className="g-preview">{g.last_content}</span>
-                    {g.pending_count > 0 && <span className="g-badge" title="待处理">{g.pending_count}</span>}
+                    {g.pending_count > 0 && (
+                      <span className="g-badge" title="客户发来、我方还没回的消息条数，我方在群里一回话就清零（没发出去的回复也算在里面）">
+                        {g.pending_count}
+                      </span>
+                    )}
                   </div>
                 </div>
               </li>

@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app import auth, customers, db, routing
+from app import answered, auth, customers, db, routing
 from app.ai import auto_review, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
@@ -250,6 +250,7 @@ async def lifespan(_: FastAPI):
     init_db()
     with db.SessionLocal() as session:
         auth.seed_teams(session)
+        answered.backfill_once(session)  # 上线前积下的、我方已在群里回过的客户消息补标已回复（只跑一次）
         routing.backfill(session)
     # 重启前没生成完的建议重新生成；接入 embedding 之前、或隧道断开期间发出的回复，补存相似问答向量
     worker.resume_pending()

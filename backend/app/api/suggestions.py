@@ -20,12 +20,12 @@ router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
 S = SuggestionStatus
 VIEWS: dict[str, list[SuggestionStatus] | None] = {
     "todo": [S.GENERATING, S.READY, S.FAILED],
-    "done": [S.ADOPTED, S.EDITED, S.DISMISSED, S.CLOSED],
+    "done": [S.ADOPTED, S.EDITED, S.DISMISSED, S.CLOSED, S.ANSWERED],
     "all": None,
 }
 OPEN = OPEN_SUGGESTION
-# 还能回复的：随会话结束的消息之后补上回复，也记为已回复
-REPLYABLE = OPEN | {S.CLOSED, S.MERGED}
+# 还能回复的：随会话结束的、我方回话时一并算已回复的消息，之后补上回复，也记为已回复
+REPLYABLE = OPEN | {S.CLOSED, S.MERGED, S.ANSWERED}
 
 
 @router.get("/inbox", response_model=list[InboxItem])
@@ -166,10 +166,10 @@ def change_product(suggestion_id: uuid.UUID, body: ProductIn, staff: Staff = Dep
 @router.post("/suggestions/{suggestion_id}/reopen", response_model=SuggestionOut)
 def reopen(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
            session: Session = Depends(get_session)) -> Suggestion:
-    """把「无需回复」改回待回复（AI 自动标记错了，或技术支持点错了）。"""
+    """把「无需回复」「已一并回复」改回待回复（AI 自动标记错了、群里回的话没答到这条，或技术支持点错了）。"""
     sug = _get(session, suggestion_id, staff)
-    if sug.status != S.DISMISSED:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"只有标为无需回复的才能改回（{sug.status.value}）")
+    if sug.status not in (S.DISMISSED, S.ANSWERED):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"只有标为无需回复、已一并回复的才能改回（{sug.status.value}）")
     sug.status = S.READY if sug.content else S.FAILED
     if not sug.content:
         sug.error = "AI 没有写回复，可以重新生成"

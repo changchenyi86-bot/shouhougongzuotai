@@ -828,6 +828,15 @@ function build(): Room[] {
 
 const rooms = build();
 
+/** 我方回了话（工作台发出，或同事直接在群里说）：before 之前客户发的、还没回的都算已回复 */
+function answerBefore(r: Room, before: string, who: string | null) {
+  for (const it of r.items) {
+    const s = it.suggestion;
+    if (s && PENDING.includes(s.status) && it.message.sent_at < before)
+      Object.assign(s, { status: "answered", handled_by: who, handled_at: new Date().toISOString() });
+  }
+}
+
 /** 技术支持只看自己负责的群、正在处理的群；管理员看全部 */
 function visibleTo(r: Room): boolean {
   if (ME.role === "admin") return true;
@@ -850,6 +859,16 @@ function startIn(r: Room): ConversationStart {
 const PENDING: Suggestion["status"][] = ["generating", "ready", "failed"];
 const OPEN: Suggestion["status"][] = PENDING;
 
+// 和后台一样：客户消息之后我方在群里说过话的，一并算已回复
+for (const r of rooms) {
+  r.items.forEach((it, i) => {
+    const s = it.suggestion;
+    if (!s || !PENDING.includes(s.status)) return;
+    const reply = r.items.slice(i + 1).find((x) => !x.message.from_customer && x.message.sent_at > it.message.sent_at);
+    if (reply) Object.assign(s, { status: "answered", handled_by: reply.message.sender_name, handled_at: reply.message.sent_at });
+  });
+}
+
 const MIXED_BI = /BI|有数|知数/i;
 const MIXED_ED = /BD|中台/i;
 function summary(r: Room): Group {
@@ -861,7 +880,13 @@ function summary(r: Room): Group {
     line_owners: r.group.line_owners ?? {},
     last_message_at: last?.sent_at ?? r.group.last_message_at,
     last_content: last?.content ?? "",
-    pending_count: r.items.filter((i) => i.suggestion && PENDING.includes(i.suggestion.status)).length,
+    // 客户发来、我方还没回的消息条数：并进同一轮建议的，那一轮没处理就都算
+    pending_count: r.items.filter((i) => {
+      const s = i.suggestion;
+      if (!s) return false;
+      if (s.status === "merged") return PENDING.includes(r.items.find((x) => x.suggestion?.id === s.merged_into)?.suggestion?.status ?? "merged");
+      return PENDING.includes(s.status);
+    }).length,
     ended_at: r.group.conversation_open ? null : (r.ends[r.ends.length - 1]?.ended_at ?? null),
     ended_by: r.group.conversation_open ? null : (r.ends[r.ends.length - 1]?.ended_by ?? null),
   };
@@ -902,6 +927,7 @@ function deliver(r: Room, task: SendTask, warning: string | null = null) {
   step(1500, () => (task.status = "sending"));
   step(3500, () => {
     task.status = "sent";
+    answerBefore(r, task.created_at, task.created_by);
     task.finished_at = new Date().toISOString();
     task.recall_until = new Date(Date.now() + RECALL_MS).toISOString();
     task.warning = warning;

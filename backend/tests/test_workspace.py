@@ -78,7 +78,9 @@ def test_send_text_and_files_without_suggestion(ws):
 
     ws.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True})
     assert _conv(ws)["outbox"][0]["status"] == "sent"  # 刚发出的仍显示一会儿
-    assert ws.get("/api/groups").json()[0]["pending_count"] == 1
+    # 工作台发出了：点发送之前客户发的都算已回复，待处理清零
+    assert ws.get("/api/groups").json()[0]["pending_count"] == 0
+    assert _conv(ws)["items"][0]["suggestion"]["status"] == "answered"
 
 
 def test_cancelled_send_counts_as_pending(ws):

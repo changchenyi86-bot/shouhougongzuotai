@@ -1076,7 +1076,7 @@ export default function Composer(props: Props) {
       {linked && (
         <div className="reply-to">
           回复 {linkedLabel.who}：「{clip(linkedLabel.text, 30)}」
-          <span className="muted">（发出后{roundOf(linked).length > 1 ? "这几条" : "这条"}消息记为已处理）</span>
+          <span className="muted">（发出后{roundOf(linked).length > 1 ? "这几条" : "这条"}和之前没回的消息都记为已回复）</span>
           {askersToAt.map((asker) => (
             <button
               key={asker.name}
