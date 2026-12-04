@@ -83,6 +83,9 @@ class FakeChat:
         # 右键过的那条聊天消息一直选中着：输入框空的时候按 ctrl+c 复制的是它（真机 12-03）
         self.chat_selected = None
         self.copies_chat_selection = True
+        # 真机 12-04：右键点在消息里蓝色的「@名字」上不弹菜单；这时按 Esc 企业微信缩进托盘，前台只剩桌面
+        self.at_names_dead = False
+        self.esc_hides = False
 
     def scroll(self, amount):
         self.offset = self.offset + 1 if amount > 0 else max(0, self.offset - 1)
@@ -171,6 +174,9 @@ class FakeChat:
         if key == "esc" and self.at_query is not None:
             self.at_query = None
             self.selected = False
+            return
+        if key == "esc" and self.esc_hides and self.focus != "search":
+            self.cover = "explorer"  # 什么都没弹着时按 Esc：企业微信缩进托盘（真机 12-04）
             return
         if key == "enter" and self.at_query is not None:
             # 成员列表弹着时按回车：选中列表里第一个人，消息没发出去（真机 12-04）
@@ -318,11 +324,26 @@ class FakeChat:
             return (393, 965) if own else (350, 780)
         return (770, 890) if own else (350, 470)
 
+    @staticmethod
+    def on_at_name(message, x):
+        """x 落在消息第一行开头那个「@名字」上（按字宽估：汉字算两个）。"""
+        import unicodedata
+
+        line = message["value"].split("\n")[0]
+        found = re.match(r"[@＠]\S+", line)
+        if not found:
+            return False
+        width = lambda t: sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in t)  # noqa: E731
+        x0, x1 = FakeChat.span(message)
+        return x <= x0 + (x1 - x0) * width(found.group()) / width(line)
+
     def right_click(self, x, y):
         messages = self.messages.get(self.current, [])
         for index, message in enumerate(messages):
             x0, x1 = self.span(message)
             if x0 <= x <= x1 and 150 + index * 70 <= y <= 200 + index * 70 and self.visible(message):
+                if self.at_names_dead and self.on_at_name(message, x):
+                    return  # 点在 @ 名字上：不弹菜单
                 self.recall_menu = messages[index - 1] if self.wrong_neighbor and index else message
                 self.chat_selected = self.recall_menu["value"]
                 self.focus = "chat"  # 右键过聊天里的消息：键盘在聊天记录上，不在输入框里（真机 12-03）
@@ -1694,6 +1715,50 @@ def test_quote_message_starting_with_at(chat):
     r = chat.driver.send(G2, "好的，那我先把旧的停掉", quote=quote_of(said, sender="湘财-成圆"))
     assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
     assert chat.quote_sent == [(G2, "@湘财-成圆" + chat.at_space + "好的，那我先把旧的停掉", said)]
+
+
+def test_quote_right_click_avoids_at_name(chat):
+    # 真机 12-04 广州公交群：要引用的话以「@BI-小易-紧急热线…」开头，原来右键点在正中、落在蓝色的 @ 名字上，
+    # 不弹菜单；接着按 Esc，企业微信缩进托盘，报「被 explorer 挡住」，连着 6 次没发出
+    said = "@BI-小易-紧急热线0571-22930369 这个是什么问题?"
+    chat.messages[G2] = [{"kind": "文字", "value": said, "own": False, "sender": "广州公交-李工", "wide": True}]
+    chat.at_names_dead = chat.esc_hides = True
+    r = chat.driver.send(G2, "这个是导出超时了，我们看一下", quote=quote_of(said, sender="广州公交-李工"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent and chat.quote_sent[0][2] == said
+
+
+def test_quote_no_menu_does_not_press_esc(chat):
+    # 右键后什么都没弹出来：不按 Esc（按了企业微信会缩进托盘），改成在开头写明引用的话照常发出
+    said = "@BI-小易-紧急热线0571-22930369"
+    chat.messages[G2] = [{"kind": "文字", "value": said, "own": False, "sender": "广州公交-李工", "wide": True}]
+    chat.at_names_dead = chat.esc_hides = True
+    r = chat.driver.send(G2, "在的", quote=quote_of(said, sender="广州公交-李工"))
+    assert r.ok and r.quote_mode == "text" and "没认出菜单" in r.warning, (r.error, r.warning)
+    assert chat.cover is None and len(chat.sent) == 1
+
+
+def test_recall_right_click_avoids_at_name(chat):
+    # 自己发的回复常以「@客户」开头：撤回时右键也要避开 @ 名字
+    sent = "@广州公交-李工 好的，收到"
+    chat.messages[G2] = [{"kind": "文字", "value": sent, "own": True, "wide": True}]
+    chat.at_names_dead = chat.esc_hides = True
+    r = chat.driver.recall(G2, sent)
+    assert r.ok, r.error
+    assert chat.recall_order == [sent]
+
+
+def test_click_spot_skips_mentions():
+    from wecom_agent.ui import click_spot
+
+    box = (0, 0, 1000, 100)
+    line = OcrLine("@BI-小易-紧急热线0571-22930369 这个是什么问题?", 100, 40, 500, 60)
+    x, y = click_spot([line], box)
+    assert x > 100 + 400 * 30 / 46 and y == 50  # 落在「这个是什么问题?」上
+    tail = OcrLine("麻烦看下 @张三", 100, 40, 300, 60)
+    assert click_spot([tail], box)[0] < 100 + 200 * 9 / 15  # 「麻烦看下」那段
+    assert click_spot([OcrLine("@张三", 100, 40, 160, 60)], box) == (500, 50)  # 整条都是 @：点框的正中
+    assert click_spot([line], (600, 0, 900, 100)) == (750, 50)  # 框外的字不算
 
 
 @pytest.mark.parametrize("bar", ["设备ID：706，麻..", "设备ID：706，麻…", "这台设备为什么一直连不上"])
