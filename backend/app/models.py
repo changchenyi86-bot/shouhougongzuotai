@@ -781,6 +781,18 @@ class CustomerProfile(Base):
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
+class WecomContact(Base):
+    __tablename__ = "wecom_contacts"
+
+    external_userid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(128))
+    type: Mapped[int | None] = mapped_column()
+    corp_name: Mapped[str | None] = mapped_column(String(255))
+    corp_full_name: Mapped[str | None] = mapped_column(String(255))
+    follow: Mapped[dict | None] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class CustomerGroupLink(Base):
     """群对应哪家客户。自动对上的每次同步更新；人工选的（manual）同步不覆盖。"""
 

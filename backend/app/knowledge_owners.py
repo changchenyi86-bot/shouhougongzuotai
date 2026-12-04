@@ -55,6 +55,14 @@ def group_codes(session: Session, channel: Channel, group_id: str, group_name: s
     row = session.get(GroupProduct, (channel, group_id))
     if row is not None and products.normalize(row.products):
         return products.normalize(row.products)
+    from app.channels.wecom import single
+    if channel == Channel.WECOM and (ids := single.parse(group_id)):
+        from app.models import SendAgent
+        agent = session.scalar(select(SendAgent).where(SendAgent.account_id == ids[0]).limit(1))
+        team = session.get(Team, agent.team_id) if agent and agent.team_id else None
+        if team and '中台' in team.name:
+            return ['ed']
+        return ['bi'] if line_of_team(team) == 'bi' else []
     return products.by_name(group_name)
 
 
@@ -175,7 +183,7 @@ def _first_line(name: str | None) -> str | None:
 
 
 def from_tasks(session: Session, assignments: list[dict], group_customers: dict[str, set[str]],
-               apply: bool = False) -> list[dict]:
+               apply: bool = False, only: set[GroupKey] | None = None) -> list[dict]:
     """按运维任务表（进行中的技术支持任务：客户 × 产品 → 负责人）给群补负责人。
 
     群对哪家客户：客户档案里对上的客户，加上任务表群对照里这个群的客户名。
@@ -193,6 +201,8 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
             by_customer.setdefault(a["customer"], {}).setdefault(line, set()).add(a["owner"])
     keys = session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
                            .group_by(Message.channel, Message.group_id)).all()
+    if only is not None:
+        keys = list(only)
     out = []
     for channel, group_id in keys:
         name = _group_name(session, channel, group_id)
@@ -268,7 +278,7 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
 
 
 def team_owners_from_tasks(session: Session, ops: list[dict], group_customers: dict[str, set[str]], team: Team,
-                           apply: bool = False) -> list[dict]:
+                           apply: bool = False, only: set[GroupKey] | None = None) -> list[dict]:
     """按任务表的中台运维任务（客户 → 运维）给群绑这个组的负责人（GroupTeamOwner）。
 
     只绑这个组的发送号（勾了「所在群归本组」的）在里面的群。群对哪家客户和 from_tasks 一样（客户档案 + 任务表群对照）。
@@ -286,6 +296,8 @@ def team_owners_from_tasks(session: Session, ops: list[dict], group_customers: d
         by_customer.setdefault(a["customer"], set()).add(a["owner"])
     keys = session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
                            .group_by(Message.channel, Message.group_id)).all()
+    if only is not None:
+        keys = list(only)
     out = []
     for channel, group_id in keys:
         link = session.get(CustomerGroupLink, (channel, group_id))

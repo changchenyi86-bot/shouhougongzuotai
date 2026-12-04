@@ -311,6 +311,7 @@ class AgentQuote(BaseModel):
 
 
 class AgentTask(BaseModel):
+    chat_type: Literal["group", "single"] = "group"
     id: uuid.UUID
     channel: Channel
     group_id: str
@@ -325,6 +326,7 @@ class AgentTask(BaseModel):
 class AgentRecall(BaseModel):
     """撤回之前发出的这几条：内容、图片文件和发送时一样，按发送时的顺序（先附件后文字）。"""
 
+    chat_type: Literal["group", "single"] = "group"
     id: uuid.UUID
     group_name: str
     content: str
@@ -369,7 +371,16 @@ class StaffBrief(BaseModel):
     name: str
 
 
+class SingleChatOut(BaseModel):
+    account_id: str
+    account_name: str
+    contact_name: str
+    corp_name: str | None = None
+    contact_type: Literal["wechat", "wecom"]
+
+
 class GroupOut(BaseModel):
+    single: SingleChatOut | None = None
     channel: Channel
     group_id: str
     group_name: str | None
@@ -392,6 +403,7 @@ class GroupOut(BaseModel):
 class DirectoryGroupOut(BaseModel):
     """发起会话时选群：工作台里所有的群（不只分给自己的）。"""
 
+    single: SingleChatOut | None = None
     channel: Channel
     group_id: str
     group_name: str | None
@@ -466,6 +478,7 @@ class ConversationEndOut(BaseModel):
 
 
 class ConversationOut(BaseModel):
+    single: SingleChatOut | None = None
     items: list[InboxItem] = Field(description="按时间从早到晚")
     has_more_before: bool
     has_more_after: bool
@@ -1078,6 +1091,7 @@ class CustomerSyncOut(BaseModel):
 
 
 class CustomerCardOut(BaseModel):
+    contact: SingleChatOut | None = None
     group_name: str | None = None
     link: CustomerLinkOut
     profile: CustomerProfileOut | None = None

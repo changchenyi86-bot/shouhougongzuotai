@@ -15,7 +15,15 @@ import {
 } from "./api";
 import type { ChatTarget } from "./Conversations";
 
-const LINK_SOURCE: Record<string, string> = { bind: "售后系统的群绑定", tasks: "任务表的群对照", manual: "手动选的" };
+const LINK_SOURCE: Record<string, string> = {
+  bind: "售后系统的群绑定",
+  tasks: "任务表的群对照",
+  manual: "手动选的",
+  // 单聊：怎么认出对方是哪家客户的
+  corp: "按他企业微信里的公司名",
+  groups: "按他所在的客户群",
+  remark: "按备注里的公司名",
+};
 const RESOLVED: Record<number, string> = { 0: "待跟进", 1: "已解决", 2: "部分解决" };
 const GOOD = ["在保"];
 const BAD = ["过期", "流失"];
@@ -125,6 +133,8 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
 
   const mine = (n: CustomerNote) => me.role === "admin" || n.author_id === me.id;
   const p = card?.profile ?? null;
+  // 企业微信单聊：档案说的是对方这个人属于哪家客户
+  const contact = card?.contact ?? null;
   // 管理员或群负责人手动标过「不对应客户」（内部群、测试群），不再列候选、不再催着选
   const noCustomer = !!card && !card.link.customer && card.link.source === "manual";
   const notes = card?.notes.filter((n) => n.kind === "note") ?? [];
@@ -194,6 +204,16 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
             ))}
 
             <section className="cc-sec cc-who">
+              {contact && (
+                <div className="cc-contact">
+                  <div className="cc-contact-name">
+                    {contact.contact_name}
+                    <small>{contact.contact_type === "wecom" ? "企业微信用户" : "微信用户"}</small>
+                  </div>
+                  {contact.corp_name && <div className="co">{contact.corp_name}</div>}
+                  <div className="cc-src">单聊 · 由「{contact.account_name}」回复</div>
+                </div>
+              )}
               {p ? (
                 <>
                   <div className="cc-name">
@@ -234,10 +254,15 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                 </div>
               ) : (
                 <>
-                  <h4>{noCustomer ? "这个群不对应客户" : "这个群还没对上客户"}</h4>
+                  <h4>
+                    {contact
+                      ? noCustomer ? "他不对应客户" : "还没认出他是哪家客户"
+                      : noCustomer ? "这个群不对应客户" : "这个群还没对上客户"}
+                  </h4>
                   {noCustomer && !picking && (
                     <p className="cc-src">
-                      {card.link.updated_by ? `${card.link.updated_by} 设的，` : ""}如内部群、测试群
+                      {card.link.updated_by ? `${card.link.updated_by} 设的，` : ""}
+                      {contact ? "如同事、合作伙伴" : "如内部群、测试群"}
                       {card.can_link && (
                         <button className="link" onClick={() => setPicking(true)}>
                           改
@@ -247,7 +272,7 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                   )}
                   {!noCustomer && card.link.candidates.length > 0 && (
                     <div className="cc-cands">
-                      <span>售后系统里这个群绑了几家：</span>
+                      <span>{contact ? "可能是这几家：" : "售后系统里这个群绑了几家："}</span>
                       {card.link.candidates.map((c) =>
                         card.can_link ? (
                           <button key={c} className="mini" disabled={busy} onClick={() => pick(c)}>
@@ -259,12 +284,17 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                       )}
                     </div>
                   )}
-                  {!card.can_link && !noCustomer && <p className="cc-empty">请群负责人或管理员选一下这个群对应的客户。</p>}
+                  {!card.can_link && !noCustomer && (
+                    <p className="cc-empty">
+                      {contact ? "请处理这个单聊的同事或管理员选一下他是哪家客户。" : "请群负责人或管理员选一下这个群对应的客户。"}
+                    </p>
+                  )}
                 </>
               )}
               {(picking || (card.can_link && !card.link.customer && !noCustomer)) && (
                 <CustomerPicker
                   busy={busy}
+                  noneLabel={contact ? "他不对应客户" : "这个群不对应客户"}
                   onPick={pick}
                   onNone={noCustomer ? undefined : () => pick(null)}
                   onCancel={card.link.customer || noCustomer ? () => setPicking(false) : undefined}
@@ -272,7 +302,8 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
               )}
               {card.link.customer && !picking && (
                 <p className="cc-src">
-                  群对应：{card.link.source === "manual" && card.link.updated_by ? `${card.link.updated_by} ` : ""}
+                  {contact ? "怎么认出的：" : "群对应："}
+                  {card.link.source === "manual" && card.link.updated_by ? `${card.link.updated_by} ` : ""}
                   {LINK_SOURCE[card.link.source ?? ""] ?? "自动对上"}
                   {card.can_link && (
                     <button className="link" onClick={() => setPicking(true)}>
@@ -459,11 +490,13 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
 
 function CustomerPicker({
   busy,
+  noneLabel,
   onPick,
   onNone,
   onCancel,
 }: {
   busy: boolean;
+  noneLabel: string;
   onPick: (c: string) => void;
   /** 标成「不对应客户」（内部群、测试群） */
   onNone?: () => void;
@@ -512,8 +545,8 @@ function CustomerPicker({
       )}
       <div className="cc-pick-foot">
         {onNone && (
-          <button className="link" disabled={busy} onClick={onNone} title="内部群、测试群这类不对应任何客户的群">
-            这个群不对应客户
+          <button className="link" disabled={busy} onClick={onNone} title="内部群、测试群、同事这类不对应任何客户的">
+            {noneLabel}
           </button>
         )}
         {onCancel && (

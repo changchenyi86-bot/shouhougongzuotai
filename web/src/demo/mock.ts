@@ -101,6 +101,7 @@ const IN_GROUP: Record<string, string[]> = {
   g4: ["客服电脑1", "客服电脑2", "客服电脑3"],
   g5: ["客服电脑1", "客服电脑2", "客服电脑3"],
   wrOgQ1cDEMO7Fk3a: ["客服电脑1"],
+  "single:zt-ops:wmDEMOp3Lm0000000000000000000000": ["客服电脑3"], // 单聊只有这个号
 };
 const PRIMARY = new Map<string, string>(); // 群:组 → 管理员指定的主号
 
@@ -811,8 +812,18 @@ function build(): Room[] {
   who(insurance, "宋奔", null, false);
   who(energy, "唐已杰", "唐已杰", true);
   who(pharma, "姜瑜", null, false);
+  // 企业微信单聊：客户私聊中台运维的发送号，按他所在的客户群认出是示例证券
+  const dm = room("wecom", "single:zt-ops:wmDEMOp3Lm0000000000000000000000", "sln", true, 2);
+  dm.group.single = { account_id: "zt-ops", account_name: "中台运维", contact_name: "sln", corp_name: null, contact_type: "wechat" };
+  const dmAsk = say(dm, "p3Lm", 9, 52, "在吗，我们测试环境的离线任务一直排队不执行，能帮忙看下吗？");
+  suggest(dm, dmAsk, "ready", {
+    content: "您好，我们来看一下。麻烦发一下排队的任务名和所在项目，以及队列资源页面的截图，方便确认是不是资源组的并发占满了。",
+    can_answer: true,
+    confidence: "medium",
+  });
+  who(dm, "姜瑜", "姜瑜", true);
 
-  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma];
+  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm];
 }
 
 const rooms = build();
@@ -1186,7 +1197,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       .map((g): DirectoryGroup => ({
         channel: g.channel, group_id: g.group_id, group_name: g.group_name, is_external_group: g.is_external_group,
         last_message_at: g.last_message_at, owner: g.owner, assignee: g.assignee, conversation_open: g.conversation_open,
-        ended_at: g.ended_at, ended_by: g.ended_by,
+        ended_at: g.ended_at, ended_by: g.ended_by, single: g.single ?? null,
       }));
   }
 
@@ -1237,12 +1248,13 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       assignee: r?.group.assignee ?? null,
       conversation_open: r?.group.conversation_open ?? false,
       started_by: r?.group.conversation_open ? (r.group.started_by ?? null) : null,
+      single: r?.group.single ?? null,
     };
   }
 
   if (path === "conversation/members") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(query.get("channel") ?? "", query.get("group_id") ?? ""));
-    return r ? membersOf(r) : [];
+    return r && !r.group.single ? membersOf(r) : []; // 单聊没有 @
   }
 
   if (path === "groups/line-owner") {

@@ -54,11 +54,18 @@ class GroupDirectory:
             httpx.Client(timeout=10, proxy=contact_proxy) if contact_proxy else self._client)
         self._archive = _TokenCache(corp_id, archive_secret) if archive_secret else None
         self._contact = _TokenCache(corp_id, contact_secret) if contact_secret else None
+        self._contacts: dict[str, tuple[dict | None, float]] = {}
         self._cache: dict[str, tuple[GroupInfo, float, float]] = {}  # 群 → (信息, 过期时间, 查询时间)
 
     def lookup(self, room_id: str, member: str | None = None, max_age: float | None = None) -> GroupInfo:
         """member：发这条消息的人。缓存的成员名单里没有他（刚进群）时重查一次成员名单。
         max_age：缓存超过这么多秒就重查（工作台 @ 人时要新一些的名单）。"""
+        from app.channels.wecom import single
+        ids = single.parse(room_id)
+        if ids:
+            data = self.contact(ids[1])
+            name = single.display_name(data, ids[0]) if data else None
+            return GroupInfo(name, True, {ids[1]: name} if name else {}, set(ids))
         now = time.time()
         cached = self._cache.get(room_id)
         if cached:
@@ -75,6 +82,24 @@ class GroupDirectory:
         info = info or (cached[0] if cached else GroupInfo(None, None))
         self._cache[room_id] = (info, now + ttl, now)
         return info
+
+    def contact(self, external_userid: str) -> dict | None:
+        now = time.time()
+        cached = self._contacts.get(external_userid)
+        if cached and now < cached[1]:
+            return cached[0]
+        data = None
+        if self._contact:
+            try:
+                token = self._contact.get(self._contact_client)
+                data = self._contact_client.get(f"{API}/externalcontact/get", params={
+                    "access_token": token, "external_userid": external_userid}).json()
+                if data.get("errcode") or not data.get("external_contact"):
+                    data = None
+            except Exception:
+                log.warning("查询外部联系人失败", exc_info=True)
+        self._contacts[external_userid] = (data, now + (86400 if data else 600))
+        return data
 
     def members(self, room_id: str) -> dict[str, str]:
         """群成员 userid → 群里显示的名字。缓存超过 10 分钟就重查，刚进群的人也能 @ 到。"""

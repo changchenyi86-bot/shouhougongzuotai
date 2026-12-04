@@ -68,7 +68,11 @@ interface Props {
   onOpenTicket?: (id: string) => void;
 }
 
-const groupLabel = (g: Group) => g.group_name ?? `未命名的群 · ${g.group_id.slice(-4)}`;
+// 企业微信单聊标出是和哪个号的单聊，免得和同名的群混在一起
+const groupLabel = (g: Group) =>
+  g.single
+    ? `${g.single.contact_name}（单聊 · ${g.single.account_name}）`
+    : g.group_name ?? `未命名的群 · ${g.group_id.slice(-4)}`;
 
 export default function TicketDialog(props: Props) {
   const { me, source, notify, onClose, onDone } = props;

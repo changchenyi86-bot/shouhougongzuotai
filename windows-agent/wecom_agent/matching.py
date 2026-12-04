@@ -121,6 +121,40 @@ def find_title(
     return None
 
 
+def match_contact(text: str, name: str) -> TitleMatch | None:
+    """单聊标题、搜索结果是不是这个联系人：名字逐字核对，后面只能跟「@微信」「@公司简称」这样的标签
+    （识字漏掉 @ 的「微信」也认，标签前可以有空格）；带人数「(n)」的是同名的群，不算。"""
+    folded, want = fold_punct(text), fold_punct(name)
+    if not want or not folded.startswith(want):
+        return None
+    suffix = folded[len(want):]
+    if re.fullmatch(r"(?:|\s*微信|\s*@[^@\s]{1,20})", suffix) and not re.search(r"\(\d{1,5}\)", suffix):
+        return TitleMatch(text, None)
+    return None
+
+
+def find_contact_title(lines: list[str], name: str) -> TitleMatch | None:
+    # 名字和标签、人数被拆开时先作为整体核对，不能单独接受前半段。
+    if len(lines) > 1:
+        joined = "".join(lines)
+        if result := match_contact(joined, name):
+            return result
+    for i, text in enumerate(lines):
+        if i + 1 < len(lines) and match_contact(text, name):
+            following = fold_punct(lines[i + 1])
+            if following.startswith(("@", "微信", "(")):
+                continue
+        if result := match_contact(text, name):
+            return result
+    return None
+
+
+def match_contact_truncated(text: str, name: str) -> str | None:
+    # 去掉联系人来源标签后复用群聊截断检查，点开后仍须核对完整标题。
+    text = re.sub(r"(?:[@＠][^@＠\s]{1,20}|微信)$", "", text)
+    return match_truncated(text, name)
+
+
 def message_text(text: str) -> str:
     # 表情等符号在截图识字中通常不存在，两边按同一口径去掉。
     return "".join(c for c in normalize(text) if not unicodedata.category(c).startswith(("S", "C")))

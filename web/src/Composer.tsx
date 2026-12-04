@@ -25,6 +25,7 @@ import {
   type ProductCode,
   type QuoteBrief,
   type SendRoute,
+  type SingleChat,
   type Suggestion,
 } from "./api";
 import AiChat from "./AiChat";
@@ -131,6 +132,8 @@ interface Props {
   channel: InboxItem["message"]["channel"];
   groupId: string;
   groupName: string | null;
+  /** 企业微信单聊：只能用这个号回，没有 @ */
+  single?: SingleChat | null;
   canAutoSend: boolean;
   /** 当前要处理的客户消息（带 AI 建议）。 */
   focus: InboxItem | null;
@@ -212,7 +215,8 @@ export default function Composer(props: Props) {
   const seq = useRef(0);
   // @ 群成员
   // 企业微信由发送电脑在客户端里点选 @，飞书、钉钉由后端按成员 id 发 @
-  const canMention = channel === "wecom" || channel === "feishu" || channel === "dingtalk";
+  // 单聊里只有对方一个人，不用 @
+  const canMention = !props.single && (channel === "wecom" || channel === "feishu" || channel === "dingtalk");
   const [members, setMembers] = useState<Member[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Picked>({});
@@ -545,7 +549,7 @@ export default function Composer(props: Props) {
         loadRoute(); // 发送电脑可能刚上线或掉线，下面「由哪个号发」跟着更新
       }
       reset();
-      notify("正在发送到群里");
+      notify(props.single ? `正在用「${props.single.account_name}」发给 ${props.single.contact_name}` : "正在发送到群里");
     });
 
   // 按发送键或点「发送」：直接发出，不再弹确认条
@@ -573,7 +577,9 @@ export default function Composer(props: Props) {
             ? `已复制。粘贴的「@名字」不会提醒对方，要提醒请在${app}里重新打 @ 选人`
             : quote
               ? `已复制。要引用，请在${app}里右键（手机上长按）原消息点「引用」，再粘贴发送`
-              : `已复制，请到${app}群里粘贴发送`,
+              : props.single
+                ? `已复制，请在${app}里用「${props.single.account_name}」打开和「${props.single.contact_name}」的单聊粘贴发送`
+                : `已复制，请到${app}群里粘贴发送`,
       );
     });
 
@@ -1242,7 +1248,7 @@ export default function Composer(props: Props) {
         )}
         {/* 由哪个号发：占住中间剩下的地方，放不下就省略，不把按钮挤到下一行 */}
         {route && route.accounts.length > 1 ? (
-          <RouteChip route={route} admin={!!props.admin} busy={busy} onPick={pickPrimary} />
+          <RouteChip route={route} admin={!!props.admin && !props.single} busy={busy} onPick={pickPrimary} single={props.single} />
         ) : (
           <span className="spacer" />
         )}
@@ -1303,7 +1309,24 @@ export default function Composer(props: Props) {
 const accountOf = (label: string) => label.match(/（(.+)）$/)?.[1] ?? label;
 
 /** 输入框下方：这个群由哪个号发。几个号都在群里时鼠标停上去能看到全部；管理员可以改主号。 */
-function RouteChip({ route, admin, busy, onPick }: { route: SendRoute; admin: boolean; busy: boolean; onPick: (agentId: string | null) => void }) {
+function RouteChip({ route, admin, busy, onPick, single }: {
+  route: SendRoute;
+  admin: boolean;
+  busy: boolean;
+  onPick: (agentId: string | null) => void;
+  /** 单聊只能由那一个号发 */
+  single?: SingleChat | null;
+}) {
+  if (single) {
+    const tip = route.agent
+      ? `单聊只能由「${single.account_name}」回复，它登录在 ${route.agent.label}`
+      : route.message ?? `单聊只能由「${single.account_name}」回复`;
+    return (
+      <span className={`send-route ${route.agent ? "" : "off"}`} title={tip}>
+        {route.agent ? <>由 <b>{single.account_name}</b> 发</> : `「${single.account_name}」现在发不了`}
+      </span>
+    );
+  }
   const inGroup = route.accounts.filter((a) => a.member === true);
   const unsure = route.accounts.filter((a) => a.member === null).length;
   const tip = [

@@ -127,7 +127,8 @@ class FakeDriver:
     def status(self):
         return True, "企业微信已就绪"
 
-    def send(self, group_name, content, files=None, mentions=None, quote=None):
+    def send(self, group_name, content, files=None, mentions=None, quote=None, *, single=False):
+        self.singles = getattr(self, "singles", []) + [single]
         self.sent.append((group_name, content) if not files else (group_name, content, [f.name for f in files]))
         self.mentions.append(mentions)
         self.quotes = getattr(self, "quotes", []) + [quote]
@@ -295,7 +296,8 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
     server = Server(ServerConfig())
     monkeypatch.setattr(server, "_post", post)
     task, _ = server.claim(5)
-    assert sent[0][1]["features"] == ["mentions", "recall", "quote"]
+    assert sent[0][1]["features"] == ["mentions", "recall", "quote", "single_chat"]
+    assert task.chat_type == "group"
     assert [(m.name, m.kind, m.user_id) for m in task.mentions] == [("张三", "wechat", "wmA")]
     assert task.kind == "send"
     server.report("t1", True, None, "没 @ 上")
@@ -384,7 +386,8 @@ class RecallDriver(FakeDriver):
         self.recall_calls: list[tuple] = []
         self.recall_results = results or []
 
-    def recall(self, group_name, content, files=None, mentions=None, sent_at=None):
+    def recall(self, group_name, content, files=None, mentions=None, sent_at=None, *, single=False):
+        self.recall_singles = getattr(self, "recall_singles", []) + [single]
         self.recall_calls.append((group_name, content, [(f.name, f.exists()) for f in files or []], sent_at))
         r = self.recall_results.pop(0) if self.recall_results else RecallResult(True, recalled=["文字"])
         if isinstance(r, Exception):
@@ -505,3 +508,44 @@ def test_calibrate_brings_console_back_before_asking(monkeypatch):
     monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
     assert calibrate._ask_position(Driver(), "搜索框", seconds=1) == (10, 20)
     assert steps == ["console", "enter", "wecom", "position", "console"]
+
+
+def test_contact_matching_strict_and_split():
+    from wecom_agent.matching import match_contact, find_contact_title, match_contact_truncated
+    for text in ("sln", "sln@微信", "sln＠国投证券", "sln微信", "sln @微信"):
+        assert match_contact(text, "sln")
+    for text in ("sln微信@微信", "sln(3)", "sln（3）", "sln@", "sln@a b", "sln@" + "a" * 21, "Sln@微信"):
+        assert not match_contact(text, "sln")
+    assert find_contact_title(["sln", "@微信"], "sln")
+    assert not find_contact_title(["sln", "(3)"], "sln")
+    assert not find_contact_title(["sln", "微信@微信"], "sln")
+    assert not find_contact_title(["sln微信", "@微信"], "sln")
+    assert match_contact_truncated("很长的联系人名字…@微信", "很长的联系人名字完整名称")
+
+
+def test_claim_chat_type_for_send_and_recall(monkeypatch):
+    from wecom_agent.config import ServerConfig
+    from wecom_agent.server import Server
+    server = Server(ServerConfig())
+    for key, chat_type in [("task", "single"), ("recall", "single"), ("task", None), ("recall", None)]:
+        data = {"id": "1", "group_name": "sln", "content": "hello"}
+        if chat_type:
+            data["chat_type"] = chat_type
+        monkeypatch.setattr(server, "_post", lambda *a, **kw: {key: data})
+        task, _ = server.claim()
+        assert task.chat_type == (chat_type or "group")
+        assert task.kind == ("send" if key == "task" else "recall")
+
+
+def test_runner_routes_single_and_suppresses_mentions():
+    from wecom_agent.mention import Mention
+    server, driver = RecallServer(), RecallDriver()
+    at = [Mention("张工", "wechat")]
+    server.tasks = [Task("1", "sln", "@张工 你好", mentions=at, chat_type="single"),
+                    Task("2", "sln", "@张工 你好", kind="recall", chat_type="single")]
+    runner, clock = _runner(server, driver)
+    runner.step()
+    clock.t += 5
+    runner.step()
+    assert driver.singles == [True] and driver.mentions == [[]]
+    assert driver.recall_singles == [True]

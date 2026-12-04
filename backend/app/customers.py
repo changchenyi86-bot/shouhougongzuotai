@@ -499,9 +499,11 @@ def sync_once() -> str:
     if not _lock.acquire(blocking=False):
         return "正在同步"
     try:
+        from app.channels.wecom import single
         with db.SessionLocal() as session:
             chat_ids = list(session.scalars(
                 select(Message.group_id).where(Message.channel == Channel.WECOM).distinct()))
+            chat_ids = [g for g in chat_ids if not single.is_single(g)]
             have = set(session.scalars(select(ServiceRecord.chat_id).distinct()))
             cursor = session.scalar(select(func.max(ServiceRecord.source_updated_at)))
         if cursor is not None and cursor.tzinfo is None:
@@ -518,6 +520,13 @@ def sync_once() -> str:
             apply(session, src, chat_ids)
             _set_cursor(session, SYNCED_KEY, datetime.now(timezone.utc).isoformat())
             _set_cursor(session, ERROR_KEY, "")
+            session.commit()
+            ids = session.scalars(select(Message.group_id).where(Message.channel == Channel.WECOM).distinct()).all()
+            for group_id in ids:
+                if single.is_single(group_id):
+                    link = single.resolve_customer(session, group_id)
+                    if link and link.customer and link.source != 'manual':
+                        single.fill_owner(session, group_id)
             session.commit()
         msg = f"同步了 {len(src['repurchase'])} 家客户资料、{len(src['records'])} 条服务记录"
         log.info("客户档案%s", msg)

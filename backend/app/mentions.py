@@ -83,6 +83,9 @@ def group_members(session: Session, channel: Channel, group_id: str,
     最近说过话的排在前面，其次客户在员工前面。没有名字的人没法在企业微信里选中，不列出来；
     发送电脑上的客服账号自己也不列出来。
     """
+    from app.channels.wecom import single
+    if channel == Channel.WECOM and single.is_single(group_id):
+        return []
     names = _directory_members(channel, group_id) if directory is None else directory
     spoke = session.execute(
         select(Message.sender_id, func.max(Message.sender_name), func.max(Message.sent_at))

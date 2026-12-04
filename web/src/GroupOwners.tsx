@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { CHANNEL_LABEL, fetchGroups, fetchStaff, setGroupOwner, setLineOwner, type Group, type Staff } from "./api";
 
-const groupLabel = (g: Group) => g.group_name ?? `未命名的群 · ${g.group_id.slice(-4)}`;
+// 企业微信单聊标出是和哪个号的单聊，免得和同名的群混在一起
+const groupLabel = (g: Group) =>
+  g.single
+    ? `${g.single.contact_name}（单聊 · ${g.single.account_name}）`
+    : g.group_name ?? `未命名的群 · ${g.group_id.slice(-4)}`;
 
 /** 团队设置 · 群负责人：每个群指定一个负责人，新会话按负责人分。 */
 export default function GroupOwners({ notify }: { notify: (text: string) => void }) {

@@ -13,7 +13,7 @@ from wecom_agent.mention import Mention
 # 告诉工作台这个版本会做的事：mentions = 能在企业微信里真正 @ 人（旧版本只会把「@名字」当普通文字发）；
 # recall = 能把已发出的消息在企业微信里撤回（旧版本领不到撤回任务）；
 # quote = 能在企业微信里右键「引用」群消息再回复（旧版本领到的引用回复，工作台会改成在开头写明引用的话）
-FEATURES = ["mentions", "recall", "quote"]
+FEATURES = ["mentions", "recall", "quote", "single_chat"]
 
 
 class ServerError(Exception):
@@ -56,6 +56,7 @@ class Task:
     sent_at: str | None = None  # recall：当初发出的时间（ISO 格式）
     deadline: str | None = None  # recall：企业微信最晚能撤回到什么时候（ISO 格式，工作台估的，可能为空）
     quote: Quote | None = None  # send：文字要引用的群消息
+    chat_type: str = "group"
 
 
 def _quote(q: dict | None) -> Quote | None:
@@ -113,7 +114,7 @@ class Server:
                     mentions=[Mention(m["name"], m.get("kind") or "", m.get("user_id") or "")
                               for m in t.get("mentions") or [] if m.get("name")],
                     kind=kind, sent_at=t.get("sent_at"), deadline=t.get("deadline"),
-                    quote=_quote(t.get("quote"))) if t else None
+                    quote=_quote(t.get("quote")), chat_type=t.get("chat_type") or "group") if t else None
         return task, float(data.get("retry_after") or 0)
 
     def report(self, task_id: str, ok: bool, error: str | None, warning: str | None = None,

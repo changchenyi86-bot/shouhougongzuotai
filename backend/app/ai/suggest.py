@@ -30,6 +30,7 @@ SYSTEM_PROMPT = """你是网易「有数」「知数」和数据中台的售后�
    - 只回还没解决的问题。同事已经在群里答过的、客户之间互相在聊的、@ 的是别人而且不是问我们的，不要重复回答，needs_reply 设为 false；
    - 一轮只写一条回复，不要逐条回；几个人各问一件事时，在一条回复里分别回应；
    - 回复开头不要写 @，工作台会自动 @ 提问的人。
+   - 单聊（一对一私聊）里按一对一的口吻写，不要 @ 人，也不要说「群里」。
 2. 先判断这一轮需不需要技术支持回复（needs_reply）：纯寒暄、致谢、确认收到（好的、谢谢、收到、了解）、
    表情、测试消息、客户之间或员工之间的闲聊、对已经回复过的内容的简单确认，needs_reply 设为 false；
    只要消息里有问题、请求、报错、需要跟进或答复的事，就是 true；拿不准时设为 true。
@@ -238,7 +239,13 @@ def build_prompt(session: Session, message: Message, references: list[KnowledgeI
     if statuses is None:
         statuses = _status_labels(session, history)
     lines = [_line(m, statuses) for m in history]
-    parts = [f"群名称：{message.group_name or message.group_id}"]
+    from app.channels.wecom import single
+    info = single.outputs(session, [(message.channel, message.group_id)]).get((message.channel, message.group_id))
+    if info:
+        corp = f'（{info.corp_name}）' if info.corp_name else ''
+        parts = [f'这是客户和我方企业微信号「{info.account_name}」的单聊（一对一私聊）。客户：{info.contact_name}{corp}']
+    else:
+        parts = [f"群名称：{message.group_name or message.group_id}"]
     if profile:
         parts.append("<customer_profile>\n" + profile + "\n</customer_profile>")
     parts.append("<chat_history>\n" + ("\n".join(lines) or "（无）") + "\n</chat_history>")

@@ -116,6 +116,11 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
                   <div className="sl-top">
                     <span className={`g-name ${g.group_name ? "" : "unnamed"}`}>{groupLabel(g)}</span>
                     <span className={`tag ${g.channel}`}>{CHANNEL_LABEL[g.channel]}</span>
+                    {g.single && (
+                      <span className="ext single" title={`客户和「${g.single.account_name}」的单聊，回复由这个号发出`}>
+                        单聊 · {g.single.account_name}
+                      </span>
+                    )}
                   </div>
                   <div className={`sl-sub ${st.tone ?? ""}`}>
                     {owner} · {st.text}

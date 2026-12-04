@@ -172,7 +172,10 @@ def _external_senders(session: Session, skip: set[tuple[str, str]]) -> list[dict
     names = {(Channel(c).value, g): n for c, g, n in session.execute(
         select(GroupName.channel, GroupName.group_id, GroupName.name)).all()}
     by: dict[tuple[str, str], dict] = {}
+    from app.channels.wecom import single
     for channel, sender_id, group_id, name, group_name, count, last in rows:
+        if channel == Channel.WECOM and single.is_single(group_id):
+            continue
         key = _key(channel, sender_id)
         if not sender_id or key in skip:
             continue

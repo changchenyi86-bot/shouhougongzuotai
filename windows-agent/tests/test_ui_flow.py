@@ -912,13 +912,13 @@ def test_cli_prompts_before_every_test_message(monkeypatch, approved):
     document = Path("测试文件.txt")
     opened = []
     sent = []
-    answers = iter([group, *["y"] * approved, ""])
+    answers = iter(["", group, *["y"] * approved, ""])
 
-    def send(name, content, files=None):
+    def send(name, content, files=None, *, single=False):
         sent.append((name, content, files))
         return SendResult(True)
 
-    driver = types.SimpleNamespace(status=lambda: (True, "就绪"), open_group=opened.append, send=send)
+    driver = types.SimpleNamespace(status=lambda: (True, "就绪"), open_group=lambda name, *, single=False: opened.append(name), send=send)
     monkeypatch.setattr(ui, "WeComDriver", lambda cfg: driver)
     monkeypatch.setattr(agent_cli.config_mod, "load", lambda: types.SimpleNamespace(ui=CFG))
     monkeypatch.setattr(agent_cli, "_test_files", lambda folder: [image, document])
@@ -1688,3 +1688,98 @@ def test_quote_short_message_only_mention(chat):
     chat.messages[G2] = [{"kind": "文字", "value": "@数帆小易", "own": False, "sender": "张三"}]
     r = chat.driver.send(G2, "在的，请讲", quote=quote_of("@数帆小易"))
     assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+
+
+@pytest.mark.parametrize("display,name", [("sln@微信", "sln"), ("李金泽@国投证券", "李金泽"), ("sln微信", "sln")])
+def test_single_contact_send(chat, display, name):
+    from wecom_agent.mention import Mention
+    chat.groups = {display: None}
+    chat.messages[display] = []
+    result = chat.driver.send(name, "@张工 你好", mentions=[Mention("张工", "wechat")], single=True)
+    assert result.ok and chat.sent == [(display, "@张工 你好")]
+    assert not chat.picked
+
+
+def test_single_rejects_similar_contact_and_counted_group(chat):
+    chat.groups = {"sln微信@微信": None, "sln": 3}
+    result = chat.driver.send("sln", "你好", single=True)
+    assert not result.ok and result.reason == "group_not_found" and not chat.sent
+    assert result.error == "在企业微信里搜不到联系人「sln」（备注可能改了，或这个号没有加他），未发送"
+
+
+@pytest.mark.parametrize("labels", [("张工@微信", "张工@公司"), ("sln", "sln")])
+def test_single_ambiguous_results(chat, monkeypatch, labels):
+    chat.groups = {labels[0]: None}
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine(t, 20, 100 + i * 40, 200, 120 + i * 40)
+                                                       for i, t in enumerate(labels)] if chat.search else [])
+    name = "张工" if labels[0].startswith("张工") else "sln"
+    result = chat.driver.send(name, "你好", single=True)
+    assert not result.ok and result.reason == "ambiguous_group" and not chat.sent
+    assert result.error == f"搜索「{name}」有 2 个同名的联系人，无法确定是哪一个，未发送"
+
+
+def test_single_wrong_header_never_sends(chat, monkeypatch):
+    chat.groups = {"sln@微信": None}
+    real_click = chat.driver.gui.click
+    def click(x, y):
+        real_click(x, y)
+        if chat.current == "sln@微信":
+            chat.current = "其他人@微信"
+    monkeypatch.setattr(chat.driver.gui, "click", click)
+    result = chat.driver.send("sln", "你好", single=True)
+    assert not result.ok and not chat.sent
+    assert "当前打开的聊天不是和「sln」的单聊" in result.error
+
+
+def test_single_recall_quote_and_files(chat):
+    display = "sln@微信"
+    chat.groups = {display: None}
+    chat.messages[display] = [{"kind": "文字", "value": "之前发错了"}]
+    result = chat.driver.recall("sln", "之前发错了", single=True)
+    assert result.ok and result.recalled == ["文字"]
+    chat.messages[display] = [{"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "sln"}]
+    result = chat.driver.send("sln", "选条形图", files=[Path("a.png"), Path("b.txt")],
+                              quote=quote_of("条形图怎么做"), single=True)
+    assert result.ok and result.quote_mode == "native", (result.error, result.warning)
+    assert chat.sent[:2] == [(display, ("图片", "a.png")), (display, ("文件", "b.txt"))]
+    assert chat.quote_sent[-1][2] == "条形图怎么做"
+
+
+def test_single_split_search_and_title(chat, monkeypatch):
+    chat.groups = {"sln@微信": None}
+    chat.messages["sln@微信"] = []
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("sln@微信", 20, 100, 120, 120)] if chat.search else [])
+    original = chat.driver.ocr.read
+    def read(box, image=None, like=None):
+        rows = original(box, image=image, like=like)
+        if box == HEADER and chat.current == "sln@微信":
+            return [OcrLine("sln", 400, 20, 430, 40), OcrLine("@微信", 431, 20, 480, 40)]
+        if chat.search and box != HEADER:
+            return [OcrLine("sln", 20, 100, 60, 120), OcrLine("@微信", 61, 100, 120, 120)]
+        return rows
+    monkeypatch.setattr(chat.driver.ocr, "read", read)
+    assert chat.driver.send("sln", "你好", single=True).ok
+    assert chat.sent == [("sln@微信", "你好")]
+
+
+def test_single_truncated_search_requires_full_header(chat):
+    name = "很长的联系人名字完整名称"
+    chat.groups = {name + "@微信": None}
+    chat.messages[name + "@微信"] = []
+    chat.truncate_at = 9
+    assert chat.driver.send(name, "你好", single=True).ok
+    assert chat.sent == [(name + "@微信", "你好")]
+
+
+def test_cli_single_routes_all_steps(monkeypatch):
+    answers = iter(["2", "sln", "y", "y", "y", "y"])
+    calls = []
+    driver = types.SimpleNamespace(status=lambda: (True, "就绪"),
+        open_group=lambda name, *, single=False: calls.append(("open", name, single)),
+        send=lambda name, content, files=None, *, single=False: (calls.append(("send", name, single)) or SendResult(True)))
+    monkeypatch.setattr(ui, "WeComDriver", lambda cfg: driver)
+    monkeypatch.setattr(agent_cli.config_mod, "load", lambda: types.SimpleNamespace(ui=CFG))
+    monkeypatch.setattr(agent_cli, "_test_files", lambda folder: [Path("a.png"), Path("b.txt")])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    assert agent_cli.cmd_test() == 0
+    assert calls == [("open", "sln", True)] + [("send", "sln", True)] * 4
