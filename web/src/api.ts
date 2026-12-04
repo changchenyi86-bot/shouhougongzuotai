@@ -522,7 +522,7 @@ export interface SendTask {
   quote?: QuoteBrief | null;
   /** native：在群里是真引用；text：渠道引用不了，在开头写明了引用的话；还没发出时为空 */
   quote_mode?: "native" | "text" | null;
-  /** 能在渠道里直接改这条（钉钉文字消息的「重新编辑」） */
+  /** 能在渠道里直接改这条（钉钉、飞书文字消息的「重新编辑」） */
   can_edit?: boolean;
   /** 发出后最后一次直接改的时间和人 */
   edited_at?: string | null;
@@ -701,7 +701,7 @@ export const cancelTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/
 export const dismissTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/mark-manual-sent`);
 /** 撤回已发出的消息（发这条的人和管理员才能点），由发出它的发送电脑在企业微信里右键撤回 */
 export const recallTask = (id: string) => post<SendTask>(`/api/send-tasks/${id}/recall`);
-/** 直接改已发出的钉钉文字消息（钉钉的「重新编辑」），群里那条就地改掉 */
+/** 直接改已发出的钉钉、飞书文字消息（「重新编辑」），群里那条就地改掉 */
 export const editSentTask = (id: string, content: string, mentions: MentionRef[]) =>
   post<SendTask>(`/api/send-tasks/${id}/edit`, { content, mentions });
 export const fetchMedia = (messageId: string) => post<Message>(`/api/messages/${messageId}/fetch-media`);

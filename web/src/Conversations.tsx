@@ -433,16 +433,16 @@ function RecallConfirm({
 }
 
 /** 发出后直接改过：谁、几点改的 */
-function EditedTag({ task }: { task: SendTask }) {
+function EditedTag({ channel, task }: { channel: Channel; task: SendTask }) {
   if (!task.edited_at) return null;
   return (
-    <span className="badge" title="在钉钉里直接改了原消息，群里看到的是改后的内容">
+    <span className="badge" title={`在${CHANNEL_LABEL[channel]}里直接改了原消息，群里看到的是改后的内容`}>
       已修改（{task.edited_by ? `${task.edited_by} ` : ""}{hm(task.edited_at)}）
     </span>
   );
 }
 
-/** 直接改已发出的消息（钉钉的「重新编辑」）：改好保存，群里那条就地改掉，不撤回重发 */
+/** 直接改已发出的消息（钉钉、飞书的「重新编辑」）：改好保存，群里那条就地改掉，不撤回重发 */
 function EditSent({
   channel,
   task,
@@ -467,7 +467,8 @@ function EditSent({
         onChange={(e) => setText(e.target.value)}
       />
       <small className="confirm-note">
-        保存后{CHANNEL_LABEL[channel]}群里的原消息会直接改成新内容，不撤回、不重发。图片和文件改不了。
+        保存后{CHANNEL_LABEL[channel]}群里的原消息会直接改成新内容，不撤回、不重发
+        {channel === "feishu" ? "（飞书一条最多改 20 次）" : ""}。图片和文件改不了。
       </small>
       <div className="edit-sent-actions">
         <button className="primary" disabled={busy || !changedText} onClick={async () => (await onSave(text)) && onCancel()}>
@@ -498,7 +499,7 @@ function SentFooter({
   messageRecalled: boolean;
   onAction: (kind: TaskAction) => Promise<ConfirmAgentError | void>;
   onReedit: () => void;
-  /** 直接改群里那条（钉钉），改成了返回 true */
+  /** 直接改群里那条（钉钉、飞书），改成了返回 true */
   onEdit: (text: string) => Promise<boolean>;
 }) {
   const [ask, setAsk] = useState(false);
@@ -508,7 +509,7 @@ function SentFooter({
     <>
       <div className="outbox-status sent-footer">
         <span className="sent-by">由 {task.created_by ?? "工作台"} 在工作台发出</span>
-        <EditedTag task={task} />
+        <EditedTag channel={channel} task={task} />
         <RecallBadge task={task} hideRecalled={messageRecalled} />
         {task.can_edit && canRecall && !messageRecalled && !editing && !ask && (
           <button className="link" disabled={busy} onClick={() => setEditing(true)}>修改</button>
@@ -565,7 +566,7 @@ function OutboxBubble({
   onAction: (kind: TaskAction, agentId?: string) => Promise<ConfirmAgentError | void>;
   /** 撤回后把内容放回输入框，改了再发 */
   onReedit: () => void;
-  /** 直接改群里那条（钉钉），改成了返回 true */
+  /** 直接改群里那条（钉钉、飞书），改成了返回 true */
   onEdit: (text: string) => Promise<boolean>;
 }) {
   const [recallAsk, setRecallAsk] = useState(false);
@@ -600,7 +601,7 @@ function OutboxBubble({
         {task.quote && <QuoteRef who={task.quote.sender_name} text={task.quote.summary} />}
         <div className="outbox-status">
           {recallBadge ?? status}
-          <EditedTag task={task} />
+          <EditedTag channel={channel} task={task} />
           {task.can_edit && canRecall && !editing && !recallAsk && (
             <button className="link" disabled={busy} onClick={() => setEditing(true)}>修改</button>
           )}
@@ -1085,7 +1086,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
-  // 直接改已发出的钉钉消息：文字里还在的「@名字」照旧 @，删掉的就不 @ 了
+  // 直接改已发出的钉钉、飞书消息：文字里还在的「@名字」照旧 @，删掉的就不 @ 了
   const editTask = async (task: SendTask, text: string): Promise<boolean> => {
     const content = text.trim();
     const kept: MentionRef[] = [];

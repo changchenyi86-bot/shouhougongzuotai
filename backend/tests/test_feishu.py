@@ -665,3 +665,114 @@ def test_quote_reply_and_fallback(feishu, monkeypatch):
         assert a.status == SendStatus.SENT and a.quote_mode == 'native' and a.external_ids == ['om_reply1']
         assert b.status == SendStatus.SENT and b.quote_mode == 'text' and '没能引用' in b.warning
         assert send_queue.landed(s, [a, b])[b.id].messages[0].content.startswith('「王工：')
+
+
+def test_edit_sent_message(feishu, client, monkeypatch):
+    # 12-04 用户要的：飞书也像钉钉一样能直接改已发出的消息（编辑消息接口），不撤回重发
+    from app.channels.feishu.client import FeishuError
+    edits, fail = [], {}
+
+    def edit(message_id, kind, body):
+        if fail.get('code'):
+            raise FeishuError(fail['code'], 'x')
+        edits.append((message_id, kind, body))
+    monkeypatch.setattr(feishu, 'edit', edit, raising=False)
+    monkeypatch.setattr(send_queue, 'kick_feishu', send_queue._send_feishu)
+    r = client.post('/api/conversations/send', json={'channel': 'feishu', 'group_id': 'oc_1', 'content': '@王工 您好\n稍等',
+                                                     'mentions': [{'name': '王工', 'user_id': 'ou_a'}]})
+    assert r.status_code == 201, r.text
+    tid = r.json()['id']
+    out = client.get('/api/conversation', params={'channel': 'feishu', 'group_id': 'oc_1'}).json()['outbox']
+    assert [t['can_edit'] for t in out if t['id'] == tid] == [True]
+
+    r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '@王工 您好\n已经处理好了',
+                                                        'mentions': [{'name': '王工', 'user_id': 'ou_a'}]})
+    assert r.status_code == 200, r.text
+    assert r.json()['edited_by'] and r.json()['content'] == '@王工 您好\n已经处理好了' and r.json()['can_edit']
+    assert edits == [('om_sent1', 'text', {'text': '<at user_id="ou_a">王工</at> 您好\n已经处理好了'})]
+    with db.SessionLocal() as s:
+        msg = s.scalar(select(Message).where(Message.external_id == 'om_sent1'))
+        assert msg.content == '@王工 您好\n已经处理好了' and msg.raw['edited_by']
+        import uuid
+        assert send_queue.landed(s, [s.get(SendTask, uuid.UUID(tid))])[uuid.UUID(tid)].complete
+
+    # 飞书没改成（比如超过可改时间、改满 20 次）：原样不动，报看得懂的原因
+    for code, words in [(230075, '超过飞书允许修改的时间'), (230072, '20 次'), (230027, '外部群')]:
+        fail['code'] = code
+        r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '再改一次'})
+        assert r.status_code == 409 and '飞书没改成' in r.json()['detail'] and words in r.json()['detail'], r.text
+    fail.clear()
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, uuid.UUID(tid)).content == '@王工 您好\n已经处理好了'
+    # 撤回过的改不了
+    with db.SessionLocal() as s:
+        s.get(SendTask, uuid.UUID(tid)).recall_status = 'recalled'; s.commit()
+    r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '再改'})
+    assert r.status_code == 409 and '撤回' in r.json()['detail']
+
+
+def test_edit_quote_reply_keeps_quote(feishu, monkeypatch):
+    # 引用回复也是文字消息能改；当初引用不了、在开头写明引用的话的，改的时候那几行留着
+    from app.channels.feishu.client import FeishuError
+    edits = []
+    monkeypatch.setattr(feishu, 'edit', lambda mid, kind, body: edits.append((mid, body['text'])), raising=False)
+
+    def reply(message_id, kind, body, uuid):
+        if message_id == 'om_gone':
+            raise FeishuError(230011, '消息已撤回')
+        return 'om_reply'
+    monkeypatch.setattr(feishu, 'reply', reply, raising=False)
+    with db.SessionLocal() as s:
+        sync.receive(s, event('om_q'))
+        sync.receive(s, event('om_gone'))
+        q = s.scalar(select(Message).where(Message.external_id == 'om_q'))
+        gone = s.scalar(select(Message).where(Message.external_id == 'om_gone'))
+        native = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '您好', [], '李四', quote=q).id
+        texted = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', '您好', [], '李四', quote=gone).id
+        s.commit()
+    send_queue._send_feishu(native)
+    send_queue._send_feishu(texted)
+    with db.SessionLocal() as s:
+        a, b = s.get(SendTask, native), s.get(SendTask, texted)
+        assert send_queue.feishu_edit_block(s, a) is None and send_queue.feishu_edit_block(s, b) is None
+        send_queue.edit_feishu(s, a, '改好了', [], '李四')
+        send_queue.edit_feishu(s, b, '改好了', [], '李四')
+        s.commit()
+        assert edits[0] == ('om_reply', '改好了')
+        assert edits[1][0] == b.external_ids[0] and edits[1][1].startswith('「王工：如何处理？」\n- - -') and edits[1][1].endswith('\n改好了')
+        assert '没能引用' in b.warning  # 发送时的提示留着
+        landed = send_queue.landed(s, [a, b])
+        assert landed[a.id].messages[0].content == '改好了'
+        assert landed[b.id].messages[0].content.startswith('「王工：') and landed[b.id].messages[0].content.endswith('改好了')
+
+
+def test_edit_uses_the_bot_that_sent_it(feishu, monkeypatch):
+    # 两个机器人都在群里、群后来换给另一个机器人收发时：飞书只让发消息的那个机器人改
+    import app.channels.feishu.client as clientmod
+    monkeypatch.setattr(clientmod, 'apps', lambda: [('cli_bi', 's1'), ('cli_zt', 's2')])
+    monkeypatch.setattr(listener, 'bot', lambda app_id=None: {'open_id': {'cli_bi': 'ou_bot_bi', 'cli_zt': 'ou_bot'}[app_id or 'cli_bi']})
+    with db.SessionLocal() as s:
+        msg = Message(channel=Channel.FEISHU, external_id='om_x', group_id='oc_1', sender_id='ou_bot',
+                      msg_type='text', content='x', sent_at=datetime.now(timezone.utc))
+        chat = s.get(FeishuChat, 'oc_1')
+        chat.app_id = 'cli_bi'
+        assert send_queue._feishu_sender_app(s, msg, chat) == 'cli_zt'
+        assert send_queue._feishu_sender_app(s, None, chat) == 'cli_bi'
+
+
+def test_client_edit_request():
+    seen = []
+    def handler(request):
+        if request.url.path.endswith('/internal'):
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 't', 'expire': 7200})
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        if 'om_old' in request.url.path:
+            return httpx.Response(400, json={'code': 230075, 'msg': 'The message has exceeded the time that can be edited.'})
+        return httpx.Response(200, json={'code': 0, 'data': {'message_id': 'om_1', 'updated': True}})
+    c = FeishuClient('app', 'secret', 'https://test.invalid', httpx.MockTransport(handler))
+    c.edit('om_1', 'text', {'text': '改后'})
+    assert seen == [('PUT', '/open-apis/im/v1/messages/om_1', {'msg_type': 'text', 'content': '{"text": "改后"}'})]
+    from app.channels.feishu.client import FeishuError
+    with pytest.raises(FeishuError) as exc:
+        c.edit('om_old', 'text', {'text': '改后'})
+    assert exc.value.code == 230075
