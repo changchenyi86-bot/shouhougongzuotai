@@ -1127,7 +1127,6 @@ def kick_feishu_recall(task_id):
 
 
 def _send_feishu(task_id):
-    from html import escape
     from app import attachments, db
     from app.channels.feishu import listener
     from app.channels.feishu.client import get_client
@@ -1155,21 +1154,7 @@ def _send_feishu(task_id):
             state = {'bot_open_id': me['open_id'], 'bot_name': me.get('name')}
             parts = []
             if task.content.strip():
-                text = task.content
-                warnings = []
-                members = None
-                if task.mentions:
-                    try:
-                        from app.channels.feishu.directory import directory
-                        members = directory.members(task.group_id)
-                    except Exception:
-                        members = {}
-                for mention in task.mentions or []:
-                    name, user_id = mention.get('name', ''), mention.get('user_id')
-                    if not user_id or user_id not in members:
-                        warnings.append(f'未能提醒 {name}')
-                    else:
-                        text = text.replace('@' + name, f'<at user_id="{escape(user_id, quote=True)}">{escape(name)}</at>', 1)
+                text, warnings = _feishu_mentions(task.group_id, task.content, task.mentions)
                 task.warning = '；'.join(warnings) or None
                 parts.append(('text', {'text': text}, MessageType.TEXT, task.content, None, '文字'))
             quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
@@ -1223,6 +1208,108 @@ def _send_feishu(task_id):
             task.status, task.finished_at, task.error = S.FAILED, _now(), str(exc)
         _sync(session, task)
         session.commit()
+
+
+def _feishu_mentions(group_id, content, mentions):
+    """把「@名字」换成飞书的 <at> 标签，返回 (正文, 没 @ 上的提示)。不在群成员名单里的人按普通文字发。"""
+    from html import escape
+    text, warnings = content, []
+    if not mentions:
+        return text, warnings
+    try:
+        from app.channels.feishu.directory import directory
+        members = directory.members(group_id)
+    except Exception:
+        members = {}
+    for mention in mentions:
+        name, user_id = mention.get('name', ''), mention.get('user_id')
+        if not user_id or user_id not in members:
+            warnings.append(f'未能提醒 {name}')
+        else:
+            text = text.replace('@' + name, f'<at user_id="{escape(user_id, quote=True)}">{escape(name)}</at>', 1)
+    return text, warnings
+
+
+# 飞书「编辑消息」接口的错误码，换成同事看得懂的话
+FEISHU_EDIT_HINTS = {
+    230002: '机器人已经不在这个群里',
+    230011: '这条已经撤回了', 230110: '这条已经被删除了',
+    230027: '飞书不支持机器人在外部群里修改消息',
+    230054: '只有文字消息能改',
+    230071: '这条不是现在这个机器人发的',
+    230072: '这条已经改过 20 次，飞书不让再改了',
+    230073: '密聊群里的消息飞书不让改', 230074: '加密群里的消息飞书不让改',
+    230075: '已经超过飞书允许修改的时间',
+    230022: '内容里有敏感信息', 230028: '内容没通过飞书的安全审查（比如带了手机号、个人邮箱）',
+    230018: '群设置不允许', 230035: '机器人在这个群里没有发言权限（群被禁言？）',
+    232009: '群已经解散了',
+}
+
+
+def feishu_edit_block(session, task):
+    """这条能不能在飞书里直接改：能改返回 None，不能改返回原因。
+
+    飞书只能改机器人自己发的文字消息（编辑消息接口）；图片文件、撤回过的改不了。引用回复也是文字消息，能改。
+    """
+    if task.channel != Channel.FEISHU or task.status != S.SENT:
+        return '只有已发到飞书群的消息能修改'
+    if task.recall_status in ('queued', 'recalling', 'recalled', 'partial'):
+        return '已撤回或正在撤回的消息不能修改'
+    if not task.content.strip():
+        return '这条没有文字，图片和文件改不了'
+    if not (task.external_ids or [None])[0]:
+        return '还没确认这条在飞书里的编号，改不了'
+    if task.quote_mode == 'text' and (not task.quote_message_id or session.get(Message, task.quote_message_id) is None):
+        return '开头写明引用的那条原消息找不到了，改不了，可以撤回后重新编辑'
+    return None
+
+
+def _feishu_sender_app(session, msg, chat):
+    """发这条的是哪个机器人：飞书只让发消息的机器人自己改。群后来换给另一个机器人收发时按发言人认。"""
+    from app.channels.feishu import listener
+    from app.channels.feishu.client import apps
+    if msg is not None and msg.sender_id:
+        for app_id, _ in apps():
+            if listener.bot(app_id).get('open_id') == msg.sender_id:
+                return app_id
+    return chat.app_id if chat else None
+
+
+def edit_feishu(session, task, content, mentions, staff_name):
+    """直接改群里那条文字消息（飞书「编辑消息」），改完同步发送记录、聊天记录和建议。调用方负责 commit。"""
+    from app import quotes
+    from app.channels.feishu.client import FeishuError, get_client
+    from app.models import FeishuChat
+    reason = feishu_edit_block(session, task)
+    if reason:
+        raise ReportConflict(reason)
+    message_id = task.external_ids[0]
+    msg = session.scalar(select(Message).where(Message.channel == Channel.FEISHU, Message.external_id == message_id))
+    client = get_client(_feishu_sender_app(session, msg, session.get(FeishuChat, task.group_id)))
+    if client is None:
+        raise SendRejected('飞书机器人没连上，改不了')
+    text, warnings = _feishu_mentions(task.group_id, content, mentions)
+    if task.quote_mode == 'text':
+        # 当初引用不了、在开头写明了引用的话：改的时候这几行照旧留着
+        text = quotes.prefix(session.get(Message, task.quote_message_id)) + text
+    try:
+        client.edit(message_id, 'text', {'text': text})
+    except FeishuError as exc:
+        raise ReportConflict(f'飞书没改成：{FEISHU_EDIT_HINTS.get(exc.code, exc.hint)}') from exc
+    except Exception as exc:
+        raise ReportConflict(f'飞书没改成：{str(exc)[:200]}') from exc
+    task.content, task.mentions = content, mentions or None
+    # 「没能引用原消息」这类发送时的提示留着，只换掉 @ 的提示
+    kept = [w for w in (task.warning or '').split('；') if w and not w.startswith('未能提醒')]
+    task.warning = '；'.join(kept + warnings) or None
+    task.edited_at, task.edited_by = _now(), staff_name
+    if msg is not None:
+        msg.content = sent_text(session, task)
+        msg.raw = {**(msg.raw or {}), 'edited_at': task.edited_at.isoformat(), 'edited_by': staff_name}
+    if task.suggestion_id:
+        sug = session.get(Suggestion, task.suggestion_id)
+        if sug is not None and sug.final_content is not None:
+            sug.final_content = content
 
 
 def _reply_feishu(client, task, quoted, body, uuid_key):
