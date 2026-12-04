@@ -143,6 +143,8 @@ class Suggestion(Base):
     needs_reply: Mapped[bool | None] = mapped_column(Boolean, comment="AI 判断这条消息是否需要回复")
     auto_dismissed: Mapped[bool] = mapped_column(Boolean, default=False, comment="AI 判为无需回复、自动标记的")
     reopened_by: Mapped[str | None] = mapped_column(String(64), comment="把 AI 自动标记的无需回复改回待回复的人")
+    fold_note: Mapped[str | None] = mapped_column(
+        Text, comment="待回复收敛：AI 看这一轮和后面最新一轮是同一件事（或不用单独回），并了过去，这里记理由")
     # 采纳情况：实际发出的回复和 AI 原建议比，exact 原样采纳 / minor 小改 / major 大改 / unused 未用
     adoption: Mapped[str | None] = mapped_column(String(16), index=True)
     adoption_score: Mapped[float | None] = mapped_column(comment="实际回复和 AI 原建议的相似度，0～1")

@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
 from app import answered, auth, customers, db, routing
-from app.ai import auto_review, evaluate, eval_refresh, similar, worker
+from app.ai import auto_review, converge, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
@@ -260,6 +260,7 @@ async def lifespan(_: FastAPI):
     # 重启前没生成完的建议重新生成；接入 embedding 之前、或隧道断开期间发出的回复，补存相似问答向量
     worker.resume_pending()
     worker.submit(similar.backfill)
+    worker.submit(converge.backfill_once)  # 上线前就攒了好几轮待回复的群，AI 收敛一次（只跑一次，后台跑）
     evaluate.resume()  # 重启前没跑完的评测接着跑
     tasks = []
     from app.channels.feishu.client import apps as feishu_apps

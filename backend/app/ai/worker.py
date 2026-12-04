@@ -7,10 +7,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app import db
-from app.ai import usage
+from app.ai import converge, usage
 from app.config import settings
 from app.models import Attachment, Message, Suggestion, SuggestionStatus
 
@@ -156,6 +156,12 @@ def run(message_id: uuid.UUID) -> None:
                 other.status, other.merged_into = SuggestionStatus.MERGED, sug.id
                 if other.missed and not sug.missed:  # 转给同事求助后客户又补了话：这一轮照样算 AI 没答上
                     sug.missed, sug.missed_by, sug.missed_at = other.missed, other.missed_by, other.missed_at
+        # 之前并到它们上面的（待回复收敛时并过来的前几轮）也跟着指到这条，红数字照算
+        moved = [other.id for other in others if other.merged_into == sug.id]
+        if moved:
+            session.execute(update(Suggestion).where(Suggestion.merged_into.in_(moved),
+                                                     Suggestion.status == SuggestionStatus.MERGED)
+                            .values(merged_into=sug.id).execution_options(synchronize_session=False))
         if result is None:
             sug.status, sug.error = SuggestionStatus.FAILED, error
             sug.knowledge = sug.knowledge_error = sug.knowledge_note = sug.profile = sug.images = None
@@ -187,6 +193,9 @@ def run(message_id: uuid.UUID) -> None:
             if late is not None:
                 log.info("附件在生成建议期间识别完，重新生成 message=%s", message_id)
                 enqueue(message_id, wait=0)
+                return
+        # 群里攒了好几轮待回复：让 AI 看前面几轮还要不要单独回
+        converge.check(message.channel, message.group_id)
 
 
 ACTIVE = (SuggestionStatus.READY, SuggestionStatus.FAILED)

@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 PURPOSES = {
     "suggest": "回复建议",
     "round_query": "问题补全",
+    "converge": "待回复收敛",
     "vision": "识图",
     "refine": "和 AI 对话改写",
     "reflow": "知识回流判断",
@@ -38,6 +39,7 @@ PURPOSES = {
 PURPOSE_BY_SCHEMA = {
     "SuggestionDraft": "suggest",
     "RoundQuery": "round_query",
+    "Convergence": "converge",
     "RefinedReply": "refine",
     "Judgement": "reflow",
     "Assessment": "auto_review",

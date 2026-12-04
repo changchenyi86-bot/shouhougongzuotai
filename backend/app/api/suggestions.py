@@ -9,7 +9,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import mentions, routing, send_queue
-from app.ai import reflow, worker
+from app.ai import converge, reflow, worker
 from app.auth import current_staff
 from app.db import get_session
 from app.models import OPEN_SUGGESTION, Channel, Message, Staff, Suggestion, SuggestionStatus
@@ -166,10 +166,13 @@ def change_product(suggestion_id: uuid.UUID, body: ProductIn, staff: Staff = Dep
 @router.post("/suggestions/{suggestion_id}/reopen", response_model=SuggestionOut)
 def reopen(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
            session: Session = Depends(get_session)) -> Suggestion:
-    """把「无需回复」「已一并回复」改回待回复（AI 自动标记错了、群里回的话没答到这条，或技术支持点错了）。"""
+    """把「无需回复」「已一并回复」「AI 并到最新一条」改回待回复（AI 判断错了、群里回的话没答到这条，或技术支持点错了）。"""
     sug = _get(session, suggestion_id, staff)
-    if sug.status not in (S.DISMISSED, S.ANSWERED):
-        raise HTTPException(status.HTTP_409_CONFLICT, f"只有标为无需回复、已一并回复的才能改回（{sug.status.value}）")
+    folded = sug.status == S.MERGED and bool(sug.fold_note)
+    if sug.status not in (S.DISMISSED, S.ANSWERED) and not folded:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"只有标为无需回复、已一并回复、AI 并过去的才能改回（{sug.status.value}）")
+    if folded:
+        converge.unfold(session, sug)
     sug.status = S.READY if sug.content else S.FAILED
     if not sug.content:
         sug.error = "AI 没有写回复，可以重新生成"
