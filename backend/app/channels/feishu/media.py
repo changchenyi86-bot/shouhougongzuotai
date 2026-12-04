@@ -19,12 +19,32 @@ def media_info(raw):
         body = json.loads(body) if isinstance(body, str) else body
     except ValueError:
         return None
+    if kind == 'post':
+        # 一句话带截图（富文本）：按文字显示，下载第一张图挂在这条消息上（一条消息只能挂一个附件，其余的在飞书里看）
+        keys = post_image_keys(body)
+        return (keys[0], 'image', None) if keys else None
+    if not isinstance(body, dict):
+        return None
     key = body.get('image_key') if kind == 'image' else body.get('file_key')
     return (key, 'image' if kind == 'image' else 'file', body.get('file_name')) if key and kind in ('image', 'file', 'media') else None
 
 
+def post_image_keys(body):
+    """富文本里的图片编号，按出现顺序。"""
+    if not isinstance(body, dict):
+        return []
+    body = body.get('zh_cn') or body.get('en_us') or body
+    keys = []
+    for line in body.get('content') or []:
+        for item in line if isinstance(line, list) else []:
+            if isinstance(item, dict) and item.get('tag') == 'img' and item.get('image_key'):
+                keys.append(item['image_key'])
+    return keys
+
+
 def wants_media(msg):
-    return msg.msg_type in (MessageType.IMAGE, MessageType.FILE, MessageType.VIDEO) and media_info(msg.raw) is not None
+    return (msg.msg_type in (MessageType.IMAGE, MessageType.FILE, MessageType.VIDEO, MessageType.TEXT)
+            and media_info(msg.raw) is not None)
 
 
 def submit(message_id):

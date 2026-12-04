@@ -850,6 +850,33 @@ input.group-search {
   color: var(--text-2);
 }
 .mate-ask p { margin: 0 0 8px; line-height: 1.55; }
+/* 飞书打码名填真名 */
+.name-fill input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  margin: 0 0 8px;
+  padding: 0 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.name-fill input:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+.name-fill-btn {
+  height: 20px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--ai-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.name-fill-btn:hover { border-color: currentColor; }
 .mate-actions { display: flex; gap: 8px; }
 .mate-actions button { height: 28px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--panel); color: var(--text-2); font: inherit; cursor: pointer; }
 .mate-actions button.primary { background: var(--primary-bg); border-color: transparent; color: var(--on-accent); }

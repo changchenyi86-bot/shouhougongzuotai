@@ -13,6 +13,15 @@ from app.config import settings
 from app.models import Channel, FeishuChat, Message, SendStatus, SendTask, Suggestion, SuggestionStatus
 
 
+@pytest.fixture(autouse=True)
+def fresh_aliases():
+    # 管理员填的真名缓存在内存里：每个测试都从空库重读
+    from app.channels.feishu import names
+    names._cache = (float('-inf'), {})
+    yield
+    names._cache = (float('-inf'), {})
+
+
 class DirectoryFake:
     def __init__(self):
         self.name = '客户群'
@@ -776,3 +785,112 @@ def test_client_edit_request():
     with pytest.raises(FeishuError) as exc:
         c.edit('om_old', 'text', {'text': '改后'})
     assert exc.value.code == 230075
+
+
+def _post_event(message_id='om_p1', sender='ou_c', key_name='用户481061', streaming=True):
+    # 12-04 名创优品群里的真实形态（长连接事件）：一句话带截图是富文本，@ 的人跨企业、飞书只给打码名
+    body = {'title': '', 'content': [[{'tag': 'img', 'image_key': 'img_v3_a', 'width': 827, 'height': 488}],
+                                     [{'tag': 'at', 'user_id': '@_user_1', 'user_name': key_name, 'style': []},
+                                      {'tag': 'text', 'text': ' 麻烦看下定时调度这个报错是什么意思', 'style': []}]]}
+    mention = {'key': '@_user_1', 'name': key_name, 'tenant_key': 'netease',
+               'id': {'open_id': 'ou_masked', 'union_id': 'on_x', 'user_id': ''} if streaming else 'ou_masked'}
+    message = {'message_id': message_id, 'chat_id': 'oc_1', 'chat_type': 'group', 'mentions': [mention],
+               'create_time': str(int(datetime.now(timezone.utc).timestamp() * 1000))}
+    if streaming:
+        message.update(message_type='post', content=json.dumps(body, ensure_ascii=False))
+    else:  # 历史/查消息接口的形态
+        message.update(msg_type='post', body={'content': json.dumps(body, ensure_ascii=False)})
+    return {'header': {'tenant_key': 'ours'}, 'event': {'sender': {
+        'sender_id': {'open_id': sender}, 'sender_type': 'user', 'tenant_key': 'other'}, 'message': message}}
+
+
+def test_post_with_image_downloads_first_image(feishu, monkeypatch):
+    from app.channels.feishu import media
+    for streaming in (True, False):
+        msg = events.to_message_in(_post_event(streaming=streaming), DirectoryFake())
+        assert msg.msg_type == 'text' and msg.content == '[图片]\n@用户481061 麻烦看下定时调度这个报错是什么意思'
+        assert media.media_info(msg.raw) == ('img_v3_a', 'image', None)
+    submitted = []
+    monkeypatch.setattr(media, 'submit', submitted.append)
+    with db.SessionLocal() as s:
+        assert sync.receive(s, _post_event())
+        mid = s.scalar(select(Message.id).where(Message.external_id == 'om_p1'))
+    assert submitted == [mid]
+    got = []
+    monkeypatch.setattr(media, 'client_for_chat', lambda chat_id: feishu)
+    monkeypatch.setattr(feishu, 'download_resource', lambda *a: got.append(a) or (b'\x89PNGdata', None), raising=False)
+    monkeypatch.setattr(settings, 'media_extract_enabled', False)
+    assert media.fetch(mid)
+    assert got == [('om_p1', 'img_v3_a', 'image')]
+    with db.SessionLocal() as s:
+        assert s.get(Message, mid).attachment.is_image
+    # 没图的富文本、纯文字不下载
+    plain = _post_event('om_p2')
+    body = json.loads(plain['event']['message']['content'])
+    body['content'] = body['content'][1:]
+    plain['event']['message']['content'] = json.dumps(body, ensure_ascii=False)
+    assert media.media_info(plain) is None
+
+
+def test_backfill_lists_post_images(feishu, monkeypatch):
+    from app.channels.feishu import backfill_media, media
+    monkeypatch.setattr(media, 'submit', lambda mid: None)
+    with db.SessionLocal() as s:
+        sync.receive(s, _post_event('om_old'))
+        sync.receive(s, event('om_text'))
+        names = [m.external_id for m in backfill_media.pending(s, datetime.now(timezone.utc) - timedelta(days=1))]
+    assert names == ['om_old']
+
+
+def test_masked_names_can_be_given_real_names(feishu, client, monkeypatch):
+    # 跨企业、对方企业不让应用看成员信息：飞书只给「用户481061」，管理员填真名后工作台里都显示真名
+    from app.channels.feishu import media, names
+    monkeypatch.setattr(media, 'submit', lambda mid: None)
+    names.refresh()
+
+    class Masked(DirectoryFake):
+        def members(self, chat_id, member=None):
+            return {'ou_a': '王工', 'ou_masked': '用户481061', 'ou_c': '余小梅'}
+    directory = Masked()
+    monkeypatch.setattr(sync, 'directory', directory)
+    import app.channels.feishu.directory as directorymod
+    monkeypatch.setattr(directorymod, 'directory', directory)
+    said = event('om_m1', body={'text': '定时调度报错是因为资源不够'})
+    said['event']['sender']['sender_id']['open_id'] = 'ou_masked'
+    quoting = event('om_m2', body={'text': '@_user_1 好的谢谢'})
+    quoting['event']['message']['parent_id'] = 'om_m1'
+    quoting['event']['message']['mentions'] = [{'key': '@_user_1', 'name': '用户481061', 'id': 'ou_masked'}]
+    with db.SessionLocal() as s:
+        for e in (_post_event(), said, quoting):
+            assert sync.receive(s, e)
+        got = {m.external_id: (m.sender_name, m.content) for m in s.scalars(select(Message))}
+    assert got['om_m1'][0] == '用户481061'
+    assert got['om_m2'][1].startswith('「用户481061：') and got['om_m2'][1].endswith('@用户481061 好的谢谢')
+
+    r = client.post('/api/sender-aliases', json={'channel': 'feishu', 'sender_id': 'ou_masked', 'name': '用户123456'})
+    assert r.status_code == 422
+    r = client.post('/api/sender-aliases', json={'channel': 'feishu', 'sender_id': 'ou_masked', 'name': '张三'})
+    assert r.status_code == 200, r.text
+    assert r.json()['masked'] == '用户481061' and r.json()['changed'] == 3
+    with db.SessionLocal() as s:
+        got = {m.external_id: (m.sender_name, m.content) for m in s.scalars(select(Message))}
+    assert got['om_m1'][0] == '张三'
+    assert got['om_p1'][1] == '[图片]\n@张三 麻烦看下定时调度这个报错是什么意思'
+    assert got['om_m2'][1].startswith('「张三：') and got['om_m2'][1].endswith('@张三 好的谢谢')
+    # 之后新来的消息、@ 选人名单也是真名
+    later = event('om_m3', body={'text': '@_user_1 还在吗'})
+    later['event']['message']['mentions'] = [{'key': '@_user_1', 'name': '用户481061', 'id': {'open_id': 'ou_masked'}}]
+    with db.SessionLocal() as s:
+        sync.receive(s, later)
+        assert s.scalar(select(Message.content).where(Message.external_id == 'om_m3')) == '@张三 还在吗'
+    members = client.get('/api/conversation/members', params={'channel': 'feishu', 'group_id': 'oc_1'})
+    assert members.status_code == 200, members.text
+    assert '张三' in [m['name'] for m in members.json()] and '用户481061' not in [m['name'] for m in members.json()]
+    # 填错了改一次：按原始消息重算，不会误改别人
+    r = client.post('/api/sender-aliases', json={'channel': 'feishu', 'sender_id': 'ou_masked', 'name': '张珊'})
+    assert r.status_code == 200 and r.json()['changed'] == 4
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message.content).where(Message.external_id == 'om_m3')) == '@张珊 还在吗'
+    # 飞书群里没说过话的人填不了
+    r = client.post('/api/sender-aliases', json={'channel': 'feishu', 'sender_id': 'ou_nobody', 'name': '李四'})
+    assert r.status_code == 404
