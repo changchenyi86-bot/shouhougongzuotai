@@ -372,7 +372,7 @@ def _ops_setup(client, monkeypatch, members):
         s.add(SendAgent(agent_id="客服电脑1", account_id="xiaoyi", account_source="admin",
                         team_id=__import__("uuid").UUID(_teams(client)["BI 组"]), takes_groups=True))
         s.commit()
-    monkeypatch.setattr(send_queue, "_directory_member_ids", lambda channel, group, fresh=False: members.get(group, set()))
+    monkeypatch.setattr(send_queue, "_directory_member_ids", lambda channel, group, fresh=False, max_age=None: members.get(group, set()))
 
 
 def test_dedicated_account_groups_go_to_its_team(client, monkeypatch):
@@ -464,6 +464,34 @@ def test_both_accounts_other_team_offline_filled_later(client, monkeypatch):
         routing.assign_waiting(s)
     g = _group(client, "wrMix")
     assert {g["assignee"]["name"], g["co_assignee"]["name"]} == {"姜瑜", "郭文彬"}
+
+
+def test_other_account_pulled_into_group_later_gets_co(client, monkeypatch):
+    """会话开着时把另一个组的号拉进群（12-04 广州地铁拉进数帆小易）：补人那一轮按 3 分钟重查名单，补上那组的人。"""
+    from app import send_queue
+
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    members = {"wrMix": {"pingtai"}}
+    _ops_setup(client, monkeypatch, members)
+    ages = []
+
+    def member_ids(channel, group, fresh=False, max_age=None):
+        ages.append(max_age)
+        return members.get(group, set())
+
+    monkeypatch.setattr(send_queue, "_directory_member_ids", member_ids)
+    _member(client, "姜瑜", "BI 组")
+    _member(client, "李凌威", "中台运维组")
+    _named_msg(client, "wrMix", "某地铁-网易-BD-支持")
+    g = _group(client, "wrMix")
+    assert g["assignee"]["name"] == "李凌威" and g["co_assignee"] is None  # 只有平台-小数：只给运维
+    members["wrMix"].add("xiaoyi")
+    ages.clear()
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 1
+    assert routing.CO_RECHECK in ages
+    g = _group(client, "wrMix")
+    assert g["assignee"]["name"] == "李凌威" and g["co_assignee"]["name"] == "姜瑜"
 
 
 def test_team_owner_from_tasks_gets_ops_groups(client, monkeypatch):

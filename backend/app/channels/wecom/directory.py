@@ -105,9 +105,10 @@ class GroupDirectory:
         """群成员 userid → 群里显示的名字。缓存超过 10 分钟就重查，刚进群的人也能 @ 到。"""
         return self.lookup(room_id, max_age=MEMBER_RECHECK).members
 
-    def member_ids(self, room_id: str, fresh: bool = False) -> set[str]:
-        """fresh：要查的人不在缓存的名单里时用，名单超过 1 分钟就重查一次。"""
-        return self.lookup(room_id, max_age=MEMBER_REFRESH if fresh else MEMBER_RECHECK).member_ids
+    def member_ids(self, room_id: str, fresh: bool = False, max_age: float | None = None) -> set[str]:
+        """fresh：要查的人不在缓存的名单里时用，名单超过 1 分钟就重查一次。max_age：调用方自己定多久重查。"""
+        age = max_age if max_age is not None else (MEMBER_REFRESH if fresh else MEMBER_RECHECK)
+        return self.lookup(room_id, max_age=age).member_ids
 
     def _post(self, tokens: _TokenCache, path: str, body: dict, client: httpx.Client | None = None,
               invalid: list[str] | None = None) -> dict | None:

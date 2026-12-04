@@ -283,7 +283,7 @@ def test_directory_refreshed_when_account_missing(multi, monkeypatch):
     """缓存的成员名单是号进群前查的（新群）：查不到这个号时再查一次最新的，不直接判成不在群里。"""
     calls = []
 
-    def member_ids(channel, group_id, fresh=False):
+    def member_ids(channel, group_id, fresh=False, max_age=None):
         calls.append(fresh)
         return {'userA', 'userB'} if fresh else {'userB'}
 
@@ -318,3 +318,20 @@ def test_directory_fresh_member_ids_refetch_after_a_minute(monkeypatch):
     now[0] += 31
     assert d.member_ids('room') == {'old'}  # 平时 10 分钟内用缓存
     assert d.member_ids('room', fresh=True) == {'old', 'new'}
+
+
+def test_directory_member_ids_custom_max_age(monkeypatch):
+    """分会话补人时名单按调用方给的时长重查（3 分钟），不等默认的 10 分钟。"""
+    from app.channels.wecom import directory as directory_mod
+    d = directory_mod.GroupDirectory('corp', 'archive', 'contact')
+    lists = [[{'userid': 'pingtai'}], [{'userid': 'pingtai'}, {'userid': 'XiaoYi'}]]
+    d._post = lambda tokens, path, body, client=None, invalid=None: {'group_chat': {'member_list': lists[0]}}
+    now = [1000.0]
+    monkeypatch.setattr(directory_mod.time, 'time', lambda: now[0])
+    assert d.member_ids('room', max_age=180) == {'pingtai'}
+    lists.pop(0)
+    now[0] += 120
+    assert d.member_ids('room', max_age=180) == {'pingtai'}  # 不到 3 分钟用缓存
+    now[0] += 61
+    assert d.member_ids('room') == {'pingtai'}  # 默认还是 10 分钟
+    assert d.member_ids('room', max_age=180) == {'pingtai', 'XiaoYi'}
