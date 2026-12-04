@@ -1,17 +1,19 @@
 """自动发送：工作台查看发送程序状态、重发/取消/改为手动；电脑端发送程序的心跳、领取任务、回报结果。"""
 
 import asyncio
+import base64
+import binascii
 import hmac
 import time
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app import auth, quotes, routing, send_queue
+from app import auth, quotes, routing, send_queue, wecom_scan
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
@@ -26,10 +28,13 @@ from app.schemas import (
     AgentRecall,
     AgentRecallResultIn,
     AgentResultIn,
+    AgentScanIn,
+    AgentScanOut,
     AgentTask,
     AttachmentOut,
     MentionIn,
     QuoteOut,
+    ScanClickIn,
     SendStatusOut,
     SendTaskOut,
     SuggestionOut,
@@ -69,7 +74,73 @@ def agent_out(session: Session, agent: SendAgent) -> AgentOut:
                     account_name=agent.account_name, account_source=agent.account_source, team_id=agent.team_id,
                     team_name=team.name if team else None, takes_groups=bool(agent.takes_groups),
                     label=send_queue.label(agent),
-                    online=send_queue.is_online(agent), ready=send_queue.is_ready(agent), created_at=agent.created_at)
+                    online=send_queue.is_online(agent), ready=send_queue.is_ready(agent), created_at=agent.created_at,
+                    scan=_scan_out(agent), can_scan=wecom_scan.FEATURE in (agent.features or []))
+
+
+def _scan_out(agent: SendAgent) -> AgentScanOut | None:
+    if not send_queue.is_online(agent):
+        return None  # 发送程序都不在了，它上一次传的画面也不作数
+    found = wecom_scan.summary(agent.agent_id)
+    return AgentScanOut(**found) if found else None
+
+
+def _scan_agent(session: Session, agent_id: str) -> SendAgent:
+    agent = session.get(SendAgent, agent_id)
+    if not agent:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "发送程序不存在")
+    if not send_queue.is_online(agent):
+        raise HTTPException(status.HTTP_409_CONFLICT, "这台发送电脑现在离线，发送程序连上工作台后才能操作")
+    if wecom_scan.FEATURE not in (agent.features or []):
+        raise HTTPException(status.HTTP_409_CONFLICT, "这台发送电脑上的发送程序版本太旧，不会传扫码画面，请先更新")
+    return agent
+
+
+@router.get("/send/agents/{agent_id}/scan/image")
+def scan_image(agent_id: str, seq: int | None = None, _: Staff = Depends(auth.require_admin),
+               session: Session = Depends(get_session)) -> Response:
+    """发送电脑上企业微信要扫码的画面（PNG）。二维码等于登录凭据：只给管理员看，浏览器不缓存。"""
+    agent = session.get(SendAgent, agent_id)
+    scan = wecom_scan.current(agent_id) if agent is not None and send_queue.is_online(agent) else None
+    if scan is None or scan.image is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "现在没有要扫码的画面")
+    return Response(scan.image, media_type="image/png",
+                    headers={"Cache-Control": "no-store, private", "X-Scan-Seq": str(scan.seq)})
+
+
+@router.post("/send/agents/{agent_id}/scan/refresh")
+def scan_refresh(agent_id: str, staff: Staff = Depends(auth.require_admin),
+                 session: Session = Depends(get_session)) -> dict:
+    """让发送电脑马上刷新二维码（企业微信上有「刷新」就点）并重新截图。"""
+    _scan_agent(session, agent_id)
+    wecom_scan.queue(agent_id, "refresh", by=staff.name)
+    return {"queued": True}
+
+
+@router.post("/send/agents/{agent_id}/scan/click")
+def scan_click(agent_id: str, body: ScanClickIn, staff: Staff = Depends(auth.require_admin),
+               session: Session = Depends(get_session)) -> dict:
+    """照着管理员在截图上点的位置，在发送电脑的企业微信登录窗口、弹窗上点一下（比如「重新登录」「确定」）。
+    只点截图里的企业微信窗口，聊天主界面发送程序不会点。"""
+    _scan_agent(session, agent_id)
+    scan = wecom_scan.current(agent_id)
+    if scan is None or scan.image is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "现在没有要扫码的画面")
+    if body.seq != scan.seq:
+        raise HTTPException(status.HTTP_409_CONFLICT, "画面已经换了，请看新的画面再点")
+    if body.x >= scan.width or body.y >= scan.height:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "点的位置不在画面里")
+    wecom_scan.queue(agent_id, "click", seq=body.seq, x=body.x, y=body.y, by=staff.name)
+    return {"queued": True}
+
+
+@router.post("/send/agents/{agent_id}/scan/open")
+def scan_open(agent_id: str, staff: Staff = Depends(auth.require_admin),
+              session: Session = Depends(get_session)) -> dict:
+    """在发送电脑上打开企业微信（没在运行时），或把缩到托盘、最小化的登录窗口打开。"""
+    _scan_agent(session, agent_id)
+    wecom_scan.queue(agent_id, "open", by=staff.name)
+    return {"queued": True}
 
 
 @router.get("/send/agents", response_model=list[AgentOut])
@@ -385,6 +456,29 @@ agent_router = APIRouter(prefix="/api/agent", dependencies=[Depends(require_agen
 @agent_router.post("/heartbeat")
 def heartbeat(body: AgentHeartbeatIn, session: Session = Depends(get_session)) -> dict:
     send_queue.heartbeat(session, body.agent_id, body.wecom_ready, body.detail, body.version)
+    # commands：管理员在工作台点的「刷新二维码」「打开企业微信」等，交给发送程序照做（旧版发送程序不看这一项）
+    return {"ok": True, "commands": wecom_scan.take(body.agent_id)}
+
+
+@agent_router.post("/scan")
+def agent_scan(body: AgentScanIn) -> dict:
+    """发送程序传上来企业微信要扫码的画面；kind=none 表示不用扫了（扫完登录上了），马上清掉。
+    画面只放在内存里，不写数据库、不写日志。"""
+    if body.kind == "none":
+        wecom_scan.clear(body.agent_id)
+        return {"ok": True}
+    image = None
+    if body.image:
+        try:
+            image = base64.b64decode(body.image, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "画面不是 base64") from None
+        if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "画面要是 PNG")
+        if len(image) > wecom_scan.MAX_IMAGE_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "画面太大")
+    wecom_scan.put(body.agent_id, body.kind, body.note, image, body.width if image else 0, body.height if image else 0,
+                   body.qr if image else None, body.seq, body.expires_in)
     return {"ok": True}
 
 

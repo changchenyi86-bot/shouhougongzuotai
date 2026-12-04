@@ -67,9 +67,11 @@ const TABS = ["成员", "群负责人", "群产品", "同事个人微信", "发�
 type Tab = (typeof TABS)[number];
 
 /** 团队设置（管理员）：成员、群负责人、群产品、同事的个人微信、发送号、飞书群、钉钉群、告警。
- * #team/alerts 直接打开「告警」（泡泡告警卡片上的按钮用）。 */
+ * #team/alerts 直接打开「告警」，#team/scan/<发送电脑> 直接打开那台的二维码（泡泡告警卡片上的按钮用）。 */
 export default function TeamSettings({ me, notify }: Props) {
-  const [tab, setTab] = useState<Tab>(() => (location.hash === "#team/alerts" ? "告警" : "成员"));
+  const [tab, setTab] = useState<Tab>(() =>
+    location.hash === "#team/alerts" ? "告警" : location.hash.startsWith("#team/scan/") ? "发送号" : "成员",
+  );
   return (
     <div className="settings">
       <div className="subtabs" role="tablist">

@@ -296,7 +296,7 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
     server = Server(ServerConfig())
     monkeypatch.setattr(server, "_post", post)
     task, _ = server.claim(5)
-    assert sent[0][1]["features"] == ["mentions", "recall", "quote", "single_chat"]
+    assert sent[0][1]["features"] == ["mentions", "recall", "quote", "single_chat", "scan"]
     assert task.chat_type == "group"
     assert [(m.name, m.kind, m.user_id) for m in task.mentions] == [("张三", "wechat", "wmA")]
     assert task.kind == "send"

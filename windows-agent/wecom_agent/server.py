@@ -1,5 +1,6 @@
 """和工作台后端通信（只用标准库）。"""
 
+import base64
 import json
 import urllib.error
 import urllib.request
@@ -12,8 +13,9 @@ from wecom_agent.mention import Mention
 
 # 告诉工作台这个版本会做的事：mentions = 能在企业微信里真正 @ 人（旧版本只会把「@名字」当普通文字发）；
 # recall = 能把已发出的消息在企业微信里撤回（旧版本领不到撤回任务）；
-# quote = 能在企业微信里右键「引用」群消息再回复（旧版本领到的引用回复，工作台会改成在开头写明引用的话）
-FEATURES = ["mentions", "recall", "quote", "single_chat"]
+# quote = 能在企业微信里右键「引用」群消息再回复（旧版本领到的引用回复，工作台会改成在开头写明引用的话）；
+# scan = 企业微信要扫码时会把画面传给工作台，会照做工作台上的「刷新二维码」「打开企业微信」、点截图上的按钮
+FEATURES = ["mentions", "recall", "quote", "single_chat", "scan"]
 
 
 class ServerError(Exception):
@@ -98,9 +100,20 @@ class Server:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ServerError(f"连不上工作台 {self.cfg.url}：{exc}") from exc
 
-    def heartbeat(self, ready: bool, detail: str) -> None:
-        self._post("/api/agent/heartbeat",
-                   {"agent_id": self.cfg.agent_id, "wecom_ready": ready, "detail": detail[:1000], "version": VERSION})
+    def heartbeat(self, ready: bool, detail: str) -> list[dict]:
+        """报一下现在能不能发；返回管理员在工作台点了、要这里照做的事（「刷新二维码」等，旧版工作台没有）。"""
+        data = self._post("/api/agent/heartbeat",
+                          {"agent_id": self.cfg.agent_id, "wecom_ready": ready, "detail": detail[:1000], "version": VERSION})
+        commands = data.get("commands") if isinstance(data, dict) else None
+        return [c for c in commands if isinstance(c, dict)] if isinstance(commands, list) else []
+
+    def scan(self, kind: str, note: str, image: bytes | None, width: int, height: int, qr: tuple | None, seq: int,
+             expires_in: int | None = None) -> None:
+        """把企业微信要扫码的画面传给工作台（kind=none：不用扫了，让工作台清掉）。画面是 PNG，只传不存。"""
+        body = {"agent_id": self.cfg.agent_id, "kind": kind, "note": note[:300], "seq": seq,
+                "image": base64.b64encode(image).decode("ascii") if image else None,
+                "width": width, "height": height, "qr": list(qr) if qr else None, "expires_in": expires_in}
+        self._post("/api/agent/scan", body, timeout=self.timeout + 15)
 
     def claim(self, wait: float = 0) -> tuple[Task | None, float]:
         """领取下一条任务。wait > 0 时请工作台最多留着这次请求 wait 秒：一有任务马上返回。"""

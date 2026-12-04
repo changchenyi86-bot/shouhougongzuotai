@@ -77,19 +77,96 @@ const brief = (name: string) => {
 const key = (channel: string, groupId: string) => `${channel}:${groupId}`;
 
 
-// 三台发送电脑，各登录一个企业微信号：BI 技术支持号、中台技术支持号（这会儿掉线了）、中台运维号
+// 三台发送电脑，各登录一个企业微信号：BI 技术支持号、中台技术支持号（这会儿企业微信弹出了扫码验证）、中台运维号
 function agent(id: string, account: string, name: string, team: Team, ready: boolean, extra: Partial<SendAgent> = {}): SendAgent {
   return {
     agent_id: id, account_id: account, account_name: name, account_source: "learned", team_id: team.id, team_name: team.name,
     label: `${id}（${name}）`, online: ready, ready, wecom_ready: ready, detail: ready ? "企业微信已就绪" : null,
-    last_seen: seen(ready ? 0 : 47), version: "0.4.0", created_at: seen(60 * 24 * 10), ...extra,
+    last_seen: seen(ready ? 0 : 47), version: "0.9.0", can_scan: true, scan: null, created_at: seen(60 * 24 * 10), ...extra,
   };
 }
 const AGENTS: SendAgent[] = [
   agent("客服电脑1", "bi-support", "BI技术支持", TEAMS[0], true),
-  agent("客服电脑2", "zt-support", "中台技术支持", TEAMS[1], false),
+  agent("客服电脑2", "zt-support", "中台技术支持", TEAMS[1], false, {
+    online: true,
+    last_seen: seen(0),
+    detail: "企业微信要扫码验证",
+    scan: {
+      kind: "verify", note: "企业微信要扫码验证", seq: 1, has_image: true, width: 464, height: 367,
+      captured_at: seen(0), since: seen(2), qr: [152, 114, 312, 272], expires_at: new Date(Date.now() + 272_000).toISOString(),
+    },
+  }),
   agent("客服电脑3", "zt-ops", "中台运维", TEAMS[2], true, { account_source: "admin" }),
 ];
+
+/** 演示用的「企业微信扫码验证」画面：照真画面的样子画一张，二维码是随机方块（扫不出东西） */
+const scanImages = new Map<number, string>();
+function demoScanImage(seq: number): string {
+  const hit = scanImages.get(seq);
+  if (hit) return hit;
+  const c = document.createElement("canvas");
+  c.width = 464;
+  c.height = 367;
+  const g = c.getContext("2d")!;
+  const bg = g.createLinearGradient(0, 0, 464, 367);
+  bg.addColorStop(0, "#f3f5f9");
+  bg.addColorStop(1, "#eef1f6");
+  g.fillStyle = bg;
+  g.fillRect(0, 0, 464, 367);
+  g.textAlign = "center";
+  g.fillStyle = "#1f2329";
+  g.font = "bold 15px sans-serif";
+  g.fillText("当前设备环境异常，需通过手机企业微信扫码进行安全验证", 232, 50);
+  g.font = "13px sans-serif";
+  g.textAlign = "left";
+  const count = "04:32 ";
+  const rest = "内未完成安全验证，将自动退出登录，再次登录后仍需验证";
+  const start = 232 - (g.measureText(count).width + g.measureText(rest).width) / 2;
+  g.fillStyle = "#3b7cff";
+  g.fillText(count, start, 77);
+  g.fillStyle = "#646a73";
+  g.fillText(rest, start + g.measureText(count).width, 77);
+  g.textAlign = "center";
+  g.fillStyle = "#fff";
+  g.beginPath();
+  g.roundRect(152, 114, 160, 158, 8);
+  g.fill();
+  // 29×29 的随机方块，三个角放定位块，看着像二维码
+  const n = 29;
+  const size = 4.6;
+  const x0 = 165;
+  const y0 = 126;
+  let seed = 7 + seq * 131;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  g.fillStyle = "#111";
+  const finder = (r: number, col: number) => r < 7 && col < 7;
+  for (let r = 0; r < n; r++)
+    for (let col = 0; col < n; col++) {
+      const inFinder = finder(r, col) || finder(r, n - 1 - col) || finder(n - 1 - r, col);
+      if (inFinder) {
+        const rr = Math.min(r, n - 1 - r) < 7 ? (r < 7 ? r : n - 1 - r) : r;
+        const cc = col < 7 ? col : n - 1 - col;
+        const ring = Math.max(Math.abs(rr - 3), Math.abs(cc - 3));
+        if (ring === 3 || ring <= 1) g.fillRect(x0 + col * size, y0 + r * size, size, size);
+      } else if (rand() < 0.48) g.fillRect(x0 + col * size, y0 + r * size, size, size);
+    }
+  g.fillStyle = "#f0f1f3";
+  g.beginPath();
+  g.roundRect(183, 305, 96, 32, 4);
+  g.fill();
+  g.fillStyle = "#1f2329";
+  g.font = "14px sans-serif";
+  g.fillText("退出登录", 231, 326);
+  const url = c.toDataURL("image/png");
+  scanImages.set(seq, url);
+  return url;
+}
+
+/** 演示：发送程序每几秒传一次新画面 */
+function agentsNow(): SendAgent[] {
+  for (const a of AGENTS) if (a.scan) a.scan = { ...a.scan, captured_at: seen(0.03) };
+  return AGENTS;
+}
 const SEND_ACCOUNTS = [
   { account_id: "bi-support", name: "BI技术支持", last_seen: seen(3) },
   { account_id: "zt-support", name: "中台技术支持", last_seen: seen(50) },
@@ -1153,7 +1230,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return {
       enabled: true,
       ready: AGENTS.some((a) => a.ready),
-      agents: AGENTS.filter((a) => a.online),
+      agents: agentsNow().filter((a) => a.online),
       feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "mixed", mode_note: `${FEISHU_BOT}实时收消息；平台-小帆和七鱼并行，每十几秒读一次` },
       dingtalk: {
         enabled: true,
@@ -1194,7 +1271,15 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     dingtalkLogin = { state: "idle", url: null, code: null, started_at: null, error: null };
     return { ok: true };
   }
-  if (path === "send/agents") return AGENTS;
+  if (path === "send/agents") return agentsNow();
+  // 演示：「刷新二维码」换一张；「打开企业微信」、点画面上的按钮只是收下
+  const scanAction = path.match(/^send\/agents\/(.+)\/scan\/(refresh|click|open)$/);
+  if (scanAction) {
+    const a = AGENTS.find((x) => x.agent_id === decodeURIComponent(scanAction[1]));
+    if (a?.scan && scanAction[2] === "refresh")
+      a.scan = { ...a.scan, seq: a.scan.seq + 1, captured_at: seen(0), expires_at: new Date(Date.now() + 300_000).toISOString() };
+    return { queued: true };
+  }
   if (path === "send/accounts") return SEND_ACCOUNTS;
   if (path === "send/route" && method === "GET") return routeOf(query.get("group_id") ?? "");
   if (path === "send/route" && method === "PUT") {
@@ -1650,10 +1735,13 @@ export function installMock() {
       const data = files.get(img.getAttribute("src")!.split("/api/attachments/")[1].split("?")[0]);
       if (data) img.src = data;
     });
+    root.querySelectorAll<HTMLImageElement>('img[src*="/scan/image"]').forEach((img) => {
+      img.src = demoScanImage(Number(new URL(img.src, location.href).searchParams.get("seq")) || 1);
+    });
     root.querySelectorAll<HTMLAnchorElement>('a[href*="/api/attachments/"]').forEach((a) => {
       const data = files.get(a.getAttribute("href")!.split("/api/attachments/")[1].split("?")[0]);
       if (data) a.href = data;
     });
   };
-  new MutationObserver(() => patch(document)).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(() => patch(document)).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
 }

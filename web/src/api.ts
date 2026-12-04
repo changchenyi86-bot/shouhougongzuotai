@@ -198,7 +198,41 @@ export interface SendAgent {
   /** 在线且企业微信已登录 */
   ready?: boolean;
   created_at?: string | null;
+  /** 企业微信要扫码（弹出安全验证、退出了登录）时发送程序传上来的画面的情况；画面本身只有管理员能看 */
+  scan?: AgentScan | null;
+  /** 发送程序会传扫码画面、会照做「刷新二维码」等（0.9.0 起） */
+  can_scan?: boolean;
 }
+
+/** 发送电脑上企业微信要扫码的情况 */
+export interface AgentScan {
+  /** login 要扫码登录；verify 弹出了扫码安全验证；screen 没登录、画面上没认出二维码；not_running 企业微信没有运行 */
+  kind: "login" | "verify" | "screen" | "not_running";
+  note: string;
+  /** 画面编号：换了画面就变 */
+  seq: number;
+  has_image: boolean;
+  width: number;
+  height: number;
+  captured_at: string;
+  /** 这一次要扫码从什么时候开始 */
+  since: string;
+  /** 二维码在画面里的位置：左、上、右、下 */
+  qr: number[] | null;
+  /** 验证窗口上的倒计时到点的时间（到点企业微信自动退出登录） */
+  expires_at: string | null;
+}
+
+/** 要扫码、没登录：这台现在发不了 */
+export const scanBlocking = (s: AgentScan | null | undefined) => !!s && s.kind !== "not_running";
+export const scanImageUrl = (agent_id: string, seq: number) =>
+  `/api/send/agents/${encodeURIComponent(agent_id)}/scan/image?seq=${seq}`;
+export const refreshScan = (agent_id: string) =>
+  post<{ queued: boolean }>(`/api/send/agents/${encodeURIComponent(agent_id)}/scan/refresh`);
+export const clickScan = (agent_id: string, seq: number, x: number, y: number) =>
+  post<{ queued: boolean }>(`/api/send/agents/${encodeURIComponent(agent_id)}/scan/click`, { seq, x, y });
+export const openWecom = (agent_id: string) =>
+  post<{ queued: boolean }>(`/api/send/agents/${encodeURIComponent(agent_id)}/scan/open`);
 
 export const agentLabel = (a: Pick<SendAgent, "agent_id" | "label">) => a.label || a.agent_id;
 

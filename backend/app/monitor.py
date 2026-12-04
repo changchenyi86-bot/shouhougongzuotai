@@ -71,6 +71,9 @@ class Item:
     detail: str | None = None
     since: datetime | None = None  # 出问题的真实开始时间（知道的话），比第一次看到更准
     after: float | None = None  # 这一项单独的「持续多久才报」（分钟），不填用设置里的
+    # 卡片按钮打开哪里、按钮上写什么。不填用告警页（#team/alerts）。比如要扫码的发送电脑直接打开工作台的二维码
+    url: str | None = None
+    link_text: str | None = None
 
 
 def _clock(dt: datetime | None) -> str:
@@ -144,12 +147,38 @@ def check_wecom(session: Session) -> list[Item]:
             seen = _aware(agent.last_seen)
             items.append(Item(key, "企业微信", name, "bad", f"离线：发送程序 {_clock(seen)} 之后没再连上工作台（电脑关了、断网或发送程序没开）",
                               since=seen + timedelta(seconds=settings.send_agent_offline_seconds)))
+        elif scan := _scan_item(agent, key, name):
+            items.append(scan)
         elif not agent.wecom_ready:
             items.append(Item(key, "企业微信", name, "bad", f"在线但企业微信没就绪：{_short(agent.detail or '企业微信现在操作不了')}",
                               since=_aware(agent.unready_since)))
         else:
             items.append(Item(key, "企业微信", name, "ok"))
     return items
+
+
+def scan_link(agent_id: str) -> str:
+    from urllib.parse import quote
+
+    base = settings.site_url
+    return f"{base}/#team/scan/{quote(agent_id, safe='')}" if base.startswith("https://") else ""
+
+
+def _scan_item(agent, key: str, name: str) -> Item | None:
+    """企业微信要扫码（被踢下线要重新登录、弹出扫码验证）：不等几分钟，下一轮就报，按钮直接打开工作台的二维码。
+    卡片里只有链接，二维码本身不发出去。"""
+    from app import wecom_scan
+
+    scan = wecom_scan.summary(agent.agent_id)
+    if scan is None or scan["kind"] not in ("login", "verify", "screen"):
+        return None
+    who = f"用「{agent.account_name}」的手机企业微信扫" if agent.account_name else "用这个号的手机企业微信扫"
+    what = {"login": f"企业微信要扫码登录（被踢下线或登录过期），打开工作台看二维码，{who}",
+            "verify": f"企业微信弹出了扫码验证，打开工作台看二维码，{who}",
+            "screen": "企业微信没登录，打开工作台看发送电脑上的画面（可以在截图上点按钮）"}[scan["kind"]]
+    url = scan_link(agent.agent_id)
+    return Item(key, "企业微信", name, "bad", what, since=_aware(scan["since"]), after=0,
+                url=url or None, link_text="打开工作台扫码" if url else None)
 
 
 def _wecom_quiet(session: Session, archive: Item) -> Item:
@@ -630,8 +659,9 @@ def compose(notices: list[Notice], after: float, repeat: float) -> tuple[str, st
     return title, "\n".join(lines), "\n".join(plain) + "\n" + footer
 
 
-def deliver(session: Session, kind: str, title: str, body: str, plain: str, keys: list[str], footer: str) -> AlertEvent:
-    """发给每个接收人，记一条告警记录。至少一个人收到算成功。"""
+def deliver(session: Session, kind: str, title: str, body: str, plain: str, keys: list[str], footer: str,
+            url: str | None = None, link_text: str | None = None) -> AlertEvent:
+    """发给每个接收人，记一条告警记录。至少一个人收到算成功。url / link_text：卡片按钮换成别的链接（不填打开告警页）。"""
     to = receivers(session)
     errors, sent = [], 0
     if not popo.ready():
@@ -639,11 +669,12 @@ def deliver(session: Session, kind: str, title: str, body: str, plain: str, keys
     elif not to:
         errors.append("还没设接收人")
     else:
-        url = link()
+        if not url:
+            url, link_text = link(), None
         for email in to:
             try:
                 popo.send(email, title=title, body=body, footer=footer, plain=plain, last=title,
-                          url=url, link_text="打开工作台看各通道状态" if url else "", prefix="alert")
+                          url=url, link_text=(link_text or "打开工作台看各通道状态") if url else "", prefix="alert")
                 sent += 1
             except popo.PopoError as exc:
                 errors.append(f"{email}：{exc}")
@@ -678,6 +709,7 @@ def _run(session: Session) -> list[Notice]:
     after = after_minutes(session)
     notices: list[Notice] = []
     seen = set()
+    by_key = {item.key: item for item in items}
     for item in items:
         seen.add(item.key)
         row = states.get(item.key)
@@ -727,7 +759,11 @@ def _run(session: Session) -> list[Notice]:
         kind = "problem" if "problem" in kinds else "repeat" if "repeat" in kinds else "recovery"
         title, body, plain = compose(notices, after, repeat_minutes(session))
         footer = plain.rsplit("\n", 1)[-1]
-        event = deliver(session, kind, title, body, plain, [n.state.key for n in notices], footer)
+        # 这一轮有要扫码这类自带链接的项（还没恢复的），卡片按钮就打开它
+        linked = [by_key[n.state.key] for n in notices if n.kind != "recovery" and n.state.key in by_key
+                  and by_key[n.state.key].url]
+        event = deliver(session, kind, title, body, plain, [n.state.key for n in notices], footer,
+                        url=linked[0].url if linked else None, link_text=linked[0].link_text if linked else None)
         for n in notices:
             if n.kind == "recovery":
                 continue
