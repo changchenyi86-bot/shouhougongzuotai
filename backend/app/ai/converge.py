@@ -4,6 +4,7 @@
 （超过一轮的时间窗口就成了新的一轮，顶部「待回复」会有好几项）。前面那几轮如果是同一件事接着说、
 客户自己内部在聊、已经被后面的话解决或盖过，就并到最新一轮（status=merged，merged_into=最新一轮，
 fold_note 记 AI 的理由）；确实还有别的问题没人回的才留着。大多数时候只剩最新一项。
+前几天的待回复（客户今天又说了新的）按过时直接并，不问 AI；只有今天的几轮才让 AI 判断。
 
 - 红数字不变：并进去的消息照样算在最新一轮里，我方一回一起清零；
 - 并错了，聊天记录里点「要回复」改回（reopened_by 记下，之后不再并它）；
@@ -12,6 +13,7 @@ fold_note 记 AI 的理由）；确实还有别的问题没人回的才留着。
 
 import logging
 import uuid
+from datetime import timedelta, timezone
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
@@ -26,6 +28,8 @@ from app.models import Message, Suggestion, SuggestionStatus as S, SyncCursor
 log = logging.getLogger(__name__)
 
 BACKFILL_KEY = "converge_backfill"
+BEIJING = timezone(timedelta(hours=8))
+STALE_NOTE = "前几天的待回复，客户今天又说了新的，按过时并到最新一条"
 HISTORY_LIMIT = 80  # 带给 AI 的群聊记录条数上限
 
 
@@ -143,32 +147,43 @@ def _locked(session: Session, sid: uuid.UUID) -> Suggestion | None:
                            .execution_options(populate_existing=True)).scalar_one_or_none()
 
 
+def _day(session: Session, s: Suggestion):
+    """这一轮最后一句话是北京时间哪天说的（建议挂在一轮的最后一条消息上）。"""
+    at = session.get(Message, s.message_id).sent_at
+    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(BEIJING).date()
+
+
 def _check(session: Session, channel, group_id: str) -> int:
     leads = _open(session, channel, group_id)
     if len(leads) < 2 or any(s.status == S.GENERATING for s in leads):
         return 0  # 还在生成的那一轮生成完会再来一次
     if not any(_foldable(s) for s in leads[:-1]):
         return 0
-    ids = [s.id for s in leads]
-    prompt = _prompt(session, leads)
-    scope = usage.for_message(session.get(Message, leads[-1].message_id))
-    session.rollback()  # 等模型时不占着事务
-    with usage.scope(**scope):
-        result, _ = get_provider().generate(SYSTEM, prompt, Convergence)
-    verdict = {r.round: r for r in result.rounds}
+    # 前几天的：客户今天又说了新的，按过时直接并；今天的几轮才让 AI 看还有没有别的问题没人回
+    today = _day(session, leads[-1])
+    stale = [s.id for s in leads[:-1] if _day(session, s) < today]
+    recent = [s for s in leads if s.id not in stale]
+    ids = [s.id for s in recent]
+    verdict: dict[int, RoundCheck] = {}
+    if any(_foldable(s) for s in recent[:-1]):
+        prompt = _prompt(session, recent)
+        scope = usage.for_message(session.get(Message, recent[-1].message_id))
+        session.rollback()  # 等模型时不占着事务
+        with usage.scope(**scope):
+            result, _ = get_provider().generate(SYSTEM, prompt, Convergence)
+        verdict = {r.round: r for r in result.rounds}
     target = _locked(session, ids[-1])
     if target is None or target.status not in (S.READY, S.FAILED):
         session.rollback()
         return 0
+    plan = [(sid, STALE_NOTE) for sid in stale]
+    plan += [(sid, verdict[n].reason) for n, sid in enumerate(ids[:-1], 1) if n in verdict and not verdict[n].keep]
     folded = 0
-    for n, sid in enumerate(ids[:-1], 1):
-        r = verdict.get(n)
-        if r is None or r.keep:
-            continue
+    for sid, reason in plan:
         row = _locked(session, sid)
         if row is None or not _foldable(row):  # 判断期间有人处理了
             continue
-        fold(session, row, target, r.reason)
+        fold(session, row, target, reason)
         folded += 1
     session.commit()
     if folded:
