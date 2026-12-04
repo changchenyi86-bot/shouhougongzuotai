@@ -259,6 +259,13 @@ class Dws:
                 'conversation_id': field(obj, 'openConversationId', 'open_conversation_id', 'conversation_id'),
                 'error': field(obj, 'reason', 'errorMsg', 'error_msg')}
 
+    def edit_text(self, cid, message_id, text, at_ids):
+        """直接改本账号发出的一条文字消息（Markdown），群里原消息就地改掉，不是撤回重发。"""
+        args = ['chat', 'message', 'edit', '--conversation-id', cid, '--message-id', message_id, '--text', text]
+        if at_ids:
+            args += ['--at-open-dingtalk-ids', ','.join(at_ids)]
+        return self.run(args + ['--format', 'json'])
+
     def recall(self, cid, message_id):
         return self.run(['chat', 'message', 'recall', '--conversation-id', cid, '--msg-id', message_id, '--format', 'json'])
 

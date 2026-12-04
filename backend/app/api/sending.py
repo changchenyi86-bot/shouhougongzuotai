@@ -22,7 +22,7 @@ from app.schemas import (
     AgentClaimOut,
     AgentQuote,
     AgentHeartbeatIn,
-    AgentOut, AgentPatch, RouteIn, ResendIn,
+    AgentOut, AgentPatch, RouteIn, ResendIn, EditSentIn,
     AgentRecall,
     AgentRecallResultIn,
     AgentResultIn,
@@ -259,7 +259,14 @@ def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None
         quote=QuoteOut(**brief) if (brief := quotes.brief(session.get(Message, task.quote_message_id)
                                                           if task.quote_message_id else None)) else None,
         quote_mode=task.quote_mode,
+        can_edit=task.channel == Channel.DINGTALK and _dingtalk_edit_block(task) is None,
+        edited_at=task.edited_at, edited_by=task.edited_by,
     )
+
+
+def _dingtalk_edit_block(task: SendTask) -> str | None:
+    from app.channels.dingtalk.sending import edit_block
+    return edit_block(task)
 
 
 def _task(session: Session, task_id: uuid.UUID, staff: Staff) -> SendTask:
@@ -311,6 +318,32 @@ def recall_task(task_id: uuid.UUID, staff: Staff = Depends(current_staff),
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     session.commit()
     send_queue.kick_recall(task)
+    return task_out(session, task)
+
+
+@router.post("/send-tasks/{task_id}/edit", response_model=SendTaskOut)
+def edit_task(task_id: uuid.UUID, body: EditSentIn, staff: Staff = Depends(current_staff),
+              session: Session = Depends(get_session)) -> SendTaskOut:
+    """直接改已发出的钉钉文字消息（钉钉的「重新编辑」）：群里那条就地改掉，不撤回重发。只有发这条的人和管理员能改。"""
+    from app import mentions
+    from app.channels.dingtalk import sending as dingtalk_sending
+
+    task = _task(session, task_id, staff)
+    if not send_queue.can_recall(staff, task):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"只有发这条的人（{task.created_by or '未知'}）或管理员能修改")
+    if task.channel != Channel.DINGTALK:
+        raise HTTPException(status.HTTP_409_CONFLICT, "目前只有钉钉消息能直接修改，其他渠道请撤回后重新编辑")
+    content = body.content.strip()
+    try:
+        at = mentions.check(task.channel, content, body.mentions)
+    except mentions.MentionError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    try:
+        dingtalk_sending.edit(session, task, content, at, staff.name)
+    except (send_queue.ReportConflict, send_queue.SendRejected) as exc:
+        session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    session.commit()
     return task_out(session, task)
 
 

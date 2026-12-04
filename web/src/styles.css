@@ -1169,6 +1169,22 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 /* 本组的号发不了、要改用别组的号：用提醒色，和平常的确认条区分开 */
 .confirm-send.alt { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 28%, transparent); }
 .confirm-send.alt .confirm-warn { display: block; margin-top: 2px; color: var(--warn); }
+/* 直接改已发出的消息（钉钉「重新编辑」） */
+.confirm-send.edit-sent { flex-direction: column; align-items: stretch; padding: 10px 12px; }
+.confirm-send.edit-sent textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  font: inherit;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.confirm-send.edit-sent .confirm-note { color: var(--text-2); }
+.edit-sent-actions { display: flex; gap: 8px; }
 /* 发送前的提醒（不拦着发）：@ 的人群里有同名的 */
 .composer-warn { margin: 8px 0 0; font-size: 12.5px; color: var(--warn); }
 

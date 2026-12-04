@@ -12,7 +12,7 @@ from app.channels.dingtalk import listener
 from app.channels.dingtalk.directory import directory
 from app.channels.dingtalk.dws import client, DwsError
 from app.config import settings
-from app.models import Attachment, Channel, DingTalkChat, Message, MessageType, SendStatus, SendTask
+from app.models import Attachment, Channel, DingTalkChat, Message, MessageType, SendStatus, SendTask, Suggestion
 
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='dingtalk-send')
 
@@ -113,22 +113,7 @@ def send(task_id):
             me = self_info(session)
             parts = []
             if task.content.strip():
-                text, at_ids, warnings = task.content, [], []
-                # @ 要用 openDingTalkId：在群里发过言的人用消息里的发言人编号；成员名单里带 openDingtalkId 的也行。
-                # 只有 memberDingtalkId 的不能拿来 @（12-02 实测），这些人按普通文字发、提示没提醒到
-                spoke = set(session.scalars(select(Message.sender_id).where(
-                    Message.channel == Channel.DINGTALK, Message.group_id == task.group_id).distinct())) if task.mentions else set()
-                try:
-                    members = directory.members(task.group_id) if task.mentions else {}
-                except Exception:
-                    members = {}
-                for mention in task.mentions or []:
-                    name, user_id = mention.get('name', ''), mention.get('user_id') or mention.get('open_dingtalk_id')
-                    if not user_id or (user_id not in spoke and not (members.get(user_id) or {}).get('open')):
-                        warnings.append(f'未能提醒 {name}')
-                    else:
-                        text = text.replace('@' + name, f'<@{user_id}>', 1)
-                        at_ids.append(user_id)
+                text, at_ids, warnings = _with_mentions(session, task.group_id, task.content, task.mentions)
                 task.warning = '；'.join(warnings) or None
                 parts.append(('文字', text, at_ids, None))
             quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
@@ -167,6 +152,76 @@ def send(task_id):
             task.status, task.finished_at, task.error = SendStatus.FAILED, send_queue._now(), str(exc)
         send_queue._sync(session, task)
         session.commit()
+
+
+def _with_mentions(session, group_id, content, mentions):
+    """把「@名字」换成钉钉的 <@编号>，返回 (正文, 要 @ 的编号, 没 @ 上的提示)。
+
+    @ 要用 openDingTalkId：在群里发过言的人用消息里的发言人编号；成员名单里带 openDingtalkId 的也行。
+    只有 memberDingtalkId 的不能拿来 @（12-02 实测），这些人按普通文字发、提示没提醒到。
+    """
+    text, at_ids, warnings = content, [], []
+    if not mentions:
+        return text, at_ids, warnings
+    spoke = set(session.scalars(select(Message.sender_id).where(
+        Message.channel == Channel.DINGTALK, Message.group_id == group_id).distinct()))
+    try:
+        members = directory.members(group_id)
+    except Exception:
+        members = {}
+    for mention in mentions:
+        name, user_id = mention.get('name', ''), mention.get('user_id') or mention.get('open_dingtalk_id')
+        if not user_id or (user_id not in spoke and not (members.get(user_id) or {}).get('open')):
+            warnings.append(f'未能提醒 {name}')
+        else:
+            text = text.replace('@' + name, f'<@{user_id}>', 1)
+            at_ids.append(user_id)
+    return text, at_ids, warnings
+
+
+def edit_block(task):
+    """这条能不能在钉钉里直接改（「重新编辑」）：能改返回 None，不能改返回原因。
+
+    只能改本账号发的 Markdown 文字消息（dws chat message edit）；引用回复按纯文本发的、图片文件都改不了。
+    """
+    if task.channel != Channel.DINGTALK or task.status != SendStatus.SENT:
+        return '只有已发到钉钉群的消息能修改'
+    if task.recall_status in ('queued', 'recalling', 'recalled', 'partial'):
+        return '已撤回或正在撤回的消息不能修改'
+    if not task.content.strip():
+        return '这条没有文字，图片和文件改不了'
+    if task.quote_mode == 'native':
+        return '钉钉的引用回复改不了，可以撤回后重新编辑'
+    text_id = (task.external_ids or [None])[0]
+    if not text_id or text_id.startswith('task:'):
+        return '还没确认这条在钉钉里的编号，改不了'
+    return None
+
+
+def edit(session, task, content, mentions, staff_name):
+    """直接改群里那条文字消息，改完同步发送记录和聊天记录。调用方负责 commit。"""
+    reason = edit_block(task)
+    if reason:
+        raise send_queue.ReportConflict(reason)
+    if not settings.dingtalk_enabled or not listener.status()['logged_in']:
+        raise send_queue.SendRejected('钉钉账号没登录，改不了')
+    text, at_ids, warnings = _with_mentions(session, task.group_id, content, mentions)
+    message_id = task.external_ids[0]
+    try:
+        client.edit_text(task.group_id, message_id, _markdown(text), at_ids)
+    except DwsError as exc:
+        raise send_queue.ReportConflict(f'钉钉没改成：{exc.message[:200]}') from exc
+    task.content, task.mentions = content, mentions or None
+    task.warning = '；'.join(warnings) or None
+    task.edited_at, task.edited_by = send_queue._now(), staff_name
+    msg = session.scalar(select(Message).where(Message.channel == Channel.DINGTALK, Message.external_id == message_id))
+    if msg is not None:
+        msg.content = send_queue.sent_text(session, task)
+        msg.raw = {**(msg.raw or {}), 'edited_at': task.edited_at.isoformat(), 'edited_by': staff_name}
+    if task.suggestion_id:
+        sug = session.get(Suggestion, task.suggestion_id)
+        if sug is not None and sug.final_content is not None:
+            sug.final_content = content
 
 
 def _markdown(text):
