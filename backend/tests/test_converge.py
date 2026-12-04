@@ -1,11 +1,23 @@
 """待回复收敛：群里攒了好几轮待回复时，AI 把同一件事、客户内部讨论、过时的几轮并到最新一轮。"""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from app.ai import converge
 from app.ai.converge import Convergence, RoundCheck
 from app.config import settings
-from tests.test_answered import _items, _msg, _pending
+from tests.test_answered import CUSTOMER, _items, _pending
+
+T0 = datetime(2026, 12, 1, 1, 0, tzinfo=timezone.utc)  # 北京时间 09:00，几轮都在同一天
+
+
+def _msg(client, n, sender=CUSTOMER, name="张三", group="wrA", minutes=0):
+    r = client.post("/api/messages", json={
+        "channel": "wecom", "external_id": f"{group}-{n}", "group_id": group, "group_name": "客户A群",
+        "is_external_group": True, "sender_id": sender, "sender_name": name, "content": f"第{n}条",
+        "sent_at": (T0 + timedelta(minutes=minutes)).isoformat()})
+    assert r.status_code == 201, r.text
 
 
 @pytest.fixture(autouse=True)
@@ -131,3 +143,20 @@ def test_history_keeps_start_and_recent_when_long(client, fake_llm, monkeypatch)
     prompt = fake_llm.generated[-1][1]
     assert "中间的聊天省略" in prompt and "第1条" in prompt and "第99条" in prompt
     assert _open(client) == ["第99条"]
+
+
+def test_previous_days_fold_as_stale_without_asking(client, fake_llm):
+    _msg(client, 1, minutes=-24 * 60)  # 昨天问的，没人回
+    calls = len(fake_llm.generated)
+    _msg(client, 2, minutes=0)  # 今天客户又说了新的
+    assert not any(schema is Convergence for schema, _ in fake_llm.generated[calls:])  # 不用问 AI
+    assert _open(client) == ["第2条"]
+    assert _sug(client, "第1条")["fold_note"] == converge.STALE_NOTE
+    assert _pending(client) == 2
+
+    # 今天再来一轮：只拿今天的两轮问 AI，编号从今天的算起
+    _verdict(fake_llm, True)
+    _msg(client, 3, minutes=40)
+    prompt = fake_llm.generated[-1][1]
+    assert "第 2 轮（最新一轮，保留）" in prompt and "第 3 轮" not in prompt
+    assert _open(client) == ["第2条", "第3条"]
