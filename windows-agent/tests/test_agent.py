@@ -549,3 +549,38 @@ def test_runner_routes_single_and_suppresses_mentions():
     runner.step()
     assert driver.singles == [True] and driver.mentions == [[]]
     assert driver.recall_singles == [True]
+
+
+def test_big_file_still_locked_after_send_is_reported(monkeypatch, tmp_path):
+    """发出大文件后企业微信还开着它、临时目录删不掉：照样回报已发出，不能抛异常让发送程序退出（12-04 60.8MB 实测）。"""
+    import os
+    import shutil
+
+    from wecom_agent import runner as runner_mod
+
+    monkeypatch.setattr(runner_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(runner_mod.tempfile, "tempdir", str(tmp_path))
+    real_rmtree = shutil.rmtree
+
+    def locked(path, ignore_errors=False, **kw):
+        if not ignore_errors:
+            raise PermissionError(32, "另一个程序正在使用此文件，进程无法访问。")
+        if str(path).startswith(str(tmp_path / runner_mod.WORKDIR_PREFIX)) and "old" not in str(path):
+            return None  # 删不掉，先留着
+        return real_rmtree(path, ignore_errors=True)
+
+    monkeypatch.setattr(runner_mod.shutil, "rmtree", locked)
+    old = tmp_path / (runner_mod.WORKDIR_PREFIX + "old")
+    old.mkdir()
+    os.utime(old, (0, 0))  # 一小时以前留下的：下次发送前清掉
+
+    server, driver = FakeServer(), FakeDriver()
+    server.tasks = [Task("t1", "群A", "手册", [Attachment("a1", "用户手册.docx")])]
+    runner, clock = _runner(server, driver)
+    assert runner.step() == 0
+    assert driver.sent == [("群A", "手册", ["用户手册.docx"])]
+    clock.t += 5
+    runner.step()
+    assert server.reports == [("t1", True, None)]
+    assert not old.exists()
+    assert [p.name.startswith(runner_mod.WORKDIR_PREFIX) for p in tmp_path.iterdir()] == [True]

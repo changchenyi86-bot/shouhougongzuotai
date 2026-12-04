@@ -6,10 +6,13 @@
 import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
 
 from app import attachments, db
 from app.config import settings
-from app.models import Message, MessageType
+from app.models import Attachment, Message, MessageType
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +40,22 @@ def submit(message_id: uuid.UUID) -> None:
     _executor.submit(fetch, message_id)
 
 
+def _own_upload(session, msg: Message, name: str, size: int) -> Attachment | None:
+    """我们自己从工作台发出的文件：工作台里已经有这份，直接用，不再从会话存档下载。
+
+    大文件（比如 60MB 的手册）超过下载上限，存档那条会显示「超过 20MB 未下载」，和工作台发出的合成一条后就看不到文件了。
+    只认本企业员工发的、文件名和大小都一样、两天内在工作台上传的文件；图片在企业微信里会被重新压缩，大小对不上，照常下载。
+    """
+    from app.channels.wecom.archive import sender_kind
+
+    if msg.msg_type == MessageType.IMAGE or not size or sender_kind(msg.sender_id) != "internal":
+        return None
+    since = datetime.now(timezone.utc) - timedelta(days=2)
+    return session.scalar(select(Attachment).where(
+        Attachment.source == "upload", Attachment.filename == attachments.clean_name(name), Attachment.size == size,
+        Attachment.created_at >= since).order_by(Attachment.created_at.desc()).limit(1))
+
+
 def fetch(message_id: uuid.UUID) -> bool:
     """下载一条消息的图片或文件。返回是否成功。"""
     from app.channels.wecom.archive import get_syncer
@@ -51,6 +70,11 @@ def fetch(message_id: uuid.UUID) -> bool:
             session.commit()
             return False
         sdkfileid, name, size = info
+        own = _own_upload(session, msg, name, size)
+        if own is not None:
+            msg.attachment_id, msg.media_error = own.id, None
+            session.commit()
+            return True
         video = msg.msg_type == MessageType.VIDEO
         limit = attachments.max_bytes(video)
         if size > limit:
