@@ -1083,6 +1083,25 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "updates") return { version: "demo" };
 
+  // 新消息提醒：演示里切到别的标签页后，每 8 秒「来」一条分给我的客户消息
+  if (path === "alerts") {
+    const now = Date.now();
+    const after = query.get("after");
+    const items = [];
+    if (after) {
+      const DEMO_ALERTS = [
+        { channel: "wecom", group_id: "g1", group_name: "银行客户-有数项目群", sender_name: "王经理", preview: "报表导出一直转圈，麻烦帮忙看下" },
+        { channel: "feishu", group_id: "g3", group_name: "零售客户-有数运维群", sender_name: "李工", preview: "数据集同步失败了，日志里报超时" },
+        { channel: "wecom", group_id: "g1", group_name: "银行客户-有数项目群", sender_name: "王经理", preview: "我们这边比较急，下午要给领导看" },
+      ];
+      for (let t = Math.ceil(new Date(after).getTime() / 8000) * 8000; t <= now; t += 8000) {
+        const a = DEMO_ALERTS[(t / 8000) % DEMO_ALERTS.length];
+        items.unshift({ id: `alert-${t}`, kind: "message", at: new Date(t).toISOString(), ...a });
+      }
+    }
+    return { now: new Date(now).toISOString(), items: items.slice(0, 50) };
+  }
+
   if (path === "send/status")
     return {
       enabled: true,

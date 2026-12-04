@@ -12,6 +12,7 @@ import { fetchTicketSummary } from "./tickets/api";
 import OpsHub from "./ops/OpsHub";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
 import UserMenu from "./UserMenu";
+import { DesktopAsk, useNewMessageAlerts } from "./NewMessageAlerts";
 
 // 线条图标（24×24 视图，描边绘制）
 const ICONS: Record<string, string> = {
@@ -176,6 +177,9 @@ export default function App() {
     setPage("会话");
   }, [setPage]);
 
+  // 工作台不在眼前时，分给我的会话来了新消息：标签页标题和图标上显示数字，可选桌面通知、提示音
+  useNewMessageAlerts(auth === "in", openChat);
+
   const loadSendState = useCallback(() => {
     fetchSendState()
       .then(setSendState)
@@ -296,6 +300,7 @@ export default function App() {
             />
           </div>
         </header>
+        {current === "会话" && <DesktopAsk admin={admin} notify={notify} />}
         {/* 会话页切走时保留（选中的群、正在写的回复都还在） */}
         <div className={`page ${current === "会话" ? "" : "hidden"}`}>
           <Conversations

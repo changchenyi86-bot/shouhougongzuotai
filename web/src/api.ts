@@ -555,6 +555,22 @@ export type GroupView = "todo" | "unassigned" | "all";
 /** 工作台有没有新变化（新消息、AI 建议、会话分配），版本号变了再去刷新列表和聊天记录 */
 export const fetchUpdates = () => call<{ version: string }>("/api/updates");
 
+/** 新消息提醒的一条：分给我的会话里客户的新消息、新转给我的会话；管理员另有等他分配的会话里的新消息 */
+export interface AlertItem {
+  id: string;
+  kind: "message" | "assigned" | "unassigned";
+  channel: Channel;
+  group_id: string;
+  group_name: string | null;
+  sender_name: string | null;
+  preview: string;
+  at: string;
+}
+
+/** 不带 after 只拿现在的时间作起点；带上次的 now 拿这之后要提醒的 */
+export const fetchAlerts = (after?: string) =>
+  call<{ now: string; items: AlertItem[] }>(`/api/alerts${after ? `?${new URLSearchParams({ after })}` : ""}`);
+
 export function fetchGroups(view: GroupView = "all"): Promise<Group[]> {
   return call(`/api/groups?${new URLSearchParams({ view })}`);
 }
