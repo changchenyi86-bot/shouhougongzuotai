@@ -2,10 +2,13 @@
 
 字段和售后数字人卡库一致（见数字人自建实例的卡片说明）。卡片编号以 bi-verified-wb- 开头，和技术支持在
 运营看板里审核的卡区分开。有数和通用的知识写成 BI 卡；知数、数据中台暂不支持，只在工作台里用。
-写入卡库由本机的同步脚本 scripts/sync_digital_human_cards.py 完成：取这里的卡片，和服务器上最新的卡库合并后上传。
+写入卡库由后台每天定时完成（app/cards_sync.py）：取这里的卡片，和数字人正在用的卡库合并后存成新版本。
 """
 
 from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app import sensitive
 from app.models import CandidateStatus, KnowledgeCandidate
@@ -88,3 +91,25 @@ def in_library(cand: KnowledgeCandidate) -> bool:
 def needs_sync(cand: KnowledgeCandidate) -> bool:
     """卡库里的版本和工作台不一致：通过了还没写入，或写入后又停用。"""
     return in_library(cand) and cand.synced_status != to_card(cand)["status"]
+
+
+def library(session: Session) -> tuple[list[dict], int]:
+    """要放进卡库的全部工作台卡片（按审核时间排），和其中还没写入或有变化的张数。"""
+    rows = session.scalars(
+        select(KnowledgeCandidate).where(KnowledgeCandidate.status.in_([CandidateStatus.APPROVED, CandidateStatus.RETIRED]),
+                                         KnowledgeCandidate.card_id.is_not(None))
+        .order_by(KnowledgeCandidate.reviewed_at)
+    ).all()
+    keep = [c for c in rows if in_library(c)]
+    return [to_card(c) for c in keep], sum(needs_sync(c) for c in keep)
+
+
+def mark_synced(session: Session, version: str, card_ids: list[str]) -> None:
+    """卡片写进卡库后记下版本，之后不再重复写。"""
+    now = datetime.now(timezone.utc)
+    for cand in session.scalars(select(KnowledgeCandidate).where(KnowledgeCandidate.card_id.in_(card_ids))):
+        card = to_card(cand)
+        if card is None:
+            continue
+        cand.synced_version, cand.synced_status, cand.synced_at = version, card["status"], now
+    session.commit()

@@ -300,7 +300,7 @@ def list_gaps(
     return GapsOut(items=[_gap(s, m, texts, st) for s, m, st in picked], counts=counts)
 
 
-# ---------- 写入售后数字人：本机同步脚本用，凭 CARDS_SYNC_TOKEN 访问（不用登录） ----------
+# ---------- 写入售后数字人：后台每天自己同步（app/cards_sync.py）；这两个接口留给别处的同步脚本，凭 CARDS_SYNC_TOKEN 访问（不用登录） ----------
 
 
 def sync_token(authorization: str | None = Header(default=None)) -> None:
@@ -317,23 +317,12 @@ sync_router = APIRouter(prefix="/api/digital-human", dependencies=[Depends(sync_
 @sync_router.get("/cards", response_model=CardsOut)
 def digital_human_cards(session: Session = Depends(get_session)) -> CardsOut:
     """要放进售后数字人卡库的 BI 纠错卡。"""
-    rows = session.scalars(
-        select(KnowledgeCandidate).where(KnowledgeCandidate.status.in_([C.APPROVED, C.RETIRED]),
-                                         KnowledgeCandidate.card_id.is_not(None))
-        .order_by(KnowledgeCandidate.reviewed_at)
-    ).all()
-    keep = [c for c in rows if cards.in_library(c)]
-    return CardsOut(cards=[cards.to_card(c) for c in keep], unsynced=sum(cards.needs_sync(c) for c in keep))
+    found, unsynced = cards.library(session)
+    return CardsOut(cards=found, unsynced=unsynced)
 
 
 @sync_router.post("/cards/synced", response_model=CardsOut)
 def cards_synced(body: CardsSyncedIn, session: Session = Depends(get_session)) -> CardsOut:
     """同步脚本把卡片写进卡库后回报：记下版本，之后不再重复写。"""
-    now = datetime.now(timezone.utc)
-    for cand in session.scalars(select(KnowledgeCandidate).where(KnowledgeCandidate.card_id.in_(body.card_ids))):
-        card = cards.to_card(cand)
-        if card is None:
-            continue
-        cand.synced_version, cand.synced_status, cand.synced_at = body.version, card["status"], now
-    session.commit()
+    cards.mark_synced(session, body.version, body.card_ids)
     return digital_human_cards(session)
