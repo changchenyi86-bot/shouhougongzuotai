@@ -71,7 +71,8 @@ def op(monkeypatch):
 
 
 def _add(client, name, username, role="support"):
-    r = client.post("/api/staff", json={"name": name, "username": username, "password": "secret-123", "role": role})
+    # 配了单点登录就只能用网易账号登录，加成员不设密码
+    r = client.post("/api/staff", json={"name": name, "username": username, "role": role})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
@@ -266,8 +267,9 @@ def test_unbinding_signs_that_member_out(client, op):
 
 def test_support_cannot_manage_bindings(client, op):
     _add(client, "姜瑜", "jiangyu")
-    c = TestClient(app)
-    assert c.post("/api/auth/login", json={"username": "jiangyu", "password": "secret-123"}).status_code == 200
+    op.sub, op.fullname = "jiangyu", "姜瑜"
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["role"] == "support"
     assert c.get("/api/sso/accounts").status_code == 403
     assert c.put("/api/sso/accounts/jiangyu", json={"staff_id": None}).status_code == 403
 
@@ -313,3 +315,74 @@ def test_only_admin_creates_member(client, op):
     op.sub, op.fullname = "lintao09", "林涛"
     _sso_login(op)
     assert TestClient(app).post("/api/sso/accounts/lintao09/staff").status_code == 401
+
+
+# ---------- 只留网易账号登录 ----------
+
+
+def test_password_login_closed_once_sso_is_configured(client, op):
+    """配好单点登录后：登录页只有网易账号登录，账号密码登录、改密码、设密码的接口都关掉。"""
+    state = client.get("/api/auth/state").json()
+    assert state["sso_enabled"] is True and state["password_login"] is False
+    # conftest 里的管理员李四是用密码建的，密码对也登录不了，也不透露账号存不存在
+    for body in ({"username": "lisi", "password": "password123"}, {"username": "nobody", "password": "x"}):
+        r = TestClient(app).post("/api/auth/login", json=body)
+        assert r.status_code == 403 and r.json()["detail"] == "工作台只能用网易账号登录"
+    assert client.put("/api/auth/me/password", json={"old_password": "password123",
+                                                     "new_password": "another-123"}).status_code == 403
+    # 管理员加成员不用设密码；硬要设也不行
+    r = client.post("/api/staff", json={"name": "宋奔", "username": "songben", "password": "secret-123"})
+    assert r.status_code == 422 and "不用设密码" in r.json()["detail"]
+    sid = _add(client, "宋奔", "songben")
+    staff = {s["name"]: s for s in client.get("/api/staff").json()}["宋奔"]
+    assert staff["has_password"] is False
+    assert client.patch(f"/api/staff/{sid}", json={"password": "secret-123"}).status_code == 422
+    assert client.patch(f"/api/staff/{sid}", json={"name": "宋奔奔"}).status_code == 200
+    # 第一次用网易账号登录就按账号自动绑上
+    op.sub, op.fullname = "songben", "宋奔"
+    c, r = _sso_login(op)
+    assert r.headers["location"] == "/" and c.get("/api/auth/me").json()["id"] == sid
+    # 已经登录着的人不受影响（Cookie 照常用）
+    assert client.get("/api/auth/me").json()["username"] == "lisi"
+
+
+def test_emergency_switch_brings_password_login_back(client, op, monkeypatch):
+    """公司登录出故障时，服务器上打开 PASSWORD_LOGIN_ENABLED，账号密码登录、设密码都回来。"""
+    monkeypatch.setattr(settings, "password_login_enabled", True)
+    assert client.get("/api/auth/state").json()["password_login"] is True
+    assert TestClient(app).post("/api/auth/login", json={"username": "lisi", "password": "password123"}).status_code == 200
+    r = client.post("/api/staff", json={"name": "宋奔", "username": "songben", "password": "secret-123"})
+    assert r.status_code == 201 and r.json()["has_password"] is True
+    # 应急时加成员也可以不设密码（之后用网易账号登录）
+    assert client.post("/api/staff", json={"name": "姜瑜", "username": "jiangyu"}).status_code == 201
+
+
+def test_password_still_needed_without_sso(client):
+    """没配单点登录（本机开发、新装）时照旧用账号密码，加成员必须设初始密码。"""
+    assert client.get("/api/auth/state").json()["password_login"] is True
+    r = client.post("/api/staff", json={"name": "宋奔", "username": "songben"})
+    assert r.status_code == 422 and "初始密码" in r.json()["detail"]
+    assert client.post("/api/staff", json={"name": "宋奔", "username": "songben", "password": "short"}).status_code == 422
+    assert client.post("/api/staff", json={"name": "宋奔", "username": "songben",
+                                            "password": "secret-123"}).status_code == 201
+    assert TestClient(app).post("/api/auth/login", json={"username": "songben",
+                                                         "password": "secret-123"}).status_code == 200
+
+
+def test_set_password_command_for_emergencies(client, op, monkeypatch, capsys):
+    """应急命令：按工作台账号或姓名给成员设随机临时密码，打开应急开关后能用它登录。"""
+    from app import set_password
+
+    _add(client, "宋奔", "songben")
+    assert set_password.main(["宋奔"]) == 0
+    out = capsys.readouterr().out
+    password = out.split("临时密码：")[1].split()[0]
+    assert len(password) == set_password.LENGTH and "PASSWORD_LOGIN_ENABLED=true" in out  # 开关没开时提醒
+    login = {"username": "songben", "password": password}
+    assert TestClient(app).post("/api/auth/login", json=login).status_code == 403
+    monkeypatch.setattr(settings, "password_login_enabled", True)
+    assert TestClient(app).post("/api/auth/login", json=login).status_code == 200
+    assert set_password.main(["SongBen"]) == 0 and "PASSWORD_LOGIN_ENABLED" not in capsys.readouterr().out
+    assert TestClient(app).post("/api/auth/login", json=login).status_code == 401  # 换了新密码，旧的作废
+    assert set_password.main(["没有这个人"]) == 1
+    assert set_password.main([]) == 2

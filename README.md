@@ -33,7 +33,7 @@ backend/
     api/conversations.py 会话：群列表、聊天记录、在会话里发文字 / 图片 / 文件
     api/attachments.py  图片、文件上传和下载（客户发来的也会下载保存）
     api/sending.py   自动发送：发送程序心跳 / 领取 / 回报，工作台重发 / 取消 / 改为手动
-    auth.py、api/staff.py  登录（账号密码）、成员、角色（管理员 / 技术支持）、分组（BI 组 / 中台组）
+    auth.py、api/staff.py  登录（配了公司单点登录后只用网易账号，sso.py、api/sso.py）、成员、角色（管理员 / 技术支持）、分组（BI 组 / 中台组）
     routing.py       会话分流（群负责人 → 同组在线、手上会话最少的人 → 都不在线还给负责人）和可见范围
     customers.py、api/customers.py  客户档案：从售后系统、运维门户只读同步客户资料和服务记录，群对应客户，团队补充，带给 AI
     channels/        各 IM 渠道适配器（wecom 已实现：会话内容存档；dingtalk / feishu 待实现）
@@ -76,9 +76,16 @@ docker-compose.yml
 除了健康检查、登录、渠道回调和发送程序专用接口，其余接口都要先登录（浏览器 Cookie）。处理人一律记登录的人。
 
 - `GET /api/health`
-- `GET /api/auth/state`：是否还没有任何账号（第一次使用要先设管理员）
+- `GET /api/auth/state`：是否还没有任何账号（第一次使用要先设管理员）、开没开公司单点登录、能不能用账号密码登录
 - `POST /api/auth/setup`：第一次使用时设管理员账号；`POST /api/auth/login|logout`、`GET /api/auth/me`
+- `GET /api/auth/sso/login|callback`：用网易账号登录（公司单点登录）
 - `PUT /api/auth/me/status`（在线 / 离开）、`PUT /api/auth/me/password`
+
+配好公司单点登录（`SSO_CLIENT_ID`、`SSO_CLIENT_SECRET`、`SSO_REDIRECT_URI`）后只能用网易账号登录：`/api/auth/login`、
+`/api/auth/me/password` 回 403，管理员加成员、改成员也不能设密码；从 IP 等别的地址打开工作台，网页会自动换到登记的回调网址。
+发送程序、纠错卡同步等用口令访问的接口不受影响。
+应急（公司登录出故障、大家都进不去）：backend.env 加 `PASSWORD_LOGIN_ENABLED=true` 重启后台，账号密码登录回来；
+没密码的人在后端容器里跑 `python -m app.set_password <工作台账号或姓名>`，打印一个随机临时密码（只显示一次）。恢复后删掉那行再重启。
 - `GET /api/teams`、`GET /api/staff`：分组、成员；`POST /api/staff`、`PATCH /api/staff/{id}`：添加、修改成员（管理员）
 - `POST /api/messages`：写入一条已归一的消息
 - `GET /api/messages?channel=&group_id=&since=&limit=`：查询消息

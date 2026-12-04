@@ -31,7 +31,17 @@ def staff_out(s: Staff, open_count: int = 0) -> StaffOut:
 def auth_state(session: Session = Depends(get_session)) -> AuthState:
     on = settings.sso_enabled
     return AuthState(needs_setup=auth.needs_setup(session), sso_enabled=on,
-                     sso_login_url=sso.login_url() if on else None, sso_logout_url=sso.logout_url() if on else None)
+                     sso_login_url=sso.login_url() if on else None, sso_logout_url=sso.logout_url() if on else None,
+                     password_login=settings.password_login)
+
+
+SSO_ONLY = "工作台只能用网易账号登录"
+
+
+def _password_login_on() -> None:
+    """配了公司单点登录后，账号密码登录、改密码、设密码都关掉（应急开关 PASSWORD_LOGIN_ENABLED 打开时除外）。"""
+    if not settings.password_login:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, SSO_ONLY)
 
 
 @router.post("/auth/setup", response_model=StaffOut, status_code=status.HTTP_201_CREATED)
@@ -48,7 +58,7 @@ def setup(body: SetupIn, response: Response, session: Session = Depends(get_sess
     return staff_out(staff)
 
 
-@router.post("/auth/login", response_model=StaffOut)
+@router.post("/auth/login", response_model=StaffOut, dependencies=[Depends(_password_login_on)])
 def login(body: LoginIn, response: Response, session: Session = Depends(get_session)) -> StaffOut:
     staff = session.scalar(select(Staff).where(Staff.username == body.username.strip()))
     if staff is None or not auth.verify_password(body.password, staff.password_hash):
@@ -81,7 +91,7 @@ def set_status(body: StatusIn, staff: Staff = Depends(auth.current_staff),
     return staff_out(staff)
 
 
-@router.put("/auth/me/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.put("/auth/me/password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_password_login_on)])
 def change_password(body: PasswordIn, staff: Staff = Depends(auth.current_staff),
                     session: Session = Depends(get_session)) -> None:
     if not auth.verify_password(body.old_password, staff.password_hash):
@@ -152,10 +162,20 @@ def _commit_unique(session: Session) -> None:
         raise HTTPException(status.HTTP_409_CONFLICT, "姓名或账号已经有人用了") from exc
 
 
+def _check_password(password: str | None, *, required: bool) -> None:
+    if password and not settings.password_login:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{SSO_ONLY}，不用设密码")
+    if required and not password and not settings.sso_enabled:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "要设初始密码，不然登录不了")
+
+
 @router.post("/staff", response_model=StaffOut, status_code=status.HTTP_201_CREATED)
 def add_staff(body: StaffIn, _: Staff = Depends(auth.require_admin),
               session: Session = Depends(get_session)) -> StaffOut:
-    staff = Staff(name=body.name, username=body.username, password_hash=auth.hash_password(body.password),
+    """加成员。只用网易账号登录时不设密码，对方第一次用网易账号登录时按账号或姓名自动绑上（或由管理员先绑好公司账号）。"""
+    _check_password(body.password, required=True)
+    staff = Staff(name=body.name, username=body.username,
+                  password_hash=auth.hash_password(body.password) if body.password else "",
                   role=body.role, email=body.email, team_id=_team(session, body.team_id).id if body.team_id else None)
     session.add(staff)
     _commit_unique(session)
@@ -174,6 +194,7 @@ def edit_staff(staff_id: uuid.UUID, body: StaffPatch, _: Staff = Depends(auth.re
     staff = session.get(Staff, staff_id)
     if staff is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "成员不存在")
+    _check_password(body.password, required=False)
     losing_admin = staff.role == Role.ADMIN and (body.role == Role.SUPPORT or body.active is False)
     becoming_admin = staff.role != Role.ADMIN and body.role == Role.ADMIN
     if losing_admin and not _other_active_admins(session, staff):

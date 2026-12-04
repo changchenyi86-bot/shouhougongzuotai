@@ -213,8 +213,8 @@ class Settings(BaseSettings):
     waiting_assign_seconds: int = 60  # 多久把还没分出去的会话按分流规则再分一次（如没负责人的群来消息时没人在线）
 
     # ---- 公司单点登录（网易 OpenID Connect）----
-    # 在 https://login.netease.com/sitemgnt/ 登记站点、开通 OpenID Connect 后得到。三项都填了，登录页才显示「用网易账号登录」；
-    # 账号密码登录照样能用
+    # 在 https://login.netease.com/sitemgnt/ 登记站点、开通 OpenID Connect 后得到。三项都填了，登录页才显示「用网易账号登录」，
+    # 并且只能用网易账号登录（账号密码登录关掉，见下面 password_login_enabled）
     sso_client_id: str = ""
     sso_client_secret: str = ""
     # 登记时填的回调地址，必须一字不差，如 http://localhost:5173/api/auth/sso/callback。换了访问地址（搬到服务器）要重新登记
@@ -224,6 +224,10 @@ class Settings(BaseSettings):
     # 站点设了「跳过二步确认」时设为 true：退出工作台时一起退出公司登录，不然再点登录会直接进来
     sso_upstream_logout: bool = False
     sso_timeout: float = 10
+    # 应急开关：公司登录出故障、大家都进不去时，在 backend.env 加 PASSWORD_LOGIN_ENABLED=true 再重启后台，
+    # 登录页会重新出现账号密码；没密码的人在服务器上 `python -m app.set_password 账号` 设临时密码。恢复后删掉这行再重启。
+    # 没配单点登录（本机开发、新装）时账号密码登录一直能用，不用开它
+    password_login_enabled: bool = False
 
     # ---- 附件（图片、文件） ----
     attachment_dir: str = "./data/attachments"
@@ -253,6 +257,11 @@ class Settings(BaseSettings):
     @property
     def sso_enabled(self) -> bool:
         return bool(self.sso_client_id and self.sso_client_secret and self.sso_redirect_uri)
+
+    @property
+    def password_login(self) -> bool:
+        """能不能用工作台账号密码登录：配了单点登录就只留网易账号登录，除非打开了应急开关。"""
+        return self.password_login_enabled or not self.sso_enabled
 
     @property
     def wecom_archive_enabled(self) -> bool:

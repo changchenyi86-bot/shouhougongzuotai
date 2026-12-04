@@ -746,7 +746,7 @@ export interface Staff {
   last_seen: string | null;
   /** 手上进行中的会话数 */
   open_count: number;
-  /** 设过密码；批量导入的成员要管理员设了密码才能登录 */
+  /** 设过密码（只在没配单点登录、或应急打开账号密码登录时有用） */
   has_password: boolean;
   /** 公司邮箱：提 EP、泡泡通知都靠它 */
   email?: string | null;
@@ -762,6 +762,8 @@ export interface AuthState {
   sso_login_url: string | null;
   /** 退出工作台后要跳去退出公司登录的地址（站点设了跳过二步确认时才有） */
   sso_logout_url: string | null;
+  /** 能用工作台账号密码登录：配了单点登录后只在公司登录出故障、服务器上打开应急开关时才是 true */
+  password_login: boolean;
 }
 
 /** 用公司账号登录过、或管理员绑定过的账号 */
@@ -802,7 +804,7 @@ export const addTeam = (name: string) => post<Team>("/api/teams", { name });
 export const fetchStaff = () => call<Staff[]>("/api/staff");
 export const setTeamLead = (teamId: string, lead_id: string | null) =>
   call<Team>(`/api/teams/${teamId}`, { method: "PATCH", body: JSON.stringify({ lead_id }) });
-export const addStaff = (body: { name: string; username: string; password: string; role: Role; team_id: string | null; email?: string | null }) =>
+export const addStaff = (body: { name: string; username: string; password?: string; role: Role; team_id: string | null; email?: string | null }) =>
   post<Staff>("/api/staff", body);
 export const editStaff = (
   id: string,
