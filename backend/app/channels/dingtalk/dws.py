@@ -248,8 +248,16 @@ class Dws:
                 field(obj, 'openMessageId', 'open_message_id', 'messageId', 'message_id', 'openMsgId'))
 
     def send_file(self, cid, path, key):
+        # dws 先把文件传到钉钉的会话文件空间再发，大文件要多给时间：至少 2 分钟，每 MB 再加 3 秒（100MB 约 7 分钟）。
+        # 和 send_queue._upload_allowance 配合：发送中的期限按附件大小放宽，不会传到一半被标成结果未知
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        timeout = 120 + 3 * size // (1024 * 1024)
         return field(self.run(['chat', 'message', 'send', '--conversation-id', cid, '--msg-type', 'file', '--file', str(path),
-                               '--idempotency-key', key, '--ai-tag=false', '--format', 'json'], timeout=120), 'openTaskId', 'open_task_id')
+                               '--idempotency-key', key, '--ai-tag=false', '--timeout', str(timeout), '--format', 'json'],
+                              timeout=timeout), 'openTaskId', 'open_task_id')
 
     def send_status(self, task_id):
         obj = self.run(['chat', 'message', 'query-send-status', '--open-task-id', task_id, '--format', 'json'])

@@ -405,3 +405,34 @@ def test_no_auto_retry_when_unsure_or_hopeless(sending, monkeypatch, kw):
     assert _adopt_send(sending, _msg(sending)).status_code == 200
     task_id = _claim(sending)["task"]["id"]
     assert _fail(sending, task_id, **kw)["status"] == "failed"
+
+
+def test_sending_timeout_gives_big_files_more_time(sending):
+    """带大文件的任务：发送电脑要先下载 60MB，期限按大小放宽（每 10MB 多 1 分钟），不会传到一半被标成结果未知。"""
+    import uuid
+
+    from app import attachments
+    from app.models import Attachment
+
+    _online(sending)
+    _msg(sending)
+    with db.SessionLocal() as s:
+        att = attachments.save(s, b"PK\x03\x04", "用户手册.docx", "upload")
+        s.get(Attachment, att.id).size = 60 * 1024 * 1024
+        s.commit()
+        att_id = str(att.id)
+    r = sending.post("/api/conversations/send", json={"channel": GROUP["channel"], "group_id": GROUP["group_id"],
+                                                      "content": "", "attachment_ids": [att_id]})
+    assert r.status_code == 201, r.text
+    task = _claim(sending)["task"]
+
+    def status():
+        sending.get("/api/inbox", params={"view": "all"})  # 查列表时顺带清理超时任务
+        with db.SessionLocal() as s:
+            t = s.get(SendTask, uuid.UUID(task["id"]))
+            return t.status.value, t.timed_out
+
+    _shift(task["id"], minutes=settings.send_result_timeout_minutes + 5)
+    assert status()[0] == "sending"  # 3 + 6 分钟内还在等
+    _shift(task["id"], minutes=5)
+    assert status() == ("failed", True)

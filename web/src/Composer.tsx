@@ -34,6 +34,7 @@ import { clipboardFiles, isEditable } from "./clipboard";
 import Knowledge, { knowledgeBasis } from "./Knowledge";
 import { useImageViewer } from "./ImageViewer";
 import { FileIcon, formatSize, isImage } from "./MessageBody";
+import { sizeProblem } from "./fileLimits";
 import { senderName } from "./Sender";
 import { parseQuote } from "./quoteText";
 import {
@@ -110,7 +111,7 @@ function useShortWindow(): boolean {
 const MAX_FILES = 9;
 
 /** 要一起发的图片、文件：preview 是图片还在上传时就能看的本地缩略图；from 是建议卡上文档截图的原地址 */
-type Pending = { key: number; name: string; att?: Attachment; error?: string; preview?: string; from?: string };
+type Pending = { key: number; name: string; att?: Attachment; error?: string; preview?: string; from?: string; size?: number; tooBig?: boolean };
 type ChatMessage = InboxItem["message"];
 
 /** 消息自己说的话：引用回复只取回复部分 */
@@ -398,7 +399,14 @@ export default function Composer(props: Props) {
       const key = ++seq.current;
       const name = file.name || "粘贴的图片.png";
       const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
-      setFiles((prev) => [...prev, { key, name, preview }]);
+      // 先看大小：这个群的渠道发不了、或超过工作台上限的，不用等传完才报错
+      const tooBig = sizeProblem(name, file, channel);
+      if (tooBig) {
+        setFiles((prev) => [...prev, { key, name, preview, size: file.size, error: tooBig.short, tooBig: true }]);
+        notify(tooBig.full);
+        continue;
+      }
+      setFiles((prev) => [...prev, { key, name, preview, size: file.size }]);
       uploadAttachment(file.name ? file : new File([file], name, { type: file.type }))
         .then((att) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, att } : f))))
         .catch((e: Error) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, error: e.message } : f))));
@@ -1122,7 +1130,7 @@ export default function Composer(props: Props) {
           {files.map((f) =>
             f.preview ? (
               // 图片：缩略图，点开看大图，右上角 × 删掉
-              <span key={f.key} className={`thumb ${f.error ? "err" : ""}`} title={f.error ? `上传失败：${f.error}` : f.name}>
+              <span key={f.key} className={`thumb ${f.error ? "err" : ""}`} title={f.error ? (f.tooBig ? f.error : `上传失败：${f.error}`) : f.name}>
                 <button
                   type="button"
                   className="thumb-img"
@@ -1133,7 +1141,7 @@ export default function Composer(props: Props) {
                   <img src={f.preview} alt="" />
                 </button>
                 {!f.att && !f.error && <small className="thumb-state">上传中…</small>}
-                {f.error && <small className="thumb-state err">上传失败</small>}
+                {f.error && <small className="thumb-state err">{f.tooBig ? "太大发不了" : "上传失败"}</small>}
                 <button type="button" className="thumb-x" aria-label="不发这张图" title="不发这张图" onClick={() => removeFile(f)}>
                   ×
                 </button>
@@ -1152,8 +1160,8 @@ export default function Composer(props: Props) {
                   </>
                 )}
                 {f.att && <small>{formatSize(f.att.size)}</small>}
-                {!f.att && !f.error && <small>上传中…</small>}
-                {f.error && <small>上传失败：{f.error}</small>}
+                {!f.att && !f.error && <small>上传中…{f.size && f.size > 5 * 1024 * 1024 ? ` ${formatSize(f.size)}，文件较大请稍等` : ""}</small>}
+                {f.error && <small>{f.tooBig ? f.error : `上传失败：${f.error}`}</small>}
                 <button className="link" title="不发这个文件" onClick={() => removeFile(f)}>×</button>
               </span>
             ),
