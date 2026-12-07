@@ -113,9 +113,13 @@ def run(message_id: uuid.UUID) -> None:
             after_recall(session, message)  # 排队期间客户撤回了（撤回记录先到也算）：不生成
             session.commit()
         if sug.status != SuggestionStatus.GENERATING:
+            if sug.duty == "pending":
+                # 排队期间已经有人回了、标了无需回复或客户撤回了：这一轮不用再分工，别让「待判分工」一直挂着
+                sug.duty = None
+                session.commit()
             _resume_previous(session, message)
             return
-        newer = session.scalars(select(Message).join(Suggestion, Suggestion.message_id == Message.id).where(
+        newer =session.scalars(select(Message).join(Suggestion, Suggestion.message_id == Message.id).where(
             Message.channel == message.channel, Message.group_id == message.group_id,
             Message.sent_at >= message.sent_at,
             Message.sent_at <= message.sent_at + timedelta(minutes=settings.ai_round_window_minutes),
