@@ -74,7 +74,10 @@ class WinDesk:
 
     def capture(self, wins: list[Win], front: bool = True) -> tuple[object | None, tuple[int, int]]:
         """截这几个窗口。露在最上面就直接截屏；被别的程序挡住就让窗口自己画一张（不抢前台），
-        还不行才把它切到前面再截（客服电脑1 有人在用，一分钟最多一次；front=False 时不切，返回 None）。"""
+        还不行才把它切到前面再截（客服电脑1 有人在用，一分钟最多一次）。
+
+        front=False（企业微信登录着、看它弹出的小窗口时）：只截屏幕上露出来的，被挡住就返回 None，
+        不让企业微信窗口自己画（PrintWindow 要发消息给企业微信），也不切前台。登录着时尽量不碰企业微信。"""
         sl, st, sr, sb = self._screen()
         l, t, r, b = (min(w.box[0] for w in wins), min(w.box[1] for w in wins),
                       max(w.box[2] for w in wins), max(w.box[3] for w in wins))
@@ -83,11 +86,11 @@ class WinDesk:
             box = (sl, st, sr, sb)
         if not self._covered(wins):
             return ui.screenshot(box), (box[0], box[1])
+        if not front:
+            return None, (box[0], box[1])
         drawn = self._print(wins, box)
         if drawn is not None:
             return drawn, (box[0], box[1])
-        if not front:
-            return None, (box[0], box[1])
         now = time.monotonic()
         if self._front_at is None or now - self._front_at >= FRONT_GAP_SECONDS:
             self._front_at = now
