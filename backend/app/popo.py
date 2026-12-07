@@ -134,3 +134,17 @@ def send(receiver: str, *, title: str, body: str, footer: str, plain: str, last:
     msg_id = (data.get("msgInfo") or {}).get(receiver)
     log.info("泡泡已发给 %s（%s）", receiver, msg_type)
     return msg_id
+
+
+def send_text(receiver: str, content: str) -> str | None:
+    """发一条纯文字：receiver 是邮箱（私聊）或群号（发到群里，机器人要在群里）。返回泡泡消息编号，失败抛 PopoError。"""
+    if not ready():
+        raise PopoError("还没配置泡泡机器人")
+    payload = {"receiver": receiver, "msgType": "text", "message": {"content": content[:3000]}}
+    try:
+        data = _post("/im/send-msg", payload, _access_token())
+    except PopoUnreachable:
+        raise
+    except PopoError:
+        data = _post("/im/send-msg", payload, _access_token(fresh=True))
+    return (data.get("msgInfo") or {}).get(receiver)
