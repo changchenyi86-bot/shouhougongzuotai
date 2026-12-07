@@ -71,41 +71,68 @@ def fake_llm(monkeypatch):
     return fake
 
 
-_MYSQL = None
+_TEST_ENGINE = None
 
 
-def _mysql_engine():
-    """TEST_DATABASE_URL 指向一个空的 MySQL 库时，用例跑在 MySQL 上（迁库验收用）：表只建一次，每个用例开始前清空，
-    自增编号归 1；测试里建过旧结构的表删掉，让启动时按现在的结构重建。"""
-    global _MYSQL
+def _check_test_database_url(url):
+    from sqlalchemy.engine import make_url
+    parsed = make_url(url)
+    if parsed.get_backend_name() not in ("mysql", "postgresql"):
+        raise ValueError("TEST_DATABASE_URL 必须指向 MySQL 或 PostgreSQL 测试库")
+    host = (parsed.host or "").lower()
+    database = (parsed.database or "").lower()
+    if host not in {"127.0.0.1", "localhost", "::1"} and "test" not in database:
+        raise ValueError("拒绝清空 TEST_DATABASE_URL：主机不是本机且库名不含 test")
+
+
+def _test_engine():
+    """TEST_DATABASE_URL 指向一个专用的 MySQL / PostgreSQL 测试库时，用例跑在那个库上（迁库验收用）：
+    表只建一次，每个用例开始前清空、自增编号归 1；测试里建过旧结构的表删掉，让启动时按现在的结构重建。"""
+    global _TEST_ENGINE
     from sqlalchemy import inspect, text
 
     from app import models  # noqa: F401
     from app.db import Base
     from app.renewals import models as _renewals  # noqa: F401
 
-    if _MYSQL is None:
-        _MYSQL = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
-    with _MYSQL.begin() as conn:
-        conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
+    url = os.environ["TEST_DATABASE_URL"]
+    _check_test_database_url(url)
+    first = _TEST_ENGINE is None
+    if first:
+        _TEST_ENGINE = db.make_engine(url)
+    mysql = _TEST_ENGINE.dialect.name == "mysql"
+    q = _TEST_ENGINE.dialect.identifier_preparer.quote
+    with _TEST_ENGINE.begin() as conn:
+        if mysql:
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
         insp = inspect(conn)
+        keep = []
         for t in insp.get_table_names():
             meta = Base.metadata.tables.get(t)
-            if meta is None or {c["name"] for c in insp.get_columns(t)} != {c.name for c in meta.columns}:
-                conn.execute(text(f"DROP TABLE `{t}`"))
+            stale = meta is None or {c["name"] for c in insp.get_columns(t) if not c.get("computed")} != {c.name for c in meta.columns}
+            if t == "eval_set_locks" and not first:
+                stale = False
+            # 专用测试库可能残留旧版本结构（例如 DATETIME 没有微秒），第一次先全部按当前模型重建
+            if first or stale:
+                conn.execute(text(f"DROP TABLE {q(t)}" + ("" if mysql else " CASCADE")))
             else:
-                conn.execute(text(f"DELETE FROM `{t}`"))
-        for (t,) in conn.execute(text("SELECT table_name FROM information_schema.tables "
-                                      "WHERE table_schema = DATABASE() AND auto_increment > 1")):
-            conn.execute(text(f"ALTER TABLE `{t}` AUTO_INCREMENT = 1"))
-        conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
-    return _MYSQL
+                keep.append(t)
+        if mysql:
+            for t in keep:
+                conn.execute(text(f"DELETE FROM {q(t)}"))
+            for (t,) in conn.execute(text("SELECT table_name FROM information_schema.tables "
+                                          "WHERE table_schema = DATABASE() AND auto_increment > 1")):
+                conn.execute(text(f"ALTER TABLE {q(t)} AUTO_INCREMENT = 1"))
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
+        elif keep:
+            conn.execute(text("TRUNCATE TABLE " + ", ".join(q(t) for t in keep) + " RESTART IDENTITY CASCADE"))
+    return _TEST_ENGINE
 
 
 @pytest.fixture()
 def client(monkeypatch, fake_llm):
     if os.environ.get("TEST_DATABASE_URL"):
-        engine = _mysql_engine()
+        engine = _test_engine()
     else:
         engine = create_engine("sqlite+pysqlite:///:memory:", poolclass=StaticPool,
                                connect_args={"check_same_thread": False})

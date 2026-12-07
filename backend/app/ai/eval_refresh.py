@@ -123,7 +123,11 @@ def _embed(texts):
 
 
 def duplicate(session, question, kind):
-    cases = list(session.scalars(select(EvalCase).options(undefer(EvalCase.embedding)).where(
+    use_cache = session.get_bind().dialect.name != 'postgresql'
+    stmt = select(EvalCase)
+    if not use_cache:
+        stmt = stmt.options(undefer(EvalCase.embedding))
+    cases = list(session.scalars(stmt.where(
         EvalCase.set_name == settings.eval_rolling_set, EvalCase.active.is_(True))))
     cases = [c for c in cases if (c.kind == "是否需要回复") == (kind == "是否需要回复")]
     with usage.scope(is_eval=True):
@@ -132,7 +136,12 @@ def duplicate(session, question, kind):
             return next((c for c in cases if normalized(c.question) == normalized(question)), None), None
         vector = vectors[0]
         # 缺向量或换了模型的题先补算（初始化后第一次补题要算整个题库，分批调）
-        missing = [c for c in cases if c.embedding is None or c.embedding_model != settings.embedding_model]
+        if use_cache:
+            ids, matrix = similar.cached_eval_vectors(session, settings.eval_rolling_set)
+            cached_ids = set(ids)
+            missing = [c for c in cases if c.id not in cached_ids]
+        else:
+            missing = [c for c in cases if c.embedding is None or c.embedding_model != settings.embedding_model]
         for i in range(0, len(missing), 32):
             chunk = missing[i:i + 32]
             v = _embed([c.question for c in chunk])
@@ -140,7 +149,18 @@ def duplicate(session, question, kind):
                 raise VectorFailure("题库向量生成失败")
             for c, e in zip(chunk, v):
                 c.embedding, c.embedding_model = e, settings.embedding_model
-        scored = [(similar._cosine(vector, c.embedding), c) for c in cases]
+        if use_cache:
+            import numpy as np
+            if missing:
+                session.flush()
+                ids, matrix = similar.cached_eval_vectors(session, settings.eval_rolling_set)
+            query = np.asarray(vector, dtype=np.float32)
+            norm = np.linalg.norm(query)
+            scores = matrix @ (query / norm) if norm and len(ids) else np.zeros(len(ids), dtype=np.float32)
+            cases_by_id = {c.id: c for c in cases}
+            scored = [(float(score), cases_by_id[id_]) for id_, score in zip(ids, scores) if id_ in cases_by_id]
+        else:
+            scored = [(similar._cosine(vector, c.embedding), c) for c in cases]
         scored.sort(key=lambda pair: -pair[0])
         if scored and scored[0][0] >= settings.eval_dup_score:
             return scored[0][1], vector

@@ -1,20 +1,110 @@
 from collections.abc import Iterator
 
-from sqlalchemy import create_engine, text
+from datetime import timezone
+
+from sqlalchemy import DateTime, create_engine, event, text
+from sqlalchemy.dialects.mysql import DATETIME
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.types import Float, Text, TypeDecorator
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
 
 # 连接池默认只有 5+10=15 个连接，比 FastAPI 处理同步请求的线程（40 个）还少：连接被占满时，
 # 拿着连接的请求在等线程、占着线程的请求在等连接，后台整个卡死（12-03 18:13 白屏 10 分钟）。
-_pool = ({"pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow, "pool_timeout": settings.db_pool_timeout}
-         if settings.database_url.startswith("postgresql") else {})
-engine = create_engine(settings.database_url, pool_pre_ping=True, **_pool)
+class UTCDateTime(TypeDecorator):
+    impl = DateTime
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(DATETIME(fsp=6) if dialect.name == "mysql" else DateTime(timezone=True))
+
+    def process_bind_param(self, value, dialect):
+        if value is not None and dialect.name == "mysql":
+            return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is not None and dialect.name == "mysql":
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
+
+@compiles(Text, "mysql")
+def _mysql_text(element, compiler, **kw):
+    return "LONGTEXT"
+
+
+@compiles(Float, "mysql")
+def _mysql_float(element, compiler, **kw):
+    # PostgreSQL 的无精度 FLOAT 是双精度；保留迁库前的数值精度。
+    return "DOUBLE"
+
+
+def make_engine(url, **kwargs):
+    from sqlalchemy.engine import make_url
+    parsed = make_url(url)
+    dialect = parsed.get_backend_name()
+    if dialect in ("postgresql", "mysql"):
+        kwargs.update(pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow,
+                      pool_timeout=settings.db_pool_timeout)
+    if dialect == "mysql":
+        parsed = parsed.update_query_dict({"charset": "utf8mb4"})
+        kwargs.update(pool_recycle=settings.db_pool_recycle, isolation_level="READ COMMITTED")
+    result = create_engine(parsed, pool_pre_ping=True, **kwargs)
+    if dialect == "mysql":
+        @event.listens_for(result, "connect")
+        def _mysql_session(connection, record):
+            cursor = connection.cursor()
+            try:
+                cursor.execute("SET SESSION time_zone = '+00:00'")
+                cursor.execute("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'")
+                cursor.execute("SET SESSION innodb_lock_wait_timeout = %s", (settings.db_lock_wait_seconds,))
+            finally:
+                cursor.close()
+    return result
+
+
+engine = make_engine(settings.database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
 class Base(DeclarativeBase):
     pass
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _mysql_structures(metadata, connection, **kwargs):
+    if connection.dialect.name == "mysql":
+        _ensure_mysql_structures(connection)
+
+
+def _ensure_mysql_structures(conn):
+    from sqlalchemy import inspect
+
+    inspector = inspect(conn)
+    if inspector.has_table("conversations"):
+        columns = {c["name"] for c in inspector.get_columns("conversations")}
+        indexes = {i["name"]: i for i in inspector.get_indexes("conversations")}
+        if "open_flag" not in columns:
+            if "uq_conversations_open" in indexes:
+                conn.execute(text("DROP INDEX uq_conversations_open ON conversations"))
+            conn.execute(text("ALTER TABLE conversations ADD COLUMN open_flag TINYINT "
+                              "GENERATED ALWAYS AS (IF(ended_at IS NULL, 1, NULL)) STORED"))
+            indexes.pop("uq_conversations_open", None)
+        if "uq_conversations_open" not in indexes:
+            conn.execute(text("CREATE UNIQUE INDEX uq_conversations_open ON conversations (channel, group_id, open_flag)"))
+    if inspector.has_table("ep_jobs") and "ix_ep_jobs_claim" not in {i['name'] for i in inspect(conn).get_indexes("ep_jobs")}:
+        conn.execute(text("CREATE INDEX ix_ep_jobs_claim ON ep_jobs (status, created_at, id)"))
+    if inspector.has_table("qa_entries"):
+        columns = {c['name'] for c in inspect(conn).get_columns("qa_entries")}
+        if "embedding_present" not in columns:
+            conn.execute(text("ALTER TABLE qa_entries ADD COLUMN embedding_present TINYINT "
+                              "GENERATED ALWAYS AS (embedding IS NOT NULL) STORED"))
+        if "ix_qa_entries_vector_fingerprint" not in {i['name'] for i in inspect(conn).get_indexes("qa_entries")}:
+            conn.execute(text("CREATE INDEX ix_qa_entries_vector_fingerprint ON qa_entries "
+                              "(source, model, embedding_present, created_at)"))
+    conn.execute(text("CREATE TABLE IF NOT EXISTS eval_set_locks (set_name VARCHAR(32) PRIMARY KEY)"))
 
 
 def init_db() -> None:
@@ -84,17 +174,88 @@ _NEW_COLUMNS = {
 # 页面每几秒问一次的接口按这些列取最大值、按时间筛（/api/updates、/api/alerts），没有索引就每次把整张表扫一遍
 # （12-07 忙时 messages、suggestions 每秒被读 4 万行左右）
 _INDEXES = [
-    "CREATE INDEX IF NOT EXISTS ix_messages_received_at ON messages (received_at)",
-    "CREATE INDEX IF NOT EXISTS ix_suggestions_updated_at ON suggestions (updated_at)",
-    "CREATE INDEX IF NOT EXISTS ix_suggestions_created_at ON suggestions (created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_suggestions_duty_at ON suggestions (duty_at)",
-    "CREATE INDEX IF NOT EXISTS ix_tickets_updated_at ON tickets (updated_at)",
+    ("messages", "ix_messages_received_at", "received_at"),
+    ("suggestions", "ix_suggestions_updated_at", "updated_at"),
+    ("suggestions", "ix_suggestions_created_at", "created_at"),
+    ("suggestions", "ix_suggestions_duty_at", "duty_at"),
+    ("tickets", "ix_tickets_updated_at", "updated_at"),
 ]
+
+
+def _index_ddl(table, name, column):
+    return f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({column})"
+
+
 # 早期版本的非空约束需要放开
 _DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"]}
 
 
-def _add_missing_columns() -> None:
+def _add_missing_columns(bind=None) -> None:
+    engine = bind or globals()["engine"]
+    if engine.dialect.name == "mysql":
+        import hashlib
+        import re
+        from sqlalchemy import inspect
+        with engine.begin() as conn:
+            inspector = inspect(conn)
+            for table, columns in _NEW_COLUMNS.items():
+                existing = {c["name"] for c in inspector.get_columns(table)}
+                for name, ddl in columns.items():
+                    if name not in existing:
+                        col = Base.metadata.tables[table].c.get(name)
+                        if col is None:
+                            raise RuntimeError(f"Missing model column {table}.{name}")
+                        typ = col.type.compile(dialect=conn.dialect)
+                        match = re.search(r"\bDEFAULT\s+('[^']*'|\w+)", ddl)
+                        default = f" DEFAULT {match.group(1)}" if match else ""
+                        nullable = " NOT NULL" if "NOT NULL" in ddl else ""
+                        conn.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{name}` {typ}{nullable}{default}"))
+                        for fk in col.foreign_keys:
+                            target = fk.column
+                            ondelete = f" ON DELETE {fk.ondelete}" if fk.ondelete else ""
+                            conn.execute(text(f"ALTER TABLE `{table}` ADD CONSTRAINT `fk_{table}_{name}` "
+                                              f"FOREIGN KEY (`{name}`) REFERENCES `{target.table.name}` (`{target.name}`){ondelete}"))
+            indexes = [("teams", "uq_teams_ops_for_team_id", "ops_for_team_id", True),
+                       ("eval_cases", "ix_eval_cases_source_ref", "source_ref", False),
+                       ("conversations", "ix_conversations_co_assignee_id", "co_assignee_id", False)]
+            indexes += [(table, name, column, False) for table, name, column in _INDEXES]
+            for table, name, column, unique in indexes:
+                if name not in {i["name"] for i in inspect(conn).get_indexes(table)}:
+                    conn.execute(text(f"CREATE {'UNIQUE ' if unique else ''}INDEX `{name}` ON `{table}` (`{column}`)"))
+            for table, columns in _DROP_NOT_NULL.items():
+                existing = {c['name']: c for c in inspect(conn).get_columns(table)}
+                for name in columns:
+                    if not existing[name]['nullable']:
+                        typ = Base.metadata.tables[table].c[name].type.compile(dialect=conn.dialect)
+                        foreign_keys = [fk for fk in inspect(conn).get_foreign_keys(table) if name in fk['constrained_columns']]
+                        actions = [f"DROP FOREIGN KEY `{fk['name']}`" for fk in foreign_keys]
+                        actions.append(f"MODIFY COLUMN `{name}` {typ} NULL")
+                        used_names = set(conn.execute(text("SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                                                           "WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_TYPE = 'FOREIGN KEY'")).scalars())
+                        for fk in foreign_keys:
+                            columns_sql = ', '.join(f"`{c}`" for c in fk['constrained_columns'])
+                            refs_sql = ', '.join(f"`{c}`" for c in fk['referred_columns'])
+                            options = fk.get('options') or {}
+                            suffix = ''.join(f" ON {action} {options[key]}" for key, action in [('ondelete', 'DELETE'), ('onupdate', 'UPDATE')] if options.get(key))
+                            # MySQL 校验新外键名时，旧名称即使在同一 ALTER 中删除仍被视为占用。
+                            counter = 0
+                            while True:
+                                digest = hashlib.sha256(f"{table}:{fk['name']}:{counter}".encode()).hexdigest()[:8]
+                                replacement = f"{fk['name'][:49]}_null_{digest}"
+                                if replacement not in used_names:
+                                    break
+                                counter += 1
+                            used_names.add(replacement)
+                            actions.append(f"ADD CONSTRAINT `{replacement}` FOREIGN KEY ({columns_sql}) REFERENCES `{fk['referred_table']}` ({refs_sql}){suffix}")
+                        conn.execute(text(f"ALTER TABLE `{table}` " + ', '.join(actions)))
+            conn.execute(text("UPDATE messages SET msg_type = 'VIDEO' WHERE msg_type = 'OTHER' AND content = '[视频]' AND attachment_id IS NULL"))
+            conn.execute(text("UPDATE suggestions SET missed = 'escalated', missed_by = handled_by, "
+                              "missed_at = COALESCE(handled_at, updated_at), handled_by = NULL, handled_at = NULL, "
+                              "status = CASE WHEN COALESCE(content, '') <> '' THEN 'READY' ELSE 'FAILED' END, "
+                              "error = CASE WHEN COALESCE(content, '') <> '' THEN error ELSE COALESCE(error, 'AI 没有写回复，可以重新生成') END "
+                              "WHERE status = 'ESCALATED'"))
+            _ensure_mysql_structures(conn)
+        return
     if engine.dialect.name == "sqlite":
         from sqlalchemy import inspect
         with engine.begin() as conn:
@@ -106,8 +267,8 @@ def _add_missing_columns() -> None:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} "
                                           f"{ddl.replace('TIMESTAMP WITH TIME ZONE', 'DATETIME')}"))
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_teams_ops_for_team_id ON teams (ops_for_team_id)"))
-            for ddl in _INDEXES:
-                conn.execute(text(ddl))
+            for table, name, column in _INDEXES:
+                conn.execute(text(_index_ddl(table, name, column)))
         return
     if engine.dialect.name != "postgresql":
         return
@@ -118,8 +279,8 @@ def _add_missing_columns() -> None:
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_teams_ops_for_team_id ON teams (ops_for_team_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_eval_cases_source_ref ON eval_cases (source_ref)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversations_co_assignee_id ON conversations (co_assignee_id)"))
-        for ddl in _INDEXES:
-            conn.execute(text(ddl))
+        for table, name, column in _INDEXES:
+            conn.execute(text(_index_ddl(table, name, column)))
         for table, columns in _DROP_NOT_NULL.items():
             for name in columns:
                 conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {name} DROP NOT NULL"))
