@@ -806,9 +806,15 @@ class Ocr:
         return lines
 
 
-def save_screen(tag: str) -> str | None:
-    """失败时留一张截图在 logs/screens，方便排查。只保存在这台电脑上，保留最近 50 张。"""
+def save_screen(tag: str, process_name: str = "WXWork.exe") -> str | None:
+    """失败时留一张截图在 logs/screens，方便排查。只保存在这台电脑上，保留最近 50 张。
+
+    企业微信弹着登录 / 扫码验证窗口时不截：画面上是二维码，等于登录凭据，不能留在磁盘上（12-07 客服电脑1 留下过三张）。
+    """
     try:
+        if login_window(process_name):
+            log.info("企业微信弹着登录 / 扫码验证窗口，画面上有二维码，不留截图")
+            return None
         folder = LOG_DIR / "screens"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{datetime.now():%Y%m%d-%H%M%S}-{tag}.png"
