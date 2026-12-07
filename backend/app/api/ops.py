@@ -6,7 +6,7 @@ import re
 import threading
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
 from app.auth import require_admin
@@ -58,14 +58,26 @@ def _schedule() -> str:
 
 
 @router.get('/support/snapshot')
-def snapshot():
+def snapshot(request: Request):
     _configured()
+    path = _snapshot_path()
     try:
-        content = _snapshot_path().read_bytes()
+        stat = path.stat()
+    except OSError:
+        raise HTTPException(503, '看板数据还在首次准备中') from None
+    # 快照文件 5MB 多，以前每次切到运营看板都整个重传一遍（要 1–3 秒）。带上版本号：文件没变时浏览器用自己存的那份，
+    # 后台只回 304，不再读文件、压缩、传输
+    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    headers = {'ETag': etag, 'Cache-Control': 'private, no-cache'}
+    # nginx 压缩时会把版本号改成弱版本号 W/"…"，比较时去掉
+    if etag in [t.strip().removeprefix('W/') for t in request.headers.get('if-none-match', '').split(',')]:
+        return Response(status_code=304, headers=headers)
+    try:
+        content = path.read_bytes()
     except OSError:
         raise HTTPException(503, '看板数据还在首次准备中') from None
     # 原样返回已核验的快照文件，结构与旧看板 real-snapshot.json 完全相同
-    return Response(content, media_type='application/json')
+    return Response(content, media_type='application/json', headers=headers)
 
 
 @router.get('/support/answers/{date}')
