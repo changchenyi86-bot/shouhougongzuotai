@@ -49,11 +49,16 @@ const COLLEAGUE = { label: "同事", title: "同事的个人微信等外部账�
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-/** 消息旁的时间：和泡泡一样带日期、精确到秒，如「12/4 14:46:02」；不是今年的再带上年份 */
+/** 消息旁的时间，精确到秒：今天的只写「14:46:02」，昨天的写「昨天 14:46:02」，更早的带日期「12/4 14:46:02」，不是今年的再带上年份 */
 function msgTime(iso: string, now = new Date()): string {
   const d = new Date(iso);
+  const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  if (d.toDateString() === now.toDateString()) return hms;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return `昨天 ${hms}`;
   const year = d.getFullYear() === now.getFullYear() ? "" : `${d.getFullYear()}/`;
-  return `${year}${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${year}${d.getMonth() + 1}/${d.getDate()} ${hms}`;
 }
 
 /** 鼠标停在时间上时的完整说法：「2026年12月4日周四 14:46:02」 */
