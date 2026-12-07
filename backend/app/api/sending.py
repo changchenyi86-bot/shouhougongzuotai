@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app import auth, quotes, routing, send_queue, wecom_scan
+from app import auth, mentions, quotes, routing, send_queue, wecom_scan
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
@@ -537,7 +537,7 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
             content=task.content if native or quoted is None else quotes.with_prefix(quoted, task.content),
             created_at=task.created_at,
             attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
-            mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
+            mentions=mentions.for_agent(session, task, body.agent_id),
             quote=agent_quote(session, quoted, task.agent_id) if native else None), retry_after=0), 0
 
     def has_queued() -> bool:

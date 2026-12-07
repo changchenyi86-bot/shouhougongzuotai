@@ -177,6 +177,13 @@ class MentionIn(BaseModel):
     kind: str = Field(default="", max_length=16, description="internal / wechat / wecom，同名时发送程序靠它区分")
 
 
+class AgentMention(MentionIn):
+    """交给发送程序的要 @ 的人。"""
+
+    aliases: list[str] = Field(default=[], max_length=10, description=(
+        "他在 @ 列表里可能显示的别的名字：这台发送电脑登录的号给他设的备注、他的微信名"))
+
+
 class AdoptIn(BaseModel):
     agent_id: str | None = Field(default=None, max_length=64)
     content: str | None = Field(default=None, description="修改后的回复；不传则原样采纳 AI 建议")
@@ -357,7 +364,7 @@ class AgentTask(BaseModel):
     group_name: str
     content: str
     attachments: list[AttachmentOut] = Field(description="先逐个发出附件，再发文字")
-    mentions: list[MentionIn] = Field(default=[], description="文字里要真正 @ 的人，按出现的先后")
+    mentions: list[AgentMention] = Field(default=[], description="文字里要真正 @ 的人，按出现的先后")
     quote: AgentQuote | None = Field(default=None, description="文字要引用的群消息（只给会引用的新版发送程序）")
     created_at: datetime
 
