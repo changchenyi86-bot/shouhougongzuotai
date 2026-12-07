@@ -100,6 +100,9 @@ class TicketReference(BaseModel):
 
 
 class SuggestionOut(BaseModel):
+    duty: str | None = None
+    duty_reason: str | None = None
+    sides_done: list[dict] | None = None
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
@@ -367,6 +370,7 @@ class AgentTask(BaseModel):
     mentions: list[AgentMention] = Field(default=[], description="文字里要真正 @ 的人，按出现的先后")
     quote: AgentQuote | None = Field(default=None, description="文字要引用的群消息（只给会引用的新版发送程序）")
     created_at: datetime
+    recent: list[str] = Field(default=[], description="这个群最近几条文字消息（新的在前）：群在发送号里显示成备注时，点开核对用")
 
 
 class AgentRecall(BaseModel):
@@ -380,6 +384,7 @@ class AgentRecall(BaseModel):
     mentions: list[MentionIn] = []
     sent_at: datetime | None = Field(description="当初发出的时间")
     deadline: datetime | None = Field(description="企业微信最晚能撤回到什么时候（估的）")
+    recent: list[str] = Field(default=[], description="这个群最近几条文字消息（见 AgentTask.recent）")
 
 
 class AgentClaimOut(BaseModel):
@@ -426,6 +431,8 @@ class SingleChatOut(BaseModel):
 
 
 class GroupOut(BaseModel):
+    assignee_side: Literal["support", "ops"] | None = None
+    co_assignee_side: Literal["support", "ops"] | None = None
     single: SingleChatOut | None = None
     channel: Channel
     group_id: str
@@ -538,7 +545,35 @@ class ConversationEndOut(BaseModel):
     handed_to: str | None = Field(default=None, description="自己这边结束后，接着处理的另一组的人")
 
 
+class ConversationJoinOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    staff_name: str
+    by_name: str | None
+    kind: str
+    side: str
+    from_name: str | None
+    reason: str | None
+    at: datetime
+
+
+class DutyPairOut(BaseModel):
+    support: StaffBrief
+    ops: StaffBrief
+
+
+class InviteIn(BaseModel):
+    channel: Channel
+    group_id: str = Field(min_length=1, max_length=128)
+    side: Literal["support", "ops"]
+    staff_id: uuid.UUID | None = None
+
+
 class ConversationOut(BaseModel):
+    duty_pair: DutyPairOut | None = None
+    assignee_side: Literal["support", "ops"] | None = None
+    co_assignee_side: Literal["support", "ops"] | None = None
+    joins: list[ConversationJoinOut] = Field(default_factory=list)
     single: SingleChatOut | None = None
     items: list[InboxItem] = Field(description="按时间从早到晚")
     has_more_before: bool
@@ -697,10 +732,13 @@ class TeamOut(BaseModel):
     name: str
     lead_id: uuid.UUID | None = None
     lead_name: str | None = None
+    ops_for_team_id: uuid.UUID | None = None
+    ops_for_team_name: str | None = None
 
 
 class TeamPatch(BaseModel):
-    lead_id: uuid.UUID | None
+    lead_id: uuid.UUID | None = None
+    ops_for_team_id: uuid.UUID | None = None
 
 
 class StaffOut(BaseModel):

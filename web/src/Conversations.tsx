@@ -7,6 +7,9 @@ import {
   addColleague,
   assignConversation,
   takeOverConversation,
+  inviteToConversation,
+  markSideDone,
+  SIDE_LABEL,
   cancelTask,
   dismissTask,
   endConversation,
@@ -31,6 +34,9 @@ import {
   type ConversationEnd,
   type ConversationStart,
   type ConversationTakeover,
+  type ConversationJoin,
+  type DutyPair,
+  type Side,
   type CustomerCard as CustomerCardData,
   type Group,
   type GroupView,
@@ -52,6 +58,7 @@ import { MessageSquarePlus, MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, isColleague, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
+import { DutyTag, SideChip, doneText, missingSides, mySideOf, waitingOnMe, withSide } from "./Duty";
 import { MentionText } from "./Mentions";
 import { fetchGroupTickets, type TicketBrief } from "./tickets/api";
 import TicketDialog, { TicketLine, type TicketDone } from "./tickets/TicketDialog";
@@ -100,21 +107,41 @@ interface Who {
   assignee: StaffBrief | null;
   /** 两组一起处理时另一组的人 */
   coAssignee: StaffBrief | null;
+  /** 分技术支持和运维的群：两个处理人各是哪一边 */
+  assigneeSide: Side | null;
+  coSide: Side | null;
+  /** 这个群分不分技术支持和运维（两边是哪两个组） */
+  pair: DutyPair | null;
   open: boolean;
   /** 进行中的会话是谁主动发起的 */
   startedBy: string | null;
 }
-const NOBODY: Who = { owner: null, assignee: null, coAssignee: null, open: false, startedBy: null };
+const NOBODY: Who = {
+  owner: null,
+  assignee: null,
+  coAssignee: null,
+  assigneeSide: null,
+  coSide: null,
+  pair: null,
+  open: false,
+  startedBy: null,
+};
 const whoOf = (c: {
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
   co_assignee?: StaffBrief | null;
+  assignee_side?: Side | null;
+  co_assignee_side?: Side | null;
+  duty_pair?: DutyPair | null;
   conversation_open: boolean;
   started_by?: string | null;
 }): Who => ({
   owner: c.owner,
   assignee: c.assignee,
   coAssignee: c.co_assignee ?? null,
+  assigneeSide: c.conversation_open ? (c.assignee_side ?? null) : null,
+  coSide: c.conversation_open ? (c.co_assignee_side ?? null) : null,
+  pair: c.duty_pair ?? null,
   open: c.conversation_open,
   startedBy: c.conversation_open ? (c.started_by ?? null) : null,
 });
@@ -309,9 +336,13 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
   if (who.open && !assignee) return <span className="owner-chip warn" title={ownerText}>待分配</span>;
   if (who.open && assignee && who.coAssignee) {
     const co = who.coAssignee;
-    const tip = `${ownerText}。群里两个组的发送号都在，两组各一人处理，各自用本组的号回复；一人点结束只是他那边结束`;
-    const text =
-      assignee.id === me.id ? `我和${co.name}一起处理` : co.id === me.id ? `我和${assignee.name}一起处理` : `${assignee.name}、${co.name} 处理中`;
+    const sided = !!who.assigneeSide && !!who.coSide;
+    const tip = sided
+      ? `${ownerText}。技术支持和运维一起处理：都用同一个号回复，客户看到的是同一个号；各回各的部分，技术支持负责收口；一人点结束只是他那边结束`
+      : `${ownerText}。群里两个组的发送号都在，两组各一人处理，各自用本组的号回复；一人点结束只是他那边结束`;
+    const a = withSide(assignee, who.assigneeSide);
+    const c = withSide(co, who.coSide);
+    const text = assignee.id === me.id ? `我和${c}一起处理` : co.id === me.id ? `我和${a}一起处理` : `${a}、${c} 处理中`;
     return <span className="owner-chip" title={tip}>{text}</span>;
   }
   if (who.open && assignee) {
@@ -319,10 +350,10 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
       assignee.id === me.id
         ? who.startedBy === me.name
           ? "我发起的会话"
-          : owner && owner.id !== me.id
+          : owner && owner.id !== me.id && who.assigneeSide !== "ops"
             ? `替${owner.name}处理`
             : "我在处理"
-        : `${assignee.name} 处理中`;
+        : `${withSide(assignee, who.assigneeSide)} 处理中`;
     return <span className="owner-chip" title={ownerText}>{text}</span>;
   }
   if (lastEnd)
@@ -334,11 +365,35 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
   return <span className="owner-chip">{owner ? ownerText : "没有负责人"}</span>;
 }
 
-/** 聊天记录里的分隔线：会话结束、主动发起会话、「我来接」 */
-type Mark = { id: string; at: string; end?: ConversationEnd; start?: ConversationStart; take?: ConversationTakeover };
+/** 聊天记录里的分隔线：会话结束、主动发起会话、「我来接」、拉人一起处理 */
+type Mark = {
+  id: string;
+  at: string;
+  end?: ConversationEnd;
+  start?: ConversationStart;
+  take?: ConversationTakeover;
+  join?: ConversationJoin;
+};
+
+/** 技术支持和运维分工：谁被拉进来、AI 转给了谁 */
+function joinText(j: ConversationJoin): string {
+  const side = SIDE_LABEL[j.side];
+  if (j.kind === "ai_switch") return `AI 判断是${side}的问题，转给 ${j.staff_name}${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
+  if (j.kind === "ai_add") return `AI 判断这一轮也要${side}处理，拉 ${j.staff_name} 一起处理`;
+  if (j.by_name && j.by_name === j.staff_name) return `${j.staff_name} 加入一起处理（${side}）`;
+  return `${j.by_name ?? "同事"} 拉 ${j.staff_name} 一起处理（${side}）`;
+}
 
 function MarkSep({ mark }: { mark: Mark }) {
   if (mark.end) return <EndSep end={mark.end} />;
+  if (mark.join)
+    return (
+      <div className="end-sep start join" title={mark.join.reason ? `AI 的理由：${mark.join.reason}` : undefined}>
+        <span>
+          {joinText(mark.join)} · {endTime(mark.at)}
+        </span>
+      </div>
+    );
   if (mark.take)
     return (
       <div className="end-sep start">
@@ -764,6 +819,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [ends, setEnds] = useState<ConversationEnd[]>([]);
   const [starts, setStarts] = useState<ConversationStart[]>([]);
   const [takes, setTakes] = useState<ConversationTakeover[]>([]);
+  const [joins, setJoins] = useState<ConversationJoin[]>([]);
   const [picking, setPicking] = useState(false); // 正在选群发起会话
   const [who, setWho] = useState<Who>(NOBODY);
   const [transferOpen, setTransferOpen] = useState(false);
@@ -854,6 +910,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setEnds([]);
     setStarts([]);
     setTakes([]);
+    setJoins([]);
     setWho(NOBODY);
     setSingle(null);
     setFocusId(null);
@@ -868,6 +925,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setEnds(c.ends);
         setStarts(c.starts ?? []);
         setTakes(c.takeovers ?? []);
+        setJoins(c.joins ?? []);
         setWho(whoOf(c));
         setSingle(c.single ?? null);
         setMoreBefore(c.has_more_before);
@@ -927,6 +985,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       setEnds(c.ends);
       setStarts(c.starts ?? []);
       setTakes(c.takeovers ?? []);
+        setJoins(c.joins ?? []);
       setMoreBefore(c.has_more_before);
     } catch (e) {
       if (openSeq.current === seq) notify(`加载失败：${(e as Error).message}`);
@@ -944,6 +1003,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       setEnds(c.ends);
       setStarts(c.starts ?? []);
       setTakes(c.takeovers ?? []);
+        setJoins(c.joins ?? []);
       setMoreAfter(c.has_more_after);
     } catch (e) {
       if (openSeq.current === seq) notify(`加载失败：${(e as Error).message}`);
@@ -976,6 +1036,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setEnds(c.ends);
         setStarts(c.starts ?? []);
         setTakes(c.takeovers ?? []);
+        setJoins(c.joins ?? []);
         setWho(whoOf(c));
         setSingle(c.single ?? null);
         if (!moreAfter) setMoreAfter(c.has_more_after);
@@ -1087,7 +1148,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       const r = await endConversation(g.channel, g.group_id);
       notify(
         !r.ended_at
-          ? `你这边结束了${r.handed_to ? `，${r.handed_to} 接着处理他那组的问题` : ""}`
+          ? `你这边结束了${r.handed_to ? `，${r.handed_to} 接着处理他那边的问题` : ""}`
           : r.closed_count
           ? `会话已结束，${r.closed_count} 条没回复的消息不再提醒。没解决的可以在会话顶部点「转工单」`
           : "会话已结束",
@@ -1127,6 +1188,36 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       loadGroups();
     } catch (e) {
       notify(`接手失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 「拉运维一起处理」「拉技术支持一起处理」（那边的组员自己点就是「我也来处理」）
+  const invite = async (side: Side, self: boolean) => {
+    if (!target) return;
+    setBusy(true);
+    try {
+      const who2 = await inviteToConversation(target.channel, target.group_id, side, self ? me.id : undefined);
+      notify(self ? `你加入了，和大家一起处理${SIDE_LABEL[side]}这边` : `已拉 ${who2.name} 一起处理${SIDE_LABEL[side]}这边，他会收到提醒`);
+      setTransferOpen(false);
+      refresh();
+      loadGroups();
+    } catch (e) {
+      notify(`没拉成：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 两边都要的一轮，对方回过了：我这边不用回
+  const skipSide = async (sug: Suggestion) => {
+    setBusy(true);
+    try {
+      await markSideDone(sug.id);
+      changed();
+    } catch (e) {
+      notify(`操作失败：${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -1400,6 +1491,21 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const openCount = Math.max(current ? current.pending_count : 0, open.length + unsent);
   const canTransfer =
     who.open && (admin || who.assignee?.id === me.id || who.coAssignee?.id === me.id || who.owner?.id === me.id);
+  // 技术支持和运维分工的群：还没人处理的那一边可以拉进来；那边的组员自己点就是「我也来处理」
+  const mySide = mySideOf(me, who);
+  const inviteSides = missingSides(who.pair, who).flatMap((side) => {
+    const self = !!who.pair && me.team?.id === who.pair[side].id && who.assignee?.id !== me.id && who.coAssignee?.id !== me.id;
+    return canTransfer || self ? [{ side, self }] : [];
+  });
+  // 两边都要的轮次，对方处理过了、我这边还没回的（最新的在后）
+  const sideWaits = useMemo(
+    () =>
+      items.flatMap((i) => {
+        const d = i.suggestion ? waitingOnMe(i.suggestion, mySide) : null;
+        return d ? [{ item: i, done: d }] : [];
+      }),
+    [items, mySide],
+  );
   // 管理员不接会话（只分配），要接用「转给同事」选自己
   const canTake = who.open && !!who.assignee && !admin && who.assignee.id !== me.id && who.coAssignee?.id !== me.id;
   const ranked = colleagues
@@ -1415,6 +1521,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       ...ends.map((e) => ({ id: e.id, at: e.ended_at, end: e })),
       ...starts.map((s) => ({ id: `start-${s.id}`, at: s.started_at, start: s })),
       ...takes.map((t) => ({ id: `take-${t.id}`, at: t.at, take: t })),
+      ...joins.map((j) => ({ id: `join-${j.id}`, at: j.at, join: j })),
     ].sort((a, b) => ms(a.at) - ms(b.at));
     for (const e of marks) {
       const t = ms(e.at);
@@ -1428,7 +1535,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       after.set(i, [...(after.get(i) ?? []), e]);
     }
     return { before, after };
-  }, [ends, starts, takes, items, moreBefore, moreAfter]);
+  }, [ends, starts, takes, joins, items, moreBefore, moreAfter]);
 
   return (
     <div className={`chat-layout ${target && cardOpen ? "with-card" : ""}`}>
@@ -1488,14 +1595,21 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             const chip = admin
               ? g.conversation_open
                 ? g.assignee
-                  ? <span className="who-chip" title={g.started_by ? `${g.started_by} 主动发起的会话` : undefined}>{g.assignee.name}{g.co_assignee ? `、${g.co_assignee.name}` : ""}</span>
+                  ? <span className="who-chip" title={g.started_by ? `${g.started_by} 主动发起的会话` : undefined}>{withSide(g.assignee, g.assignee_side)}{g.co_assignee ? `、${withSide(g.co_assignee, g.co_assignee_side)}` : ""}</span>
                   : <span className="who-chip warn">待分配</span>
                 : endedChip
               : g.conversation_open && g.co_assignee && handledBy(g, me.id)
-                ? <span className="who-chip" title="群里两个组的发送号都在，两组各一人处理">和{(g.assignee?.id === me.id ? g.co_assignee : g.assignee)?.name}一起</span>
+                ? (
+                  <span
+                    className="who-chip"
+                    title={g.assignee_side && g.co_assignee_side ? "技术支持和运维一起处理，用同一个号回复，各回各的部分" : "群里两个组的发送号都在，两组各一人处理"}
+                  >
+                    和{g.assignee?.id === me.id ? withSide(g.co_assignee, g.co_assignee_side) : withSide(g.assignee, g.assignee_side)}一起
+                  </span>
+                )
               : g.conversation_open && g.assignee?.id === me.id && g.started_by === me.name
                 ? <span className="who-chip started" title="你主动发起的会话，客户回复也先到你这里">我发起</span>
-                : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id
+                : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id && g.assignee_side !== "ops"
                   ? <span className="who-chip">替{g.owner.name}</span>
                   : g.conversation_open && g.assignee?.id === me.id && left === 0
                     ? (
@@ -1622,6 +1736,20 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     我来接
                   </button>
                 )}
+                {inviteSides.map(({ side, self }) => (
+                  <button
+                    key={side}
+                    disabled={busy}
+                    title={
+                      self
+                        ? `加入这个会话，和${withSide(who.assignee, who.assigneeSide)}一起处理，用同一个号回复`
+                        : `${who.pair![side].name}的负责人在线就拉他，不在线拉同组在线的人；原来的人不会被转走，两人一起处理，用同一个号回复`
+                    }
+                    onClick={() => invite(side, self)}
+                  >
+                    {self ? "我也来处理" : `拉${SIDE_LABEL[side]}一起处理`}
+                  </button>
+                ))}
                 {canTransfer && (
                   <button disabled={busy} aria-expanded={transferOpen} onClick={() => (transferOpen ? setTransferOpen(false) : openTransfer())}>
                     {who.assignee ? "转给同事" : "分给…"}
@@ -1835,14 +1963,23 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                               }}
                             />
                           ) : suggestion && (
-                            <SugChip
-                              s={suggestion}
-                              focused={focus?.suggestion?.id === suggestion.id}
-                              recalled={!!m.recalled_at}
-                              onFocus={() => setFocusId(suggestion.id)}
-                              onReopen={() => !busy && reopenOne(suggestion)}
-                              onOpenTicket={onOpenTicket}
-                            />
+                            <span className="chip-line">
+                              <SugChip
+                                s={suggestion}
+                                focused={focus?.suggestion?.id === suggestion.id}
+                                recalled={!!m.recalled_at}
+                                onFocus={() => setFocusId(suggestion.id)}
+                                onReopen={() => !busy && reopenOne(suggestion)}
+                                onOpenTicket={onOpenTicket}
+                              />
+                              <DutyTag s={suggestion} compact />
+                              {(() => {
+                                const d = waitingOnMe(suggestion, mySide);
+                                return d && mySide ? (
+                                  <SideChip done={d} mySide={mySide} busy={busy} onSkip={() => skipSide(suggestion)} />
+                                ) : null;
+                              })()}
+                            </span>
                           )}
                           {sentCopies.under.has(m.id) && (() => {
                             const t = sentCopies.under.get(m.id)!;
@@ -1895,6 +2032,28 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 notify={notify}
               />
             )}
+            {sideWaits.length > 0 && mySide && (() => {
+              const { item, done } = sideWaits[sideWaits.length - 1];
+              const q = (item.suggestion?.question || item.message.content || "").replace(/\s+/g, " ").slice(0, 40);
+              return (
+                <div className="side-todo" role="status">
+                  <b>{SIDE_LABEL[mySide]}这边还没回</b>
+                  <span>
+                    {doneText(done)}{q ? `：「${q}」` : ""}。这一轮两边都要处理，要补充{SIDE_LABEL[mySide]}的部分就直接在下面回。
+                    {sideWaits.length > 1 && `（共 ${sideWaits.length} 轮）`}
+                  </span>
+                  <button
+                    className="link"
+                    onClick={() => document.getElementById(`m-${item.message.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" })}
+                  >
+                    看是哪条
+                  </button>
+                  <button disabled={busy} onClick={() => skipSide(item.suggestion!)}>
+                    这边不用回
+                  </button>
+                </div>
+              );
+            })()}
             {!loading && !who.open && items.length > 0 && openCount === 0 && (
               <div className="start-tip">
                 <MessageSquarePlus size={15} aria-hidden />

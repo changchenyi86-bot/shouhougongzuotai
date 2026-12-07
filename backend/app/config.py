@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:5173"]
 
     # ---- AI 回复建议 ----
+    ai_duty_enabled: bool = True
     ai_suggest_enabled: bool = True
     # 模型来源：claude（Anthropic，密钥读 ANTHROPIC_API_KEY）或 openai_compatible（自有模型网关）
     llm_provider: str = "claude"

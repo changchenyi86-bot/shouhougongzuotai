@@ -17,6 +17,7 @@
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
@@ -25,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, send_queue
-from app.models import (OPEN_SUGGESTION, Channel, Conversation, ConversationTakeover, GroupLineOwner, GroupOwner,
+from app.models import (OPEN_SUGGESTION, Channel, Conversation, ConversationJoin, ConversationTakeover, GroupLineOwner, GroupOwner,
                         GroupTeamOwner, Message, Role, SendAgent, SendTask, Staff, Suggestion, Team)
 
 GroupKey = tuple[Channel, str]
@@ -155,6 +156,8 @@ def team_owner(session: Session, channel: Channel, group_id: str, team: Team) ->
     if line:
         line_row = session.get(GroupLineOwner, (channel, group_id, line))
         candidates.append(line_row.owner if line_row else None)
+    if team.ops_for_team_id:
+        candidates.append(team.lead)
     return next((s for s in candidates if s is not None and s.active and s.team_id == team.id), None)
 
 
@@ -209,6 +212,10 @@ def missing_teams(session: Session, conv: Conversation, recheck: float | None = 
     if len(teams) < 2:
         return []
     covered = {_team_of(session, conv.assignee_id), _team_of(session, conv.co_assignee_id)}
+    for tid in list(covered):
+        team = session.get(Team, tid) if tid else None
+        if team and team.ops_for_team_id:
+            covered.add(team.ops_for_team_id)
     return [t for t in teams if t.id not in covered]
 
 
@@ -298,7 +305,12 @@ def start(session: Session, staff: Staff, channel: Channel, group_id: str) -> Co
     if conv.assignee_id is None:
         assign(conv, staff)
     elif staff.id not in handlers(conv):
-        if conv.co_assignee_id is None and staff.team_id in {t.id for t in missing_teams(session, conv)}:
+        pair = duty_pair(session, channel, group_id)
+        side = side_of(staff, pair)
+        present = {side_of(session.get(Staff, sid), pair) for sid in handlers(conv)}
+        if pair and side and side not in present and conv.co_assignee_id is None:
+            _add_side(session, conv, staff, side, "invite", by=staff)
+        elif conv.co_assignee_id is None and staff.team_id in {t.id for t in missing_teams(session, conv)}:
             assign_co(conv, staff)  # 两组一起处理的群，另一组还没人：发起的人接这一组
         else:
             raise Busy(conv.assignee)
@@ -407,6 +419,10 @@ def visible(session: Session, staff: Staff) -> set[GroupKey] | None:
     if staff.role == Role.ADMIN:
         return None
     owned = list(session.execute(select(GroupOwner.channel, GroupOwner.group_id).where(GroupOwner.owner_id == staff.id)))
+    team = session.get(Team, staff.team_id) if staff.team_id else None
+    if team and team.ops_for_team_id:
+        owned += list(session.execute(select(GroupOwner.channel, GroupOwner.group_id)
+            .join(Staff, GroupOwner.owner_id == Staff.id).where(Staff.team_id == team.ops_for_team_id)))
     # 混合群里某条产品线的负责人（审核那条线的知识时要能回到会话看上下文）
     owned += list(session.execute(
         select(GroupLineOwner.channel, GroupLineOwner.group_id).where(GroupLineOwner.owner_id == staff.id)))
@@ -467,3 +483,145 @@ def message_scope(staff_keys: set[GroupKey] | None):
     if not staff_keys:
         return Message.id.is_(None)  # 一个都看不到
     return or_(*[(Message.channel == c) & (Message.group_id == g) for c, g in staff_keys])
+
+
+@dataclass
+class DutyPair:
+    support: Team
+    ops: Team
+
+
+def team_sides(session: Session) -> dict[uuid.UUID, str]:
+    """配了运维搭档的组各算哪一边：{组 id: "support" | "ops"}。一个都没配就是空的。
+
+    一次查完，用来在列表、提醒这些按人判断的地方免掉逐群查发送号（那会查企业微信成员名单）。
+    """
+    sides: dict[uuid.UUID, str] = {}
+    for ops in session.scalars(select(Team).where(Team.ops_for_team_id.is_not(None)).order_by(Team.name)):
+        sides.setdefault(ops.ops_for_team_id, "support")
+        sides[ops.id] = "ops"
+    return sides
+
+
+def duty_pair(session: Session, channel: Channel, group_id: str) -> DutyPair | None:
+    """这个群要分技术支持和运维吗：群里的发送号归的组配了运维搭档就返回这一对，否则 None。"""
+    if not session.scalar(select(Team.id).where(Team.ops_for_team_id.is_not(None)).limit(1)):
+        return None  # 没有组配运维搭档：不用查群里有哪些发送号
+    from app.channels.wecom import single
+    if channel == Channel.WECOM and single.parse(group_id):
+        return None
+    for team in account_teams(session, channel, group_id):
+        ops = session.scalar(select(Team).where(Team.ops_for_team_id == team.id).order_by(Team.name))
+        if ops:
+            return DutyPair(team, ops)
+    return None
+
+
+def side_of(staff: Staff | None, pair: DutyPair | None) -> str | None:
+    if not staff or not pair:
+        return None
+    if staff.team_id == pair.support.id:
+        return "support"
+    if staff.team_id == pair.ops.id:
+        return "ops"
+    return None
+
+
+def pick_side(session: Session, conv: Conversation, side: str, pair: DutyPair) -> Staff | None:
+    team = pair.support if side == "support" else pair.ops
+    owner = team_owner(session, conv.channel, conv.group_id, team)
+    return _pick_for_owner(session, owner) if owner else _pick_in_team(session, team)
+
+
+def _add_side(session: Session, conv: Conversation, staff: Staff, side: str, kind: str,
+              by: Staff | None = None, reason: str | None = None) -> ConversationJoin:
+    if conv.assignee_id is None:
+        assign(conv, staff)
+    elif conv.co_assignee_id is None:
+        old = session.get(Staff, conv.assignee_id)
+        pair = duty_pair(session, conv.channel, conv.group_id)
+        if side == "support" and side_of(old, pair) == "ops":
+            old_at = conv.assigned_at
+            assign(conv, staff)
+            conv.co_assignee_id, conv.co_assigned_at = old.id, old_at
+        else:
+            assign_co(conv, staff)
+    else:
+        raise HTTPException(status.HTTP_409_CONFLICT, "这个群已经有两人在处理")
+    record = ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
+                              staff_id=staff.id, staff_name=staff.name, by_id=by.id if by else None,
+                              by_name=by.name if by else None, kind=kind, side=side, reason=reason, at=_now())
+    session.add(record)
+    return record
+
+
+def apply_duty(session: Session, conv: Conversation, sug: Suggestion, duty: str, reason: str,
+               round_messages: list[Message] | None = None) -> list[ConversationJoin]:
+    pair = duty_pair(session, conv.channel, conv.group_id)
+    if not pair or duty == "none":
+        return []
+    result = []
+    for side in (["support", "ops"] if duty == "both" else [duty]):
+        present = {side_of(session.get(Staff, sid), pair) for sid in handlers(conv)}
+        if side in present:
+            continue
+        staff = pick_side(session, conv, side, pair)
+        if not staff:
+            continue
+        main = session.get(Staff, conv.assignee_id) if conv.assignee_id else None
+        first = min((m.sent_at for m in (round_messages or [session.get(Message, sug.message_id)])))
+        aware = lambda dt: dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        fresh = (not conv.started_by and aware(conv.opened_at) >= aware(first) - timedelta(seconds=2)
+                 and not session.scalar(select(ConversationTakeover.id).where(ConversationTakeover.conversation_id == conv.id).limit(1))
+                 and not session.scalar(select(ConversationJoin.id).where(ConversationJoin.conversation_id == conv.id).limit(1))
+                 and not session.scalar(select(SendTask.id).where(SendTask.channel == conv.channel,
+                         SendTask.group_id == conv.group_id, SendTask.created_at >= conv.opened_at).limit(1)))
+        # 另一发送号已占 co 时，只替换 BI 侧，保留中台成员。
+        co = session.get(Staff, conv.co_assignee_id) if conv.co_assignee_id else None
+        support = main if side_of(main, pair) == "support" else (co if side_of(co, pair) == "support" else None)
+        if side == "ops" and duty == "ops" and fresh and support:
+            if support.id == conv.assignee_id:
+                assign(conv, staff)
+            else:
+                assign_co(conv, staff)
+            record = ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
+                staff_id=staff.id, staff_name=staff.name, kind="ai_switch", side=side,
+                from_name=support.name, reason=reason, at=_now())
+            session.add(record)
+            result.append(record)
+        elif conv.assignee_id is None or conv.co_assignee_id is None:
+            result.append(_add_side(session, conv, staff, side, "ai_add", reason=reason))
+        else:
+            label = "技术支持" if side == "support" else "运维"
+            sug.duty_reason = (sug.duty_reason or reason or "") + f"（已有两个组在处理，没能自动拉 {label} 那边的人，需要时请转给他们）"
+    if duty == "both" and conv.assignee_id and conv.co_assignee_id:
+        if side_of(session.get(Staff, conv.assignee_id), pair) == "ops" and side_of(session.get(Staff, conv.co_assignee_id), pair) == "support":
+            conv.assignee_id, conv.co_assignee_id = conv.co_assignee_id, conv.assignee_id
+            conv.assigned_at, conv.co_assigned_at = conv.co_assigned_at, conv.assigned_at
+    return result
+
+
+def invite(session: Session, staff: Staff, channel: Channel, group_id: str, side: str,
+           target_id: uuid.UUID | None = None) -> Staff:
+    pair = duty_pair(session, channel, group_id)
+    if not pair:
+        raise HTTPException(status.HTTP_409_CONFLICT, "这个群不分技术支持和运维")
+    conv = current(session, channel, group_id, lock=True)
+    if not conv:
+        raise HTTPException(status.HTTP_409_CONFLICT, "这个群现在没有进行中的会话")
+    if not can_reassign(session, staff, channel, group_id, conv) and not (target_id == staff.id and side_of(staff, pair) == side):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "无权邀请处理人")
+    for sid in handlers(conv):
+        person = session.get(Staff, sid)
+        if side_of(person, pair) == side:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{person.name} 已经在处理{'运维' if side == 'ops' else '技术支持'}这边了")
+    target = session.get(Staff, target_id) if target_id else pick_side(session, conv, side, pair)
+    if target_id and (not target or not target.active or side_of(target, pair) != side):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "指定成员不在对应组或已离职")
+    if not target:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{pair.ops.name if side == 'ops' else pair.support.name}还没有人")
+    if conv.assignee_id and conv.co_assignee_id:
+        names = [session.get(Staff, sid).name for sid in (conv.assignee_id, conv.co_assignee_id)]
+        raise HTTPException(status.HTTP_409_CONFLICT, f"这个群已经有{names[0]}、{names[1]}在处理，请先让一人结束或转给运维")
+    _add_side(session, conv, target, side, "invite", by=staff)
+    return target

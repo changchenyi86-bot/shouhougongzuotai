@@ -122,6 +122,59 @@ def find_title(
     return None
 
 
+# 这个号给群设了备注时，企业微信搜真群名搜得到这个群，但结果里、聊天标题里都只显示备注
+# （真机 12-07：平台-小数把「长安汽车-网易-BD-支持」备注成了「自助分析」，搜群名只出来「自助分析(35) 外部」）
+_GROUP_ROW = re.compile(rf"(.+?)\s*{_COUNT}\s*(?:{'|'.join(re.escape(tag) for tag in _TAGS)}|{_TAG_MISREAD})?")
+
+
+def group_row(text: str) -> str | None:
+    """搜索结果的这一行是不是一个群（「显示名(人数)」，后面可带标签）：是就返回显示名。"""
+    m = _GROUP_ROW.fullmatch(fold_punct(text.strip()))
+    return m.group(1).strip() if m else None
+
+
+def remark_title(text: str, name: str) -> str | None:
+    """搜群名 name 搜出来的这一行，是不是一个显示名和群名完全不一样的群：是就返回显示名（多半是备注）。
+
+    显示名和群名有包含关系的不算（名字相近的另一个群，或者群名显示不全），显示名末尾是省略号的也不算。
+    这只用来决定点不点开它：点开后还要拿聊天里看得到的和工作台记的最近几条聊天对上（recent_seen），才会发。
+    """
+    shown = group_row(text)
+    if not shown or shown[-1] in _ELLIPSIS:
+        return None
+    a, b = normalize(shown), normalize(name)
+    if not a or not b or a in b or b in a:
+        return None
+    return shown
+
+
+RECENT_MIN = 8  # 最近的聊天去掉标点空白后至少这么多字才拿来核对（「好的谢谢」这种哪个群都有）
+RECENT_PROBE = 12  # 连续这么多个字对得上就算看到了这条（长消息识字难免认错个别字，不要求整条一字不差）
+_EMOJI = re.compile(r"\[[^\[\]\s]{1,6}\]")  # 存档里的表情写成「[微笑]」，聊天里显示的是图
+
+
+def _letters(text: str) -> str:
+    """只留汉字、字母、数字（英文转小写）：识字对标点、空格认不稳。"""
+    return "".join(ch for ch in normalize(_EMOJI.sub("", text)) if ch.isalnum())
+
+
+def recent_seen(lines: list[str], recent: list[str]) -> int:
+    """聊天区识字的结果（按屏幕上从上到下的顺序）里，看得到 recent（工作台记的这个群最近几条文字消息）里的几条。
+
+    每条只要有连续 RECENT_PROBE 个字对得上就算（短于这个数的要整条对上）；太短的不算数。
+    """
+    screen = _letters("".join(lines))
+    seen = 0
+    for text in recent:
+        key = _letters(text)
+        if len(key) < RECENT_MIN:
+            continue
+        width = min(len(key), RECENT_PROBE)
+        if any(key[i:i + width] in screen for i in range(len(key) - width + 1)):
+            seen += 1
+    return seen
+
+
 def match_contact(text: str, name: str) -> TitleMatch | None:
     """单聊标题、搜索结果是不是这个联系人：名字逐字核对，后面只能跟「@微信」「@公司简称」这样的标签
     （识字漏掉 @ 的「微信」也认，标签前可以有空格）；带人数「(n)」的是同名的群，不算。"""

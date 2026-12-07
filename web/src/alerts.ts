@@ -344,7 +344,8 @@ export class AlertWatcher {
       const line = top.kind === "assigned" ? "" : `${top.sender_name ? `${top.sender_name}：` : ""}${top.preview || "发来一条消息"}`;
       const more = msgs.length > 1 ? `${msgs.length} 条新消息 · ` : "";
       if (top.kind === "taken") show(name, top.preview, key); // 已经不归我了，点了不打开
-      else if (top.kind === "assigned") show(name, "这个会话转给你处理了", key, top);
+      // 被拉进来一起处理（技术支持和运维分工）时 preview 写明谁拉的；普通转交没有 preview
+      else if (top.kind === "assigned") show(name, top.preview || "这个会话转给你处理了", key, top);
       else if (top.kind === "unassigned") show(`等你分配 · ${name}`, `${more}${line}`, key, top);
       else show(name, `${more}${line}`, key, top);
     }

@@ -37,6 +37,7 @@ import { FileIcon, formatSize, isImage } from "./MessageBody";
 import { sizeProblem } from "./fileLimits";
 import { senderName } from "./Sender";
 import { parseQuote } from "./quoteText";
+import { DutyTag } from "./Duty";
 import {
   MentionBackdrop,
   MentionMenu,
@@ -911,6 +912,7 @@ export default function Composer(props: Props) {
             /* 收起时只占一行：结论、把握、回复开头，旁边直接能采纳、展开 */
             <div className="ai-line">
               <b className="ai-mark">AI 建议</b>
+              <DutyTag s={s} compact />
               {s.status === "generating" ? (
                 <span className="sug-state pending">正在生成回复建议</span>
               ) : inUse ? (
@@ -976,6 +978,7 @@ export default function Composer(props: Props) {
               <span className="ai-for" title={roundOf(focus).map((m) => `${senderName(m)}：${m.content}`).join("\n")}>
                 回复 {focusLabel.who}
               </span>
+              <DutyTag s={s} />
               {aiNav}
               {s.status === "ready" && (
                 <button

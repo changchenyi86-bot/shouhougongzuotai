@@ -4,9 +4,10 @@ import asyncio
 import base64
 import binascii
 import hmac
+import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -17,8 +18,8 @@ from app import auth, mentions, quotes, routing, send_queue, wecom_scan
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
-from app.models import (Attachment, Channel, GroupSendAgent, Message, SendAgent, SendMembership, SendStatus, SendTask,
-                        Role, Staff, Suggestion, Team)
+from app.models import (Attachment, Channel, GroupSendAgent, Message, MessageType, Role, SendAgent, SendMembership,
+                        SendStatus, SendTask, Staff, Suggestion, Team)
 from app.schemas import (
     AgentClaimIn,
     AgentClaimOut,
@@ -524,7 +525,8 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
                 id=task.id, chat_type="single" if task.channel == Channel.WECOM and single.is_single(task.group_id) else "group", group_name=task.group_name, content=task.content,
                 attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
                 mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
-                sent_at=task.finished_at, deadline=task.recall_deadline)), 0
+                sent_at=task.finished_at, deadline=task.recall_deadline,
+                recent=recent_chat(session, task.channel, task.group_id))), 0
         task, retry_after = send_queue.claim(session, body.agent_id, body.features)
         if task is None:
             session.rollback()  # 等待期间不占着数据库事务
@@ -538,7 +540,8 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
             created_at=task.created_at,
             attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
             mentions=mentions.for_agent(session, task, body.agent_id),
-            quote=agent_quote(session, quoted, task.agent_id) if native else None), retry_after=0), 0
+            quote=agent_quote(session, quoted, task.agent_id) if native else None,
+            recent=recent_chat(session, task.channel, task.group_id)), retry_after=0), 0
 
     def has_queued() -> bool:
         found = send_queue.has_queued(session, body.agent_id) or send_queue.has_recall(session, body.agent_id)
@@ -564,6 +567,39 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
                     or await run_in_threadpool(has_queued)):
                 swept = time.monotonic()
                 break
+
+
+RECENT_CHAT_DAYS = 14
+RECENT_CHAT_COUNT = 8
+RECENT_CHAT_MIN = 8  # 去掉标点空白后不到这么多字的不给（「好的谢谢」这种哪个群都有，核对不出是哪个群）
+RECENT_CHAT_CHARS = 300
+
+
+def recent_chat(session: Session, channel: Channel, group_id: str | None) -> list[str]:
+    """这个企业微信群最近几条文字消息（新的在前）。
+
+    发送电脑上的企业微信号给群设了备注时，搜群名只搜得到一个显示成备注的群（12-07 长安汽车群显示成「自助分析」）。
+    新版发送程序点开它，拿聊天里看得到的和这几条对一对，对上了才发；旧版不看这一项。单聊、钉钉、飞书不给。
+    """
+    from app.channels.wecom import single
+
+    if channel != Channel.WECOM or not group_id or single.is_single(group_id):
+        return []
+    since = datetime.now(timezone.utc) - timedelta(days=RECENT_CHAT_DAYS)
+    rows = session.scalars(
+        select(Message.content)
+        .where(Message.channel == Channel.WECOM, Message.group_id == group_id, Message.msg_type == MessageType.TEXT,
+               Message.recalled_at.is_(None), Message.sent_at >= since)
+        .order_by(Message.sent_at.desc()).limit(5 * RECENT_CHAT_COUNT))
+    out: list[str] = []
+    for content in rows:
+        text = " ".join(quotes.own_text(content or "").split())[:RECENT_CHAT_CHARS]
+        if len(re.sub(r"[\W_]", "", text)) < RECENT_CHAT_MIN or text in out:
+            continue
+        out.append(text)
+        if len(out) >= RECENT_CHAT_COUNT:
+            break
+    return out
 
 
 def agent_quote(session: Session, msg: Message, agent_id: str | None) -> AgentQuote:

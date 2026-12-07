@@ -131,8 +131,25 @@ def edit_team(team_id: uuid.UUID, body: TeamPatch, _: Staff = Depends(auth.requi
         raise HTTPException(status.HTTP_404_NOT_FOUND, "分组不存在")
     if body.lead_id is not None and session.get(Staff, body.lead_id) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在")
-    team.lead_id = body.lead_id
-    session.commit()
+    if "ops_for_team_id" in body.model_fields_set:
+        target = session.get(Team, body.ops_for_team_id) if body.ops_for_team_id else None
+        if body.ops_for_team_id and (target is None or target.id == team.id or target.ops_for_team_id):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "运维搭档目标无效")
+        if target:
+            if session.scalar(select(Team.id).where(Team.ops_for_team_id == team.id)):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "已有运维搭档的组不能成为运维搭档")
+            other = session.scalar(select(Team).where(Team.ops_for_team_id == target.id, Team.id != team.id))
+            if other:
+                raise HTTPException(status.HTTP_409_CONFLICT, f"{other.name} 已经是它的运维搭档")
+        team.ops_for_team_id = body.ops_for_team_id
+    if "lead_id" in body.model_fields_set:
+        team.lead_id = body.lead_id
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        other = session.scalar(select(Team).where(Team.ops_for_team_id == body.ops_for_team_id, Team.id != team_id))
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{other.name if other else '其他组'} 已经是它的运维搭档") from exc
     session.refresh(team)
     return team
 
