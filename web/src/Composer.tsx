@@ -199,6 +199,8 @@ export default function Composer(props: Props) {
   const [basis, setBasis] = useState<Basis>(null);
   const [unlinked, setUnlinked] = useState(false); // 点了 ×，自己打字时不再自动关联
   const [chatOpen, setChatOpen] = useState(false);
+  // 在建议卡上直接改过的回复（只算这条建议的这一版；换一版、改写后作废），采纳时用改好的
+  const [edit, setEdit] = useState<{ id: string; base: string; text: string } | null>(null);
   const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
   const [cardPrefs, setCardPrefs] = useState<CardPrefs>(loadCardPrefs);
   const shortWindow = useShortWindow();
@@ -737,8 +739,10 @@ export default function Composer(props: Props) {
    * 采纳：建议填进输入框（开头 @ 提问的客户），光标放到最后，可以再改，按发送键发出。
    * 建议卡上的文档截图默认一起带上（和售后数字人一样配图），不要的在卡上点「不发这张」或在输入框上方点 × 去掉。
    */
+  const editedOf = (sug: InboxItem["suggestion"] | null | undefined) =>
+    sug && edit && edit.id === sug.id && edit.base === (sug.content ?? "") ? edit.text : null;
   const applySuggestion = (item: InboxItem) => {
-    const content = withAt(keptAts() + (item.suggestion?.content ?? ""), item);
+    const content = withAt(keptAts() + (editedOf(item.suggestion) ?? item.suggestion?.content ?? ""), item);
     addDocImages(docImagesOf(item), true);
     setText(content);
     setLinked(item);
@@ -782,6 +786,8 @@ export default function Composer(props: Props) {
   };
 
   const s = focus?.suggestion;
+  const edited = editedOf(s);
+  const replyText = edited ?? s?.content ?? "";
   const inUse = !!s && linked?.suggestion?.id === s.id && basis === "suggestion"; // 建议已填进输入框，面板收起
   const maybeNoReply = !!s && s.status === "ready" && s.needs_reply === false && !s.reopened_by;
   const basisInfo = s ? knowledgeBasis(s) : null;
@@ -938,7 +944,7 @@ export default function Composer(props: Props) {
                     </button>
                   )}
                   <button className="ai-preview" title="点开看完整建议" onClick={toggleCard}>
-                    {s.content ?? "AI 没有写回复"}
+                    {s.content ? replyText : "AI 没有写回复"}
                   </button>
                 </>
               )}
@@ -1064,17 +1070,30 @@ export default function Composer(props: Props) {
               {/* 第四块：建议的回复 */}
               <span className={`sug-label ${s.content ? "at-box" : ""}`}>建议回复</span>
               {s.content ? (
-                <div className="sug-reply">
-                  <CopyButton text={s.content} label="复制" title="复制 AI 建议的文字" />
-                  <p className="ai-text">
-                    {focusAskers.map((who) => (
-                      <span key={who.name}>
-                        <mark className="mention" title="采纳时会在开头 @ 这位客户，发出后对方会收到 @ 提醒">
-                          @{who.name}
-                        </mark>{" "}
-                      </span>
-                    ))}
-                    {s.content}
+                <div className={`sug-reply ${edited !== null ? "edited" : ""}`}>
+                  <CopyButton text={replyText} label="复制" title="复制建议的文字（改过的复制改好的）" />
+                  {focusAskers.length > 0 && (
+                    <p className="ai-text ai-at">
+                      {focusAskers.map((who) => (
+                        <span key={who.name}>
+                          <mark className="mention" title="采纳时会在开头 @ 这位客户，发出后对方会收到 @ 提醒">
+                            @{who.name}
+                          </mark>{" "}
+                        </span>
+                      ))}
+                    </p>
+                  )}
+                  <EditableReply
+                    value={replyText}
+                    onChange={(text) => setEdit({ id: s.id, base: s.content ?? "", text })}
+                  />
+                  <p className="sug-edit-note">
+                    {edited !== null ? "已改过，采纳时用改好的" : "可以直接点进来改字，不用 AI 重新写"}
+                    {edited !== null && (
+                      <button className="link" title="不要自己改的，回到 AI 写的原文" onClick={() => setEdit(null)}>
+                        还原
+                      </button>
+                    )}
                   </p>
                   {s.images && s.images.length > 0 && (
                     <DocImages
@@ -1513,5 +1532,29 @@ function DocImages({ images, skipped, onToggle, onView }: {
         })}
       </div>
     </div>
+  );
+}
+
+
+/** 建议回复正文：看着和普通文字一样，点进去就能直接改几个字，不用 AI 重新生成；高度跟着内容走 */
+function EditableReply({ value, onChange }: { value: string; onChange: (text: string) => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`; // 加上上下边框，最后一行不被切
+  }, [value]);
+  return (
+    <textarea
+      ref={ref}
+      className="ai-text ai-edit"
+      value={value}
+      rows={1}
+      spellCheck={false}
+      aria-label="建议回复，可以直接改"
+      title="可以直接改字，改完点「采纳」带进输入框"
+      onChange={(e) => onChange(e.target.value)}
+    />
   );
 }
