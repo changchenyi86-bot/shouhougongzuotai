@@ -2,12 +2,12 @@ import logging
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from app import db, ingest
+from app import db, ingest, quotes
 from app.channels.dingtalk import SELF_SINCE_KEY, events, media
 from app.channels.dingtalk.directory import directory
 from app.channels.dingtalk.dws import client, DwsError
 from app.config import settings
-from app.models import Channel, DingTalkChat, Message, SendStatus, SendTask, SyncCursor
+from app.models import Channel, DingTalkChat, Message, MessageType, SendStatus, SendTask, SyncCursor
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ def receive(session, raw, source='event'):
     except Exception as exc:
         log.debug('获取钉钉成员失败 cid=%s: %s', n['cid'], exc)
         members = {}
-    data = events.to_message_in(n, chat.name, chat.external, members)
+    data = events.to_message_in(n, chat.name, chat.external, members, quoted_who(session, n))
     member = members.get(n['sender_id']) or {}
     if member.get('corp_id'):
         data.raw['sender_corp_id'] = member['corp_id']
@@ -76,6 +76,29 @@ def receive(session, raw, source='event'):
     if created and media.wants_media(msg):
         media.submit(msg.id)
     return created
+
+
+def quoted_who(session, n):
+    """被引用的那条在工作台里的发送人名字（群昵称，和聊天记录里显示的一致）；没收过那条返回 None。"""
+    q = n.get('quoted')
+    if not q or not q['id']:
+        return None
+    return session.scalar(select(Message.sender_name).where(
+        Message.channel == Channel.DINGTALK, Message.group_id == n['cid'], Message.external_id == q['id']))
+
+
+def backfill_quotes(session):
+    """之前收的钉钉引用回复只存了回复本身：按原始报文补上引用（已经补过的跳过），返回补了几条。部署后跑一次。"""
+    count = 0
+    for msg in session.scalars(select(Message).where(Message.channel == Channel.DINGTALK, Message.msg_type == MessageType.TEXT)):
+        quoted = events.quoted_of(msg.raw) if isinstance(msg.raw, dict) else None
+        if not quoted or quotes.split_quote(msg.content or ''):
+            continue
+        n = {'quoted': quoted, 'cid': msg.group_id}
+        msg.content = events.with_quote(msg.content or '', quoted, quoted_who(session, n))
+        count += 1
+    session.commit()
+    return count
 
 
 def recall_event(session, message_id):

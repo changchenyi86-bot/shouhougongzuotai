@@ -463,6 +463,21 @@ class DirectoryGroupOut(BaseModel):
     ended_by: str | None = None
 
 
+class TakeoverOut(BaseModel):
+    """「我来接」：谁什么时候把会话从谁手里接过来（聊天记录里显示一条分隔线）。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    by_name: str
+    from_name: str
+    at: datetime
+
+
+class TakeOverResult(BaseModel):
+    previous: StaffBrief | None = Field(default=None, description="原来处理的人；本来就是自己的或还没分给人的为空")
+
+
 class ConversationStartOut(BaseModel):
     """一次主动发起的会话（发起会话接口也返回它；接手等着分配的会话时 started_by 为空）。"""
 
@@ -531,6 +546,7 @@ class ConversationOut(BaseModel):
     outbox: list[SendTaskOut] = Field(default=[], description="工作台发出的消息：排队、发送中、失败的，刚发出的，及 24 小时内发出、已在聊天记录里认出来的（landed，显示在那条消息下，能撤回）")
     ends: list[ConversationEndOut] = Field(default=[], description="这个群最近的会话结束记录，按时间从早到晚")
     starts: list[ConversationStartOut] = Field(default=[], description="这个群最近几次主动发起的会话，按时间从早到晚")
+    takeovers: list[TakeoverOut] = Field(default=[], description="这个群最近几次「我来接」，按时间从早到晚")
     owner: StaffBrief | None = Field(default=None, description="群负责人")
     mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
     line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")

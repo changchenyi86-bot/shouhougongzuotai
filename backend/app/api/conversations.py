@@ -15,12 +15,13 @@ from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, require_admin
 from app.db import get_session
-from app.models import (Attachment, Channel, Conversation, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
+from app.models import (Attachment, Channel, Conversation, ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
                         Message, MessageType, SendStatus, SendTask,
                         Staff, Suggestion, SuggestionStatus)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationStartOut, DirectoryGroupOut, EndIn,
                          GroupNameIn, GroupNameOut, GroupOut, LineOwnerIn,
-                         InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, StaffBrief, SuggestionOut)
+                         InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, StaffBrief, SuggestionOut,
+                         TakeoverOut, TakeOverResult)
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
 
@@ -89,6 +90,7 @@ def alerts(
     只报要我处理的：
     - 分给我的会话里客户发来的新消息（要回复的、有 AI 建议记录的；撤回的不算）；
     - 新分给我、转给我的会话（我自己发起的不算）；
+    - 我手上的会话被别人「我来接」接走了；
     - 管理员另外报还没分给人、等他手动分配的会话里的新消息。管理员不因为所有群的消息都被提醒。
     """
     now = datetime.now(timezone.utc)
@@ -132,13 +134,20 @@ def alerts(
         or_(and_(Conversation.assignee_id == staff.id, Conversation.assigned_at > since),
             and_(Conversation.co_assignee_id == staff.id, Conversation.co_assigned_at > since)),
     )).all()
+    took = set(session.scalars(select(ConversationTakeover.conversation_id).where(
+        ConversationTakeover.by_id == staff.id, ConversationTakeover.at > since))) if assigned else set()
     for c in assigned:
         key = (c.channel, c.group_id)
-        if key in reported or c.started_by == staff.name:
+        if key in reported or c.started_by == staff.name or c.id in took:  # 自己发起的、自己「我来接」的不报
             continue
         at = c.co_assigned_at if c.co_assignee_id == staff.id else c.assigned_at
         items.append({"id": f"assigned-{c.id}-{at.isoformat()}", "kind": "assigned", "channel": c.channel,
                       "group_id": c.group_id, "group_name": None, "sender_name": None, "preview": "", "at": at})
+    # 我手上的会话被别人「我来接」接走了
+    for t in session.scalars(select(ConversationTakeover).where(
+            ConversationTakeover.from_id == staff.id, ConversationTakeover.at > since)):
+        items.append({"id": f"taken-{t.id}", "kind": "taken", "channel": t.channel, "group_id": t.group_id,
+                      "group_name": None, "sender_name": t.by_name, "preview": f"{t.by_name} 接走了这个会话", "at": t.at})
     items.sort(key=lambda i: i["at"], reverse=True)
     items = items[:ALERT_LIMIT]
     names: dict[tuple, str | None] = {}
@@ -331,6 +340,24 @@ def start_conversation(body: EndIn, staff: Staff = Depends(current_staff),
     return conv
 
 
+@router.post("/conversations/take-over", response_model=TakeOverResult)
+def take_over(body: EndIn, staff: Staff = Depends(current_staff), session: Session = Depends(get_session)) -> TakeOverResult:
+    """「我来接」：任何技术支持都能把别人手上进行中的会话直接接过来（用户 12-07 定），不用等对方转。
+
+    原来处理的人收到提醒（新消息提醒里「某某 接走了这个会话」），聊天记录里留一条分隔线。没有进行中的会话返回 409。
+    """
+    exists = session.scalar(
+        select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1))
+    if exists is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
+    try:
+        previous = routing.take_over(session, staff, body.channel, body.group_id)
+    except routing.NoConversation as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    session.commit()
+    return TakeOverResult(previous=_brief(previous))
+
+
 @router.put("/groups/owner", status_code=status.HTTP_204_NO_CONTENT)
 def set_owner(body: OwnerIn, staff: Staff = Depends(require_admin), session: Session = Depends(get_session)) -> None:
     """指定或取消群负责人（管理员）。群里有进行中、还没分给人的会话时，按新负责人重新分配。"""
@@ -502,6 +529,7 @@ def conversation(
     from app.channels.wecom import single
     single_info = single.outputs(session, [(channel, group_id)]).get((channel, group_id))
     extra = dict(single=single_info, outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
+                 takeovers=_takeovers(session, channel, group_id),
                  owner=_brief(routing.owner_of(session, channel, group_id)),
                  assignee=_brief(conv.assignee) if conv else None,
                  co_assignee=_brief(conv.co_assignee) if conv else None, conversation_open=conv is not None,
@@ -538,6 +566,14 @@ def _starts(session: Session, channel: Channel, group_id: str, limit: int = 100)
         .order_by(Conversation.opened_at.desc()).limit(limit)
     ).all()
     return [ConversationStartOut.model_validate(c) for c in reversed(rows)]
+
+
+def _takeovers(session: Session, channel: Channel, group_id: str, limit: int = 100) -> list[TakeoverOut]:
+    rows = session.scalars(
+        select(ConversationTakeover).where(ConversationTakeover.channel == channel, ConversationTakeover.group_id == group_id)
+        .order_by(ConversationTakeover.at.desc()).limit(limit)
+    ).all()
+    return [TakeoverOut.model_validate(t) for t in reversed(rows)]
 
 
 def _outbox(session: Session, channel: Channel, group_id: str) -> list[SendTaskOut]:

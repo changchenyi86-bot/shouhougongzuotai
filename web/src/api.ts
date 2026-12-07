@@ -592,6 +592,14 @@ export interface ConversationStart {
   started_at: string;
 }
 
+/** 「我来接」：谁把会话从谁手里接了过来 */
+export interface ConversationTakeover {
+  id: string;
+  by_name: string;
+  from_name: string;
+  at: string;
+}
+
 export interface Conversation {
   items: InboxItem[];
   has_more_before: boolean;
@@ -601,6 +609,8 @@ export interface Conversation {
   ends: ConversationEnd[];
   /** 这个群最近几次主动发起的会话，从早到晚 */
   starts?: ConversationStart[];
+  /** 这个群最近几次「我来接」，从早到晚 */
+  takeovers?: ConversationTakeover[];
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
   co_assignee?: StaffBrief | null;
@@ -616,10 +626,10 @@ export type GroupView = "todo" | "unassigned" | "all";
 /** 工作台有没有新变化（新消息、AI 建议、会话分配），版本号变了再去刷新列表和聊天记录 */
 export const fetchUpdates = () => call<{ version: string }>("/api/updates");
 
-/** 新消息提醒的一条：分给我的会话里客户的新消息、新转给我的会话；管理员另有等他分配的会话里的新消息 */
+/** 新消息提醒的一条：分给我的会话里客户的新消息、新转给我的会话、我手上被别人接走的会话；管理员另有等他分配的会话里的新消息 */
 export interface AlertItem {
   id: string;
-  kind: "message" | "assigned" | "unassigned";
+  kind: "message" | "assigned" | "unassigned" | "taken";
   channel: Channel;
   group_id: string;
   group_name: string | null;
@@ -665,6 +675,10 @@ export function fetchGroupDirectory(q: string): Promise<DirectoryGroup[]> {
 export function startConversation(channel: Channel, groupId: string): Promise<ConversationStart> {
   return call("/api/conversations/start", { method: "POST", body: JSON.stringify({ channel, group_id: groupId }) });
 }
+
+/** 「我来接」：把别人手上进行中的会话直接接过来，返回原来处理的人（本来就是自己的、没分给人的为空） */
+export const takeOverConversation = (channel: Channel, group_id: string) =>
+  post<{ previous: StaffBrief | null }>("/api/conversations/take-over", { channel, group_id });
 
 export interface GroupNameResult {
   channel: Channel;

@@ -10,6 +10,7 @@ import type {
   ChatTurn,
   ConversationEnd,
   ConversationStart,
+  ConversationTakeover,
   DirectoryGroup,
   Gap,
   GapState,
@@ -195,6 +196,7 @@ interface Room {
   ends: ConversationEnd[];
   /** 技术支持主动发起会话的记录 */
   starts?: ConversationStart[];
+  takeovers?: ConversationTakeover[];
 }
 
 /** 演示里的飞书机器人：进了零售客户群（测试群），还进过一个已经被移出的群 */
@@ -1338,6 +1340,16 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return startIn(r);
   }
 
+  if (path === "conversations/take-over" && method === "POST") {
+    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
+    if (!r.group.conversation_open) throw new MockHttpError(409, "这个群现在没有进行中的会话，直接发起就行");
+    const previous = r.group.assignee && r.group.assignee.id !== ME.id ? r.group.assignee : null;
+    r.group.assignee = { id: ME.id, name: ME.name };
+    if (previous)
+      (r.takeovers ??= []).push({ id: `take${++seq}`, by_name: ME.name, from_name: previous.name, at: new Date().toISOString() });
+    return { previous };
+  }
+
   if (path === "groups") {
     const view = query.get("view");
     return rooms
@@ -1374,6 +1386,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       outbox: r?.outbox ?? [],
       ends: r?.ends ?? [],
       starts: r?.starts ?? [],
+      takeovers: r?.takeovers ?? [],
       owner: r?.group.owner ?? null,
       assignee: r?.group.assignee ?? null,
       conversation_open: r?.group.conversation_open ?? false,

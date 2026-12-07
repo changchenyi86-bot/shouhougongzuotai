@@ -143,7 +143,43 @@ def normalize(obj, source):
     return dict(message_id=str(mid), cid=str(cid), sender_id=str(sender), sender_name=name, msg_type=str(typ),
                 content=body, create_time=sent, media=body if isinstance(body, dict) else {},
                 recalled=pick(obj, 'recalled', 'isRecalled', 'is_recalled') in (True, 1, 'true', '1'),
-                title=pick(obj, 'conversation_title', 'conversation_name', 'conversationTitle'), raw=obj)
+                title=pick(obj, 'conversation_title', 'conversation_name', 'conversationTitle'), quoted=quoted_of(obj), raw=obj)
+
+
+def quoted_of(obj):
+    """引用回复里被引用的那条：事件里是 quoted_message，历史消息里是 quotedMessage（12-07 demo 库实测，都只一层）。
+    返回 {'id', 'sender_id', 'sender', 'text'}；不是引用回复返回 None。"""
+    q = _body(pick(obj, 'quoted_message', 'quotedMessage', 'quoteMessage')) if isinstance(obj, dict) else None
+    if not isinstance(q, dict) or not q:
+        return None
+    text = pick(q, 'content', 'text')
+    text = text if isinstance(text, str) else _rich(text) if text is not None else ''
+    if parsed := parse_text(text):
+        text = parsed[1]
+    sender = pick(q, 'sender', 'senderNick', 'senderName', 'sender_name')
+    if isinstance(sender, dict):
+        sender = pick(sender, 'nick', 'name')
+    return {'id': str(pick(q, 'message_id', 'openMessageId', 'messageId', 'msgId') or ''),
+            'sender_id': str(pick(q, 'sender_open_dingtalk_id', 'senderOpenDingTalkId', 'senderId', 'sender_id') or ''),
+            'sender': str(sender or ''), 'text': text.strip()}
+
+
+_AT_ID = re.compile(r'@(\d{4,})')
+
+
+def with_quote(content, quoted, who=None, members=None):
+    """钉钉的引用回复在工作台里和企业微信一样显示：正文前面拼上「名字：被引用的话」和分隔线（app.quotes 认这种格式），
+    聊天记录里显示成回复下面一块引用、AI 也看得到引用了什么。被引用的话里 @ 的人钉钉只给编号，认得出的换成名字。"""
+    from app.quotes import DIVIDER
+
+    if not quoted or not quoted.get('text'):
+        return content
+    members = members or {}
+    text = _AT_ID.sub(lambda m: '@' + ((members.get(m.group(1)) or {}).get('name') or m.group(1)), quoted['text'])
+    who = who or (members.get(quoted['sender_id']) or {}).get('name') or quoted['sender'] or '群成员'
+    who = re.sub(r'[：:「」\n]', ' ', who).strip()[:40] or '群成员'
+    return f'「{who}：{text}」\n{DIVIDER}\n{content}'
+
 
 
 def _rich(value):
@@ -197,8 +233,10 @@ def _safe(obj):
     return copy.deepcopy(obj)
 
 
-def to_message_in(n, chat_name, external, members):
+def to_message_in(n, chat_name, external, members, quoted_who=None):
     typ, content = content_of(n)
+    if typ == MessageType.TEXT and n.get('quoted'):
+        content = with_quote(content, n['quoted'], quoted_who, members)
     member = members.get(n['sender_id']) or {}
     return MessageIn(channel=Channel.DINGTALK, external_id=n['message_id'], group_id=n['cid'], group_name=chat_name or n['title'],
                      is_external_group=bool(external), sender_id=n['sender_id'], sender_name=member.get('name') or n['sender_name'],

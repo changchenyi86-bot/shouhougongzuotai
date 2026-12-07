@@ -6,6 +6,7 @@ import {
   SENDER_OF,
   addColleague,
   assignConversation,
+  takeOverConversation,
   cancelTask,
   dismissTask,
   endConversation,
@@ -29,6 +30,7 @@ import {
   type MentionRef,
   type ConversationEnd,
   type ConversationStart,
+  type ConversationTakeover,
   type CustomerCard as CustomerCardData,
   type Group,
   type GroupView,
@@ -332,11 +334,19 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
   return <span className="owner-chip">{owner ? ownerText : "没有负责人"}</span>;
 }
 
-/** 聊天记录里的分隔线：会话结束、主动发起会话 */
-type Mark = { id: string; at: string; end?: ConversationEnd; start?: ConversationStart };
+/** 聊天记录里的分隔线：会话结束、主动发起会话、「我来接」 */
+type Mark = { id: string; at: string; end?: ConversationEnd; start?: ConversationStart; take?: ConversationTakeover };
 
 function MarkSep({ mark }: { mark: Mark }) {
   if (mark.end) return <EndSep end={mark.end} />;
+  if (mark.take)
+    return (
+      <div className="end-sep start">
+        <span>
+          {mark.take.by_name} 接过了会话{mark.take.from_name ? `（原来 ${mark.take.from_name} 在处理）` : ""} · {endTime(mark.at)}
+        </span>
+      </div>
+    );
   return (
     <div className="end-sep start">
       <span>{mark.start!.started_by} 发起了会话 · {endTime(mark.at)}</span>
@@ -753,6 +763,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [outbox, setOutbox] = useState<SendTask[]>([]);
   const [ends, setEnds] = useState<ConversationEnd[]>([]);
   const [starts, setStarts] = useState<ConversationStart[]>([]);
+  const [takes, setTakes] = useState<ConversationTakeover[]>([]);
   const [picking, setPicking] = useState(false); // 正在选群发起会话
   const [who, setWho] = useState<Who>(NOBODY);
   const [transferOpen, setTransferOpen] = useState(false);
@@ -842,6 +853,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setOutbox([]);
     setEnds([]);
     setStarts([]);
+    setTakes([]);
     setWho(NOBODY);
     setSingle(null);
     setFocusId(null);
@@ -855,6 +867,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setOutbox(c.outbox);
         setEnds(c.ends);
         setStarts(c.starts ?? []);
+        setTakes(c.takeovers ?? []);
         setWho(whoOf(c));
         setSingle(c.single ?? null);
         setMoreBefore(c.has_more_before);
@@ -913,6 +926,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       setItems((prev) => [...c.items, ...prev]);
       setEnds(c.ends);
       setStarts(c.starts ?? []);
+      setTakes(c.takeovers ?? []);
       setMoreBefore(c.has_more_before);
     } catch (e) {
       if (openSeq.current === seq) notify(`加载失败：${(e as Error).message}`);
@@ -929,6 +943,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       setOutbox(c.outbox);
       setEnds(c.ends);
       setStarts(c.starts ?? []);
+      setTakes(c.takeovers ?? []);
       setMoreAfter(c.has_more_after);
     } catch (e) {
       if (openSeq.current === seq) notify(`加载失败：${(e as Error).message}`);
@@ -960,15 +975,17 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setOutbox(c.outbox);
         setEnds(c.ends);
         setStarts(c.starts ?? []);
+        setTakes(c.takeovers ?? []);
         setWho(whoOf(c));
         setSingle(c.single ?? null);
         if (!moreAfter) setMoreAfter(c.has_more_after);
       } catch (e) {
         if (openSeq.current !== seq) return;
-        // 会话被转给了别人，这个群已经不归我了
-        if ((e as Error).message === "这个群没有分给你") {
+        // 会话被转给了别人、或被别人「我来接」接走了，这个群已经不归我了
+        const why = (e as Error).message;
+        if (why === "这个群没有分给你" || why.startsWith("这个群已被")) {
           setTarget(null);
-          notify("这个群已经转给别人处理了");
+          notify(why.startsWith("这个群已被") ? why : "这个群已经转给别人处理了");
         }
         /* 其他错误：下次再刷新 */
       }
@@ -1096,6 +1113,23 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     fetchStaff()
       .then(setColleagues)
       .catch((e: Error) => notify(`加载同事失败：${e.message}`));
+  };
+
+  // 「我来接」：群负责人等看得到这个群、但会话在别人手上时，直接接过来（对方收到提醒）
+  const takeOver = async () => {
+    if (!target) return;
+    setBusy(true);
+    try {
+      const { previous } = await takeOverConversation(target.channel, target.group_id);
+      notify(previous ? `已接过来，${previous.name} 那边会收到提醒` : "这次会话由你处理");
+      setTransferOpen(false);
+      refresh();
+      loadGroups();
+    } catch (e) {
+      notify(`接手失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const transfer = async (to: Staff) => {
@@ -1366,6 +1400,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const openCount = Math.max(current ? current.pending_count : 0, open.length + unsent);
   const canTransfer =
     who.open && (admin || who.assignee?.id === me.id || who.coAssignee?.id === me.id || who.owner?.id === me.id);
+  // 管理员不接会话（只分配），要接用「转给同事」选自己
+  const canTake = who.open && !!who.assignee && !admin && who.assignee.id !== me.id && who.coAssignee?.id !== me.id;
   const ranked = colleagues
     .filter((s) => s.active && s.id !== who.assignee?.id && s.id !== who.coAssignee?.id)
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
@@ -1378,6 +1414,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     const marks: Mark[] = [
       ...ends.map((e) => ({ id: e.id, at: e.ended_at, end: e })),
       ...starts.map((s) => ({ id: `start-${s.id}`, at: s.started_at, start: s })),
+      ...takes.map((t) => ({ id: `take-${t.id}`, at: t.at, take: t })),
     ].sort((a, b) => ms(a.at) - ms(b.at));
     for (const e of marks) {
       const t = ms(e.at);
@@ -1391,7 +1428,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       after.set(i, [...(after.get(i) ?? []), e]);
     }
     return { before, after };
-  }, [ends, starts, items, moreBefore, moreAfter]);
+  }, [ends, starts, takes, items, moreBefore, moreAfter]);
 
   return (
     <div className={`chat-layout ${target && cardOpen ? "with-card" : ""}`}>
@@ -1576,6 +1613,15 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               )}
               <WhoChip who={who} me={me} lastEnd={openCount === 0 ? ends[ends.length - 1] : undefined} />
               <div className="head-actions" ref={transferBox}>
+                {canTake && (
+                  <button
+                    disabled={busy}
+                    title={`从${who.assignee?.name ?? "别人"}手里接过这次会话，对方会收到提醒`}
+                    onClick={takeOver}
+                  >
+                    我来接
+                  </button>
+                )}
                 {canTransfer && (
                   <button disabled={busy} aria-expanded={transferOpen} onClick={() => (transferOpen ? setTransferOpen(false) : openTransfer())}>
                     {who.assignee ? "转给同事" : "分给…"}

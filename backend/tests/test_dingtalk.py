@@ -903,3 +903,32 @@ def test_recall_not_judged_when_list_has_unidentified_rows(ding):
         ding.history['c1'] = [{'createTime': _ago(8), 'content': '没有编号'}]
         sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30))
         assert not _recalled(s, 'gone')
+
+
+def test_customer_quote_shown_like_wecom(ding):
+    """客户在钉钉里引用回复：工作台聊天记录里显示被引用的话（12-07 泡泡反馈群姜瑜反馈，之前只存了回复本身）。"""
+    from app import quotes
+    with db.SessionLocal() as s:
+        assert sync.receive(s, event('q0', sender='internal', content='新建的数据表格拖入的字段预览后也有这个问题吗?'))
+        # 事件（下划线格式）：被引用人名字取工作台里那条的发送人（群昵称），引用原文里 @ 的编号认得出的换成名字
+        quoted = {'message_id': 'q0', 'conversation_id': 'c1', 'sender': '姜姜', 'sender_open_dingtalk_id': 'internal',
+                  'content': '新建的数据表格拖入的字段预览后也有这个问题吗?', 'create_time': 1}
+        assert sync.receive(s, event('r1', content='@BI支持-姜姜 请问这个能解决吗', quoted_message=quoted))
+        msg = s.scalar(select(Message).where(Message.external_id == 'r1'))
+        assert quotes.split_quote(msg.content) == ('同事', '新建的数据表格拖入的字段预览后也有这个问题吗?', '@BI支持-姜姜 请问这个能解决吗')
+        assert quotes.own_text(msg.content) == '@BI支持-姜姜 请问这个能解决吗'
+        # 历史消息（驼峰格式）、被引用的是图片、工作台没收过那条：用引用里给的名字
+        h = {'openMessageId': 'r2', 'openConversationId': 'c1', 'senderOpenDingTalkId': 'customer', 'sender': '客户',
+             'content': '这个图里的报错', 'createTime': event()['create_time'],
+             'quotedMessage': {'openMessageId': 'old', 'sender': '老李', 'senderOpenDingTalkId': 'x9',
+                               'content': '[图片](mediaId=abc)', 'createTime': '1'}}
+        assert sync.receive(s, h, 'history')
+        msg = s.scalar(select(Message).where(Message.external_id == 'r2'))
+        assert quotes.split_quote(msg.content) == ('老李', '[图片]', '这个图里的报错')
+        assert events.with_quote('好的', {'id': '', 'sender_id': '', 'sender': '甲：乙「丙」', 'text': '@123456 看下'},
+                                 members={'123456': {'name': '王工'}}) == f'「甲 乙 丙：@王工 看下」\n{quotes.DIVIDER}\n好的'
+        # 之前收的只存了回复：补一次，已补过的不重复
+        msg.content = '这个图里的报错'
+        s.commit()
+        assert sync.backfill_quotes(s) == 1 and sync.backfill_quotes(s) == 0
+        assert quotes.split_quote(s.scalar(select(Message).where(Message.external_id == 'r2')).content)[1] == '[图片]'
