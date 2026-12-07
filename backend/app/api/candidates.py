@@ -135,7 +135,7 @@ def list_candidates(
     if author:
         stmt = stmt.where(KnowledgeCandidate.author == author)
     order = KnowledgeCandidate.reviewed_at if view in ("approved", "rejected") else KnowledgeCandidate.created_at
-    stmt = stmt.order_by(order.desc().nulls_last(), KnowledgeCandidate.created_at.desc())
+    stmt = stmt.order_by(order.is_(None), order.desc(), KnowledgeCandidate.created_at.desc())
     seen, where, owners = _visible(session, staff, list(session.scalars(stmt)))
     return [_out(session, c, where, owners) for c, _ in seen[:limit]]
 

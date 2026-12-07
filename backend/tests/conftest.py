@@ -71,10 +71,44 @@ def fake_llm(monkeypatch):
     return fake
 
 
+_MYSQL = None
+
+
+def _mysql_engine():
+    """TEST_DATABASE_URL 指向一个空的 MySQL 库时，用例跑在 MySQL 上（迁库验收用）：表只建一次，每个用例开始前清空，
+    自增编号归 1；测试里建过旧结构的表删掉，让启动时按现在的结构重建。"""
+    global _MYSQL
+    from sqlalchemy import inspect, text
+
+    from app import models  # noqa: F401
+    from app.db import Base
+    from app.renewals import models as _renewals  # noqa: F401
+
+    if _MYSQL is None:
+        _MYSQL = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
+    with _MYSQL.begin() as conn:
+        conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
+        insp = inspect(conn)
+        for t in insp.get_table_names():
+            meta = Base.metadata.tables.get(t)
+            if meta is None or {c["name"] for c in insp.get_columns(t)} != {c.name for c in meta.columns}:
+                conn.execute(text(f"DROP TABLE `{t}`"))
+            else:
+                conn.execute(text(f"DELETE FROM `{t}`"))
+        for (t,) in conn.execute(text("SELECT table_name FROM information_schema.tables "
+                                      "WHERE table_schema = DATABASE() AND auto_increment > 1")):
+            conn.execute(text(f"ALTER TABLE `{t}` AUTO_INCREMENT = 1"))
+        conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
+    return _MYSQL
+
+
 @pytest.fixture()
 def client(monkeypatch, fake_llm):
-    engine = create_engine("sqlite+pysqlite:///:memory:", poolclass=StaticPool,
-                           connect_args={"check_same_thread": False})
+    if os.environ.get("TEST_DATABASE_URL"):
+        engine = _mysql_engine()
+    else:
+        engine = create_engine("sqlite+pysqlite:///:memory:", poolclass=StaticPool,
+                               connect_args={"check_same_thread": False})
     monkeypatch.setattr(db, "engine", engine)
     monkeypatch.setattr(db, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
     from app import colleagues
