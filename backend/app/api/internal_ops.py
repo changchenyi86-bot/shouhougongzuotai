@@ -24,6 +24,5 @@ def sync_status():
 
 
 @router.get('/snapshot')
-def snapshot(request: Request):
-    # 和管理员接口共用：带上请求，版本号没变时一样回 304（#183 给 ops.snapshot 加了 request 参数）
-    return ops.snapshot(request)
+def snapshot():
+    return ops.snapshot()
