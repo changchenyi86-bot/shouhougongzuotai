@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.ai.usage import PURPOSES
@@ -98,11 +98,12 @@ class _Acc:
         self._cost = 0.0
         self._priced = False
 
-    def add(self, r: TokenUsage) -> None:
+    def add(self, r) -> None:
+        """r 是一组记录在数据库里汇总好的数（见 _sums）：同一个模型的调用次数、各种 token 合计。"""
         t = self.t
-        t.calls += 1
-        t.failed += 0 if r.ok else 1
-        t.estimated += 1 if r.estimated else 0
+        t.calls += r.calls
+        t.failed += r.failed
+        t.estimated += r.estimated
         t.input_tokens += r.input_tokens
         t.output_tokens += r.output_tokens
         t.cached_tokens += r.cached_tokens
@@ -111,7 +112,7 @@ class _Acc:
         if p is None:
             t.unpriced_tokens += r.input_tokens + r.output_tokens
             return
-        cached = min(r.cached_tokens, r.input_tokens)
+        cached = r.cached_capped  # 每条记录命中缓存的部分不超过它的输入，按条取小再合计
         cached_price = p.cached_price if p.cached_price is not None else p.input_price
         self._cost += ((r.input_tokens - cached) * p.input_price + cached * cached_price
                        + r.output_tokens * p.output_price) / 1_000_000
@@ -120,6 +121,30 @@ class _Acc:
     def out(self) -> Totals:
         self.t.cost = round(self._cost, 4) if self._priced else None
         return self.t
+
+
+def _sums(session: Session, start: datetime, end: datetime, *keys):
+    """[start, end) 之间的记录按 keys 分组在数据库里汇总。
+
+    12-07 以前把这段时间的每条记录都查成对象在 Python 里逐条加（一周几万条），打开模型用量页要等好几秒，
+    还占住后台唯一的处理进程，别人的页面跟着卡。"""
+    cols = (
+        func.count().label("calls"),
+        func.coalesce(func.sum(case((TokenUsage.ok.is_(True), 0), else_=1)), 0).label("failed"),
+        func.coalesce(func.sum(case((TokenUsage.estimated.is_(True), 1), else_=0)), 0).label("estimated"),
+        func.coalesce(func.sum(TokenUsage.input_tokens), 0).label("input_tokens"),
+        func.coalesce(func.sum(TokenUsage.output_tokens), 0).label("output_tokens"),
+        func.coalesce(func.sum(TokenUsage.cached_tokens), 0).label("cached_tokens"),
+        func.coalesce(func.sum(case((TokenUsage.cached_tokens < TokenUsage.input_tokens, TokenUsage.cached_tokens),
+                                    else_=TokenUsage.input_tokens)), 0).label("cached_capped"),
+    )
+    return session.execute(select(*keys, *cols).where(TokenUsage.created_at >= start, TokenUsage.created_at < end)
+                           .group_by(*keys)).all()
+
+
+def _day_range(d: date) -> tuple[datetime, datetime]:
+    start = datetime.combine(d, datetime.min.time(), BEIJING).astimezone(timezone.utc)
+    return start, start + timedelta(days=1)
 
 
 def _price_out(p: ModelPrice) -> Price:
@@ -143,17 +168,18 @@ def summary(days: int = Query(7, ge=1, le=60), day: date | None = Query(None, de
     groups: dict[str, _Acc] = defaultdict(acc)
     per_day: dict[tuple[date, bool], _Acc] = defaultdict(acc)
 
-    rows = session.scalars(select(TokenUsage).where(TokenUsage.created_at >= since)
-                           .execution_options(yield_per=2000))
-    for r in rows:
-        d = _day(r.created_at)
-        per_day[(d, r.is_eval)].add(r)
-        if d != day:
-            continue
-        (evaluating if r.is_eval else online).add(r)
-        purposes[(r.purpose, r.is_eval)].add(r)
+    shown = [today - timedelta(days=days - 1 - i) for i in range(days)]
+    for d in shown:  # 每天按线上/评测、模型汇总（费用按模型单价算）
+        for r in _sums(session, *_day_range(d), TokenUsage.is_eval, TokenUsage.model):
+            per_day[(d, bool(r.is_eval))].add(r)
+    # 选中那一天再按用途、模型、群细分
+    for r in _sums(session, *_day_range(day), TokenUsage.is_eval, TokenUsage.purpose, TokenUsage.model,
+                   TokenUsage.group_name):
+        is_eval = bool(r.is_eval)
+        (evaluating if is_eval else online).add(r)
+        purposes[(r.purpose, is_eval)].add(r)
         models[r.model].add(r)
-        if not r.is_eval and r.group_name:
+        if not is_eval and r.group_name:
             groups[r.group_name].add(r)
 
     keys = [k for k in PURPOSES if (k, False) in purposes or (k, True) in purposes]
