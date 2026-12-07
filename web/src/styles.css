@@ -1554,6 +1554,32 @@ button.ai-fold[aria-expanded="true"]::after { transform: translateY(1px) rotate(
   border: 1px solid var(--border);
 }
 .sug-reply .ai-text { margin: 0; }
+/* 建议回复可以直接改：平时看着就是文字，鼠标移上去、点进去才露出编辑框 */
+.sug-reply:has(.ai-edit) { position: relative; }
+.sug-reply:has(.ai-edit) > .copy-btn { position: absolute; top: 7px; right: 6px; float: none; margin: 0; z-index: 1; }
+.sug-reply .ai-at { margin-bottom: 2px; padding-right: 52px; }
+.ai-panel textarea.ai-edit {
+  display: block;
+  min-height: 1.7em;
+  padding: 2px 52px 2px 4px;
+  margin: 0 -4px;
+  border: 1px dashed transparent;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text);
+  resize: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  width: calc(100% + 8px);
+}
+.ai-panel textarea.ai-edit:hover { border-color: var(--border-strong); cursor: text; }
+.ai-panel textarea.ai-edit:focus { outline: none; box-shadow: none; border-style: solid; border-color: var(--accent); background: var(--panel); }
+.sug-reply.edited { border-color: var(--accent); }
+.sug-edit-note { display: flex; gap: 8px; align-items: center; margin: 4px 0 0; font-size: 12px; line-height: 18px; color: var(--text-3); }
+.sug-edit-note .link { font-size: 12px; }
 .sug-reply .copy-btn { float: right; height: 24px; margin: -1px -4px 0 10px; color: var(--text-2); }
 
 /* 按钮：采纳（主）、修改；无需回复是靠右的文字按钮。内容长、卡片要滚动时按钮贴在卡片底部，不用往下翻找 */
