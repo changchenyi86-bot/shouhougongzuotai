@@ -79,6 +79,7 @@ _NEW_COLUMNS = {
                     "takes_groups": "BOOLEAN DEFAULT FALSE", "holder_id": "UUID"},
     "tickets": {"rd_contact": "VARCHAR(128)", "ep_id": "INTEGER", "ep_state_code": "INTEGER", "ep_submit_state": "VARCHAR(16)",
                 "ep_submit_at": "TIMESTAMP WITH TIME ZONE", "ep_submit_context": "JSON"},
+    "popo_feedback": {"title": "VARCHAR(80)", "outcome": "TEXT", "done_at": "TIMESTAMP WITH TIME ZONE"},
 }
 # 早期版本的非空约束需要放开
 _DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"]}

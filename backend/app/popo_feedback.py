@@ -2,14 +2,16 @@
 
 泡泡把群里 @ 机器人的消息（事件 IM_CHAT_TO_ROBOT_AT_MSG）加密推到 /popo/autoloop-callback。这里验签、解密，
 是 settings.popo_feedback_groups 里的群就记一条 PopoFeedback，马上用机器人在群里回一句「收到」；
-Claude 定时来看，判断修不修，修完用 `reply` 在群里回结果。事件照旧转给中转（私聊那套不变）。
+AI 看出是来问进度的（「XX 修好了吗」），就按处理记录回状态（待处理、在修、已上线带时间、不做带原因），不回「收到」。
+Claude 定时来看，判断修不修，修完用 `reply` 在群里回结果、`mark` 记状态。事件照旧转给中转（私聊那套不变）。
 
 在后端容器里用（Claude 经 Remote Control 调）：
     python -m app.popo_feedback list [--all]        待处理的（--all 含已处理），一行一条 JSON
     python -m app.popo_feedback show 12             一条的详情（事件字段名，图片只给个数）
     python -m app.popo_feedback images 12 /tmp/fb   把这条的图片下到目录里，只打印文件名
     python -m app.popo_feedback reply 12 已修好…    机器人在这条所在的群里回一句
-    python -m app.popo_feedback mark 12 done --kind bug --note "PR #170 已上线"
+    python -m app.popo_feedback mark 12 done --kind bug --note "PR #170" --outcome "导出按钮已修好"
+    python -m app.popo_feedback add --sender a@corp.netease.com --name 张三 --text …   补记没 @ 机器人、在群里报的
 图片地址不带令牌就能下，所以不进日志、不在命令行里打印。
 """
 import argparse
@@ -23,13 +25,16 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from typing import Literal
+
 from cryptography.hazmat.primitives import padding
+from pydantic import BaseModel, Field
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app import db, popo
 from app.config import settings
@@ -190,7 +195,7 @@ def record(event: dict) -> PopoFeedback | None:
         session.refresh(fb)
     log.info("泡泡群反馈 #%s 已记下（群 %s，%s 张图）", fb.id, group or "认不出", len(images))
     if group and settings.popo_feedback_ack.strip():
-        _later(acknowledge, fb.id)
+        _later(respond, fb.id)
     return fb
 
 
@@ -207,17 +212,115 @@ def _say(session, fb: PopoFeedback, text: str) -> str | None:
     return msg_id
 
 
-def acknowledge(feedback_id: int) -> None:
+# ---- 回群：新反馈回「收到」，问进度的按记录回状态 ----
+
+class FeedbackIntent(BaseModel):
+    intent: Literal["feedback", "query", "other"] = Field(
+        description="feedback=报新问题、提建议或补充新情况；query=主要在问之前报过的问题处理得怎么样；other=打招呼、道谢等")
+    refers_to: list[int] = Field(default_factory=list, description="intent 是 query 时，问的是候选里哪几条（编号）；看不出就空")
+    title: str = Field(default="", description="intent 是 feedback 时，不超过 20 个字概括问题，如「导出 Excel 报错」")
+
+
+SYSTEM = (
+    "你是泡泡群里的技术支持机器人。同事 @ 你报工作台（售后技术支持工作台）的 bug、提建议，或者问之前报的问题处理得怎么样。"
+    "判断这条消息：\n"
+    "- query：主要是在问之前报过的问题的进度、结果（「修好了吗」「上次那个呢」「什么时候能好」）。\n"
+    "- feedback：报新问题、提新建议、补充新情况或截图，哪怕顺带问了一句进度也算 feedback。\n"
+    "- other：只是打招呼、道谢、确认。\n"
+    "query 时从候选里挑出它问的是哪几条，按描述、引用的原话、发送人来对；对不准就留空，别硬凑。"
+)
+QUERY_HINT = re.compile(r"进度|进展|修好|好了[吗么没]|怎么样了|上线了[吗么没]|处理了[吗么没]|搞定|有结果|什么时候[能会]?[好修上]")
+STATE = {"new": "已记下，排队处理", "doing": "正在处理", "done": "已处理", "skip": "暂不处理"}
+
+
+def _label(fb: PopoFeedback) -> str:
+    title = (fb.title or "").strip() or re.sub(r"@\S+\s*", "", fb.text or "").strip()[:20] or "（图片）"
+    return f"#{fb.id} {title}"
+
+
+def _state(fb: PopoFeedback) -> str:
+    if fb.status == "done":
+        when = f"（{_local(fb.done_at)[5:16]}）" if fb.done_at else ""
+        word = {"bug": "已修好上线", "suggestion": "已做好上线"}.get(fb.kind or "", "已处理")
+        text = word + when
+    elif fb.status == "doing":
+        text = "正在修" if fb.kind == "bug" else "正在处理"
+    elif fb.status == "new" and fb.kind == "suggestion":
+        text = "已记下，待评估"
+    else:
+        text = STATE.get(fb.status, fb.status)
+    return f"{text}，{fb.outcome.strip()}" if fb.outcome and fb.outcome.strip() else text
+
+
+def _candidates(session, fb: PopoFeedback) -> list[PopoFeedback]:
+    """同一个群最近 30 天记下的反馈（不含问进度的），本人的排前面。"""
+    since = datetime.now(timezone.utc) - timedelta(days=30)
+    rows = session.scalars(select(PopoFeedback).where(
+        PopoFeedback.group_id == fb.group_id, PopoFeedback.id != fb.id, PopoFeedback.received_at >= since,
+        or_(PopoFeedback.kind.is_(None), PopoFeedback.kind != "query"))
+        .order_by(PopoFeedback.id.desc()).limit(30)).all()
+    return sorted(rows, key=lambda r: (r.sender != fb.sender, -r.id))[:20]
+
+
+def classify(session, fb: PopoFeedback, candidates: list[PopoFeedback]) -> FeedbackIntent:
+    """AI 判断是报问题还是问进度；模型出错时按关键字猜。"""
+    from app.ai import usage
+    from app.ai.llm import get_provider
+
+    lines = [f"{_label(c)}｜{c.sender_name or c.sender}｜{_local(c.received_at)[5:16]}｜{_state(c)}｜{(c.text or '')[:80]}"
+             for c in candidates]
+    prompt = (f"发送人：{fb.sender_name or fb.sender}\n消息：{fb.text or '（只有图片）'}\n\n"
+              f"候选（编号｜谁报的｜时间｜状态｜原话）：\n" + ("\n".join(lines) or "（没有）"))
+    try:
+        with usage.scope(channel="popo", group_id=fb.group_id, group_name="泡泡反馈群"):
+            result, _ = get_provider().generate(SYSTEM, prompt, FeedbackIntent)
+        known = {c.id for c in candidates}
+        result.refers_to = [i for i in result.refers_to if i in known]
+        return result
+    except Exception as exc:  # noqa: BLE001  模型不可用不影响回「收到」
+        log.warning("泡泡群反馈 #%s AI 判断失败：%s", fb.id, type(exc).__name__)
+        short = len(fb.text or "") <= 40 and not fb.images
+        return FeedbackIntent(intent="query" if short and QUERY_HINT.search(fb.text or "") else "feedback")
+
+
+def status_reply(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[PopoFeedback]) -> str:
+    by_id = {c.id: c for c in candidates}
+    picked = [by_id[i] for i in intent.refers_to if i in by_id]
+    if len(picked) == 1:
+        return f"{_label(picked[0])}：{_state(picked[0])}"
+    if not picked:
+        picked = [c for c in candidates if c.sender == fb.sender][:3]
+        if not picked:
+            return "没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。"
+        head = "没对上是哪一条，你最近报的："
+    else:
+        head = ""
+    return (head + "\n" if head else "") + "\n".join(f"{_label(c)}：{_state(c)}" for c in picked[:5])
+
+
+def respond(feedback_id: int) -> None:
     with db.SessionLocal() as session:
         fb = session.get(PopoFeedback, feedback_id)
         if fb is None or fb.acked_at or not fb.group_id:
             return
+        candidates = _candidates(session, fb)
+        intent = classify(session, fb, candidates)
+        if intent.intent == "query":
+            text = status_reply(fb, intent, candidates)
+            fb.kind, fb.status, fb.note = "query", "done", "来问进度，已按记录回复"
+            fb.done_at = datetime.now(timezone.utc)
+        else:
+            text = settings.popo_feedback_ack.strip()
+            if intent.title.strip():
+                fb.title = intent.title.strip()[:80]
+            if intent.intent == "other":
+                fb.kind = "other"
         try:
-            _say(session, fb, settings.popo_feedback_ack.strip())
+            _say(session, fb, text)
             fb.acked_at, fb.ack_error = datetime.now(timezone.utc), None
         except popo.PopoError as exc:
             fb.ack_error = str(exc)[:500]
-            log.warning("泡泡群反馈 #%s 回「收到」失败：%s", feedback_id, exc)
+            log.warning("泡泡群反馈 #%s 回群失败：%s", feedback_id, exc)
         session.commit()
 
 
@@ -234,8 +337,8 @@ def _local(dt: datetime | None) -> str:
 def _brief(fb: PopoFeedback) -> dict:
     return {"id": fb.id, "time": _local(fb.received_at), "group": fb.group_id, "sender": fb.sender,
             "sender_name": fb.sender_name, "msg_type": fb.msg_type, "text": fb.text, "images": len(fb.images or []),
-            "status": fb.status, "kind": fb.kind, "acked": _local(fb.acked_at), "ack_error": fb.ack_error,
-            "note": fb.note, "replies": [{"time": _local(datetime.fromisoformat(r["at"])), "text": r["text"]}
+            "title": fb.title, "status": fb.status, "kind": fb.kind, "acked": _local(fb.acked_at),
+            "ack_error": fb.ack_error, "note": fb.note, "outcome": fb.outcome, "done": _local(fb.done_at), "replies": [{"time": _local(datetime.fromisoformat(r["at"])), "text": r["text"]}
                                          for r in (fb.replies or [])]}
 
 
@@ -288,10 +391,33 @@ def main(argv: list[str]) -> int:
     p.add_argument("id", type=int)
     p.add_argument("status", choices=STATUSES)
     p.add_argument("--kind", choices=("bug", "suggestion", "other"))
-    p.add_argument("--note")
+    p.add_argument("--title")
+    p.add_argument("--note", help="内部记录（PR、判断）")
+    p.add_argument("--outcome", help="对群里说的一句话：修了什么、为什么不做；有人问进度时带上")
+    p = sub.add_parser("add", help="补记没 @ 机器人、在群里报的（不回群）")
+    p.add_argument("--group", default="")
+    p.add_argument("--sender", default="")
+    p.add_argument("--name", default="")
+    p.add_argument("--text", required=True)
+    p.add_argument("--msg-id", default="", help="泡泡消息编号，同一条只记一次")
+    p.add_argument("--kind", choices=("bug", "suggestion", "other"))
+    p.add_argument("--title")
     args = parser.parse_args(argv)
 
     with db.SessionLocal() as session:
+        if args.cmd == "add":
+            group = args.group or next(iter(sorted(groups())), "")
+            msg_id = args.msg_id or "manual-" + hashlib.sha256(f"{args.sender}|{args.text}".encode()).hexdigest()[:32]
+            if session.scalar(select(PopoFeedback.id).where(PopoFeedback.msg_id == msg_id)):
+                print("这条已经记过了", file=sys.stderr)
+                return 1
+            fb = PopoFeedback(msg_id=msg_id, event_type="manual", group_id=group, sender=args.sender,
+                              sender_name=args.name or args.sender.split("@")[0], text=args.text.strip(),
+                              kind=args.kind, title=args.title)
+            session.add(fb)
+            session.commit()
+            print(json.dumps(_brief(fb), ensure_ascii=False))
+            return 0
         if args.cmd == "list":
             q = select(PopoFeedback).order_by(PopoFeedback.id.desc()).limit(args.limit)
             if not args.all:
@@ -324,11 +450,12 @@ def main(argv: list[str]) -> int:
             print(f"已在群里回 #{fb.id}")
             return 0
         if args.cmd == "mark":
+            if args.status == "done" and fb.status != "done":
+                fb.done_at = datetime.now(timezone.utc)
             fb.status = args.status
-            if args.kind:
-                fb.kind = args.kind
-            if args.note is not None:
-                fb.note = args.note
+            for field in ("kind", "title", "note", "outcome"):
+                if getattr(args, field) is not None:
+                    setattr(fb, field, getattr(args, field))
             session.commit()
             print(json.dumps(_brief(fb), ensure_ascii=False))
             return 0

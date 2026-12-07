@@ -207,3 +207,68 @@ def test_monitor_item(events, monkeypatch):
     monkeypatch.setattr(settings, "popo_feedback_groups", "")
     with db.SessionLocal() as s:
         assert monitor.check_popo_feedback(s)[0].state == "off"
+
+
+def _post(event):
+    url, body = signed(event)
+    assert TestClient(app).post(url, content=body).status_code == 200
+
+
+def test_progress_query(events, fake_llm, monkeypatch):
+    """有人 @ 机器人问进度：按处理记录回状态，不回「收到」。"""
+    from app import db
+    FI = popo_feedback.FeedbackIntent
+    fake_llm.results[FI] = FI(intent="feedback", title="导出 Excel 报错")
+    _post(at_event(uuid="q-1", notify="@技术支持小易 导出 Excel 报错"))
+    fake_llm.results[FI] = FI(intent="feedback", title="加个批量结束按钮")
+    _post(at_event(uuid="q-2", notify="@技术支持小易 建议加个批量结束"))
+    assert [c for _, c in events] == ["收到", "收到"]
+    assert popo_feedback.main(["mark", "1", "done", "--kind", "bug", "--outcome", "刷新页面就好"]) == 0
+    assert popo_feedback.main(["mark", "2", "skip", "--kind", "suggestion", "--outcome", "先放到下个月规划"]) == 0
+
+    # 对得上是哪一条：只回那条
+    fake_llm.results[FI] = FI(intent="query", refers_to=[1])
+    _post(at_event(uuid="q-3", notify="@技术支持小易 导出那个修好了吗"))
+    reply = events[-1][1]
+    assert reply.startswith("#1 导出 Excel 报错：已修好上线（") and reply.endswith("，刷新页面就好")
+    with db.SessionLocal() as s:
+        q = s.get(PopoFeedback, 3)
+        assert q.kind == "query" and q.status == "done" and q.acked_at
+    # 问的不在候选里（编号乱写）、对不上：列这个人最近报的，问进度的那几条不算
+    fake_llm.results[FI] = FI(intent="query", refers_to=[99])
+    _post(at_event(uuid="q-4", notify="@技术支持小易 我上次报的呢"))
+    lines = events[-1][1].splitlines()
+    assert lines[0] == "没对上是哪一条，你最近报的："
+    assert lines[1] == "#2 加个批量结束按钮：暂不处理，先放到下个月规划" and lines[2].startswith("#1 导出 Excel 报错：已修好上线")
+    assert len(lines) == 3
+    # 换个人来问、他没报过
+    fake_llm.results[FI] = FI(intent="query")
+    event = at_event(uuid="q-5", notify="@技术支持小易 进度怎么样")
+    event["eventData"]["from"] = "lisi@corp.netease.com"
+    _post(event)
+    assert events[-1][1] == "没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。"
+    # 待处理、在修
+    fake_llm.results[FI] = FI(intent="feedback")
+    _post(at_event(uuid="q-6", notify="@技术支持小易 会话页白屏了"))
+    assert popo_feedback.main(["mark", "6", "doing", "--kind", "bug"]) == 0
+    fake_llm.results[FI] = FI(intent="query", refers_to=[6, 1])
+    _post(at_event(uuid="q-7", notify="@技术支持小易 这两个呢"))
+    assert events[-1][1].splitlines()[0] == "#6 会话页白屏了：正在修"
+
+
+def test_progress_query_without_ai(events, fake_llm):
+    """模型出错时按关键字猜：短句问「修好了吗」当问进度，长的、带图的当新反馈。"""
+    fake_llm.error = RuntimeError("网关挂了")
+    _post(at_event(uuid="r-1", notify="@技术支持小易 导出报错"))
+    _post(at_event(uuid="r-2", notify="@技术支持小易 修好了吗"))
+    assert events[0][1] == "收到" and events[1][1].startswith("没对上是哪一条，你最近报的：\n#1 ")
+    _post(at_event(uuid="r-3", notify="@技术支持小易 修好了吗[img]https://img.example/b.png[/img]"))
+    assert events[2][1] == "收到"
+
+
+def test_add_manual(events, capsys):
+    assert popo_feedback.main(["add", "--sender", "w@corp.netease.com", "--name", "王五", "--text", "群里口头报的", "--title", "口头报的"]) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["group"] == "123" or row["group"] == GROUP
+    assert popo_feedback.main(["add", "--sender", "w@corp.netease.com", "--text", "群里口头报的"]) == 1
+    assert events == []
