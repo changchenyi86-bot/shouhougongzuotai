@@ -44,6 +44,7 @@ class Quote:
     attachment: Attachment | None = None  # 图片消息的图片（下载下来比对画面）
     from_self: bool = False  # 引用的是这个号自己发的（在聊天右边）
     image: Path | None = None  # 图片下载到本机的位置
+    sent_at: str | None = None  # 原消息什么时候发的（ISO，带时区）：往上找时看到更早的时间分隔线就不再翻
 
 
 @dataclass
@@ -67,7 +68,8 @@ def _quote(q: dict | None) -> Quote | None:
     att = q.get("attachment")
     return Quote(sender_name=q.get("sender_name") or "", msg_type=q.get("msg_type") or "text",
                  content=q.get("content") or "", prefix=q.get("prefix") or "", filename=q.get("filename"),
-                 attachment=Attachment(att["id"], att["filename"]) if att else None, from_self=bool(q.get("from_self")))
+                 attachment=Attachment(att["id"], att["filename"]) if att else None, from_self=bool(q.get("from_self")),
+                 sent_at=q.get("sent_at"))
 
 
 class Server:

@@ -19,9 +19,9 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import (find_file_name, find_text_block, find_title, find_contact_title, match_contact,
-                                  match_contact_truncated, _visual_rows, match_title, match_truncated, message_text, normalize,
-                                  quote_target)
+from wecom_agent.matching import (drop_at_alias, find_file_name, find_text_block, find_title, find_contact_title,
+                                  match_contact, match_contact_truncated, _visual_rows, match_title, match_truncated,
+                                  message_text, normalize, quote_target, separator_time)
 from wecom_agent.mention import Mention
 from wecom_agent.runner import RecallResult, SendResult
 
@@ -89,6 +89,26 @@ QUOTE_CHECK = 12  # 核对引用条时比原话开头这么多字
 QUOTE_TRUNCATED = 8  # 引用条末尾被截断（带省略号）时，看得到的开头至少这么多字、且是原话开头才算
 MENU_WAIT = 2.5  # 右键后最多等菜单弹出多少秒（虚拟机 1 核时菜单出来得慢，等 1 秒常常还没出来）
 QUOTE_MENU = ("引用",)  # 右键菜单里引用那一项（企业微信 5.0：复制 | 转发、引用、多选 | …）
+# 往上找消息时看到比要找的那条早这么多秒以上的时间分隔线（聊天区正中的「14:32」「昨天 14:32」），再往上就都是更早的消息了，
+# 不用再翻（12-07 中粮信托：第 1 屏就有、却没认出来，白翻了 20 屏、54 秒）。分隔线只到分钟，再留 2 分钟余量
+SEPARATOR_MARGIN = 180
+SEPARATOR_SPAN = (0.2, 0.65)  # 时间分隔线在聊天区正中：中点要落在识字范围宽度的这一段里（右边可能带着群成员栏）
+
+
+def _now() -> datetime:
+    """现在的本机时间（测试里换掉）。"""
+    return datetime.now()
+
+
+def local_time(value) -> datetime | None:
+    """工作台给的时间（ISO，带时区）换成本机时间（不带时区，和聊天里显示的时间一样）；没有或认不出返回 None。"""
+    if not value:
+        return None
+    try:
+        when = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when.astimezone().replace(tzinfo=None) if when.tzinfo else when
 
 
 class UIError(Exception):
@@ -1439,7 +1459,7 @@ class WeComDriver:
                 location, frame = self._find_up(
                     box, locate, lambda: self._ensure_front(rect, area),
                     (lambda n: save_screen(f"recall-page{n}")) if self.cfg.recall_debug else None,
-                    chat=(group_name, bool(single)))
+                    chat=(group_name, bool(single)), sent_at=local_time(sent_at))
                 self._mark(f"查找{label}")
                 if frame is None:
                     raise UIError("聊天记录一直在滚动，没法确定要撤回的消息在哪，未撤回")
@@ -1568,12 +1588,13 @@ class WeComDriver:
             if timing := self.timing():
                 log.info("撤回用时%s", timing)
 
-    def _find_up(self, box, locate, before_page=None, shot=None, chat=None):
+    def _find_up(self, box, locate, before_page=None, shot=None, chat=None, sent_at: datetime | None = None):
         """从最新消息往上一屏一屏地找。每屏等画面停稳再认（企业微信滚动有动画，没停稳就点会点到别的消息）。
 
         每次翻 page_notches 格，比聊天区矮、相邻两屏有重叠，不会有消息夹在两屏之间看不到。
         before_page()：每屏认之前做的检查；shot(n)：第 n 屏没找到时留截图（排查用）。
         chat：(群名, 是不是单聊)，记下这次往上翻了多少格，下次在这个聊天里找时往下滚够就行。
+        sent_at：要找的消息是什么时候发的（本机时间）；某屏看到更早的时间分隔线就不再往上翻。
         返回 (位置, 那一屏的截图)；没找到返回 (None, 最后一屏)；画面一直在动返回 (None, None)。
         """
         step = max(1, int(getattr(self.cfg, "page_notches", 3) or 3))
@@ -1619,6 +1640,11 @@ class WeComDriver:
                     self._pages_seen.append(f"第{page + 1}屏 {self._page_brief(self._recall_seen)}")
                     if shot:
                         shot(page + 1)
+                    passed = self._older_separator(box, self._recall_seen, sent_at)
+                    if passed:
+                        log.info("找消息：第 %d 屏有时间分隔线「%s」，比要找的消息早，再往上都是更早的消息，不再往上翻",
+                                 page + 1, passed)
+                        return None, frame
                 if page < pages - 1:
                     went_up += step  # 先记再滚：滚到一半出错也按滚完算，下次宁可多往下滚
                     self._wheel(step)
@@ -1627,6 +1653,25 @@ class WeComDriver:
         finally:
             if chat is not None:
                 self._left_up[chat] = went_up
+
+    @staticmethod
+    def _older_separator(box, lines: list[OcrLine], sent_at: datetime | None) -> str | None:
+        """这一屏里有没有比 sent_at 早 SEPARATOR_MARGIN 秒以上的时间分隔线：有就返回那行字。
+
+        分隔线下面的消息都不早于它；它上面的都早于它的下一分钟。要找的消息比它晚 3 分钟以上，就不可能在它上面。
+        只认聊天区正中、整行只有时间的字（消息里说的「14:32」在左右两边的气泡里，不算）。"""
+        if sent_at is None or not lines:
+            return None
+        width = box[2] - box[0]
+        low, high = box[0] + SEPARATOR_SPAN[0] * width, box[0] + SEPARATOR_SPAN[1] * width
+        now = _now()
+        for ln in lines:
+            if not low <= (ln.x0 + ln.x1) / 2 <= high:
+                continue
+            when = separator_time(ln.text, now)
+            if when is not None and (sent_at - when).total_seconds() >= SEPARATOR_MARGIN:
+                return ln.text
+        return None
 
     def _find_pages(self) -> int:
         """找消息时最多看几屏：config.ini [ui] find_pages，没写或写错用 FIND_PAGES。"""
@@ -1739,7 +1784,7 @@ class WeComDriver:
         compose = self._compose_box(rect)
         locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
         location, frame = self._find_up(box, locate, shot=lambda n: self._quote_shot(f"quote-page{n}"),
-                                        chat=(name, bool(self._single)))
+                                        chat=(name, bool(self._single)), sent_at=local_time(quote.sent_at))
         self._mark("查找引用的消息")
         if frame is None:
             return "聊天记录一直在滚动，没法确定原消息的位置"
@@ -1857,11 +1902,13 @@ class WeComDriver:
             found = find_file_name(side, value)
         else:
             target = quote_target(value)
-            found = find_text_block(side, target)
-            if found and len(message_text(target)) <= QUOTE_EXACT:
+            # 企业微信有时把 @ 某人显示成「@名字(名字)」，存档原话里没有括号：两边都去掉括号再比
+            found = find_text_block(side, target, fold=drop_at_alias)
+            if found and len(drop_at_alias(message_text(target))) <= QUOTE_EXACT:
                 # 短消息差一个字就可能是另一条（如「条形图怎么做」和「柱形图怎么做」）：要一字不差
                 inside = [ln for ln in side if found[0] <= ln.center[0] <= found[2] and found[1] <= ln.center[1] <= found[3]]
-                if message_text("".join(ln.text for ln in sorted(inside, key=lambda ln: (ln.y0, ln.x0)))) != message_text(target):
+                seen = drop_at_alias(message_text("".join(ln.text for ln in sorted(inside, key=lambda ln: (ln.y0, ln.x0)))))
+                if seen != drop_at_alias(message_text(target)):
                     found = None
         if found:
             log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的消息", *found)
@@ -1880,8 +1927,9 @@ class WeComDriver:
             def partly(rows: list[OcrLine]) -> bool:
                 return False
         else:
-            full = message_text(quote.content if quote.msg_type == "text" else quote.filename or "")
-            target = message_text(quote_target(quote.content) if quote.msg_type == "text" else quote.filename or "")
+            full = drop_at_alias(message_text(quote.content if quote.msg_type == "text" else quote.filename or ""))
+            target = drop_at_alias(message_text(quote_target(quote.content) if quote.msg_type == "text"
+                                                else quote.filename or ""))
             head = target[:QUOTE_CHECK]
             if not head:
                 return False
@@ -1900,7 +1948,7 @@ class WeComDriver:
                 if len(full) <= QUOTE_EXACT:
                     return False
                 for ln in rows:
-                    seen = message_text(ln.text)
+                    seen = drop_at_alias(message_text(ln.text))
                     cut = seen.rstrip(".…。·")
                     if cut != seen and len(cut) >= QUOTE_TRUNCATED and full.startswith(cut):
                         return True
@@ -1909,7 +1957,7 @@ class WeComDriver:
                 return False
 
         def joined(rows: list[OcrLine]) -> str:
-            return message_text("".join(ln.text for ln in sorted(rows, key=lambda ln: (ln.y0, ln.x0))))
+            return drop_at_alias(message_text("".join(ln.text for ln in sorted(rows, key=lambda ln: (ln.y0, ln.x0)))))
 
         ats = [ln for ln in lines if normalize(ln.text).startswith("@")]
         at = ats
@@ -1921,7 +1969,7 @@ class WeComDriver:
             # 不能都当成企业微信自动加的「@名字」。算上这些行再比一次；自动加的是自己对不上原话的那行
             text = joined(lines)
             ok = bool(text) and (check(text) or partly(lines))
-            at = [ln for ln in ats if not (check(message_text(ln.text)) or partly([ln]))]
+            at = [ln for ln in ats if not (check(drop_at_alias(message_text(ln.text))) or partly([ln]))]
         if ok and at:
             self._quote_at = normalize(at[0].text)[1:] or None
         return ok
