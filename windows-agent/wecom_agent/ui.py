@@ -46,6 +46,9 @@ COVER_RECHECK = 0.4  # 发现企业微信被挡住时，隔这么久再看一次
 MAIN_TITLE = "企业微信"
 CLIP_SENTINEL = "__wecom_agent_empty__"
 PASTE_SETTLE = 0.05  # 往剪贴板放好内容后稍等再粘贴，让系统里监听剪贴板的程序先读完
+# 单聊打开后最多等多少秒让右边的网页侧边栏（服务总结 / 企业名片…）加载完：真机 12-07 它加载完会把键盘拿走，
+# 粘贴进不了输入框
+SINGLE_SETTLE_MAX = 6.0
 RESULTS_STABLE = 0.5  # 搜索结果识字后，至少要这么久没有再变化才去点
 RESULTS_CHANGES = 3  # 识字期间搜索结果变了就重认；连着变这么多次就不点（不停有新消息进来）
 AT_POPUP_WAIT = 0.8  # 打 @ 后最多等成员列表弹出多少秒
@@ -674,6 +677,27 @@ def cover_at(win: Window, points: list[tuple[int, int]], topmost_only: bool = Fa
     return None
 
 
+def focused_class(win: Window) -> str:
+    """企业微信窗口里现在拿着键盘的那个子窗口的类名（只用来写日志排查）；查不出返回 ""。"""
+    if sys.platform != "win32" or win is None:
+        return ""
+    try:
+        class GUITHREADINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                        ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND),
+                        ("hwndMenuOwner", wintypes.HWND), ("hwndMoveSize", wintypes.HWND),
+                        ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+        tid = user32.GetWindowThreadProcessId(win.hwnd, None)
+        info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        if not tid or not user32.GetGUIThreadInfo(tid, ctypes.byref(info)) or not info.hwndFocus:
+            return ""
+        name = _text(user32.GetClassNameW, info.hwndFocus)
+        return name if info.hwndFocus != win.hwnd else f"{name}（主窗口本身）"
+    except Exception:  # noqa: BLE001  只是排查信息
+        return ""
+
+
 def focus_owner(win: Window) -> str | None:
     """键盘现在打给谁：是企业微信（含它自己的小窗口，如 @ 成员列表）返回 None，不是就返回那个程序的名字。
 
@@ -956,6 +980,19 @@ class WeComDriver:
                 return True
             if time.monotonic() >= deadline:
                 return False
+
+    def _wait_still(self, box, timeout: float, gap: float = 0.3) -> bool:
+        """等屏幕上这块区域不再变化（隔 gap 秒截两次一样）。最多等 timeout 秒；一直在变返回 False。"""
+        deadline = time.monotonic() + timeout
+        last = self._grab(box)[0]
+        while True:
+            time.sleep(gap)
+            frame = self._grab(box)[0]
+            if not differs(frame, last):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            last = frame
 
     def _paste(self, text: str) -> None:
         self.clip.set_text(text)
@@ -2030,6 +2067,12 @@ class WeComDriver:
         ix, iy = rect.point(self.cfg.input_x, self.cfg.input_y)
         pane = self._pane_box(rect)
         self._clear_input(ix, iy)  # 清掉输入框里可能残留的草稿
+        if self._single:
+            # 单聊右边有个网页侧边栏（服务总结 / 企业名片…），刚打开时在加载，加载完会把键盘拿走（真机 12-07）：
+            # 等画面不再变了再填
+            if not self._wait_still(pane, SINGLE_SETTLE_MAX):
+                log.info("单聊打开 %.0f 秒画面还在变，照常往下填", SINGLE_SETTLE_MAX)
+            self._mark("等单聊侧边栏加载")
 
         for path in files:
             kind = "图片" if is_image(path) else "文件"
@@ -2121,13 +2164,50 @@ class WeComDriver:
     # ---- 填写回复、@ 群成员 ----
 
     def _fill_plain(self, content: str, ix: int, iy: int) -> None:
-        """整段回复粘贴进输入框并核对。"""
-        self.clip.set_text(content)
-        time.sleep(PASTE_SETTLE)
-        if not self._paste_and_check(content, 0.4, ix, iy):
+        """整段回复粘贴进输入框并核对。
+
+        粘贴前先点一下输入框。粘贴后输入框还是空的（键盘被别处拿走了，真机 12-07 单聊右边的网页侧边栏
+        加载完会拿走键盘），再点一下输入框重新粘贴一次；输入框里有别的东西就不重粘，免得填两遍。
+        """
+        for attempt in range(2):
+            self._check_focus()
+            self.gui.click(ix, iy)
+            time.sleep(0.1)
+            self.clip.set_text(content)
+            time.sleep(PASTE_SETTLE)
+            if self._paste_and_check(content, 0.4, ix, iy):
+                break
+            got = self._read_input(ix, iy)
+            log.warning("粘贴后核对没通过（第 %d 次）：%s", attempt + 1, self._paste_miss(got))
+            if attempt == 0 and got == "":
+                time.sleep(0.3)
+                if "第一次粘贴没进输入框，点输入框后重粘了一次" not in self._notes:
+                    self._notes.append("第一次粘贴没进输入框，点输入框后重粘了一次")
+                continue
             self._clear_input(ix, iy)
             raise UIError("没能把回复填进企业微信的输入框，未发送")
         self._keys("ctrl+end")  # 取消全选
+
+    def _paste_miss(self, got: str | None) -> str:
+        """粘贴核对没通过时写进日志的排查信息：输入框里有没有字、剪贴板是谁写的、键盘在企业微信的哪个子窗口。
+        不写复制出的原文（单聊里客户可能发了密码之类）。"""
+        if got is None:
+            what = "输入框里是图片或文件"
+        elif got == "":
+            what = "输入框是空的"
+        else:
+            what = f"输入框里有 {len(got)} 个字，和回复对不上"
+        owner = ""
+        try:
+            pid = self.clip.owner_pid()
+            if pid:
+                import psutil
+
+                owner = psutil.Process(pid).name()
+        except Exception:  # noqa: BLE001  只是排查信息
+            owner = ""
+        focus = focused_class(self._win) if self._win is not None else ""
+        return f"{what}；剪贴板最后由「{owner or '查不出'}」写入；键盘在企业微信的「{focus or '查不出'}」"
 
     def _fill_with_mentions(self, rect: Rect, content: str, at: list[Mention], ix: int, iy: int) -> None:
         """一段一段填：文字用粘贴，要 @ 的人和手打一样——输入 @、输入名字、在弹出的成员列表里点中他。

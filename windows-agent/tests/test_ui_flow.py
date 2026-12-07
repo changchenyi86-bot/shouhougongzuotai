@@ -55,6 +55,9 @@ class FakeChat:
         self.at_list_moves = False
         self.at_moved = False
         self.at_ignores_esc = False  # 成员列表按 Esc 也收不起来
+        # 接下来几次粘贴被企业微信右边的网页侧边栏拿走（真机 12-07 单聊：侧边栏加载完把键盘拿走了）
+        self.sidebar_steals = 0
+        self.sidebar_text: list[str] = []
         self.picked: list[str] = []  # 在成员列表里点中过谁
         self.messages = {group: [] for group in groups}
         self.recall_menu = None
@@ -265,6 +268,11 @@ class FakeChat:
             self.selected = True
         elif keys == ("ctrl", "v"):
             kind, value = self.clipboard
+            if self.sidebar_steals and self.focus == "input":
+                self.sidebar_steals -= 1
+                self.focus = "sidebar"
+                self.sidebar_text.append(value)
+                return
             if kind == "text" and not (self.focus == "input" and self.input_broken):
                 text_now = self.inputs.get(self.current, "")
                 # 粘贴插在光标处（光标总在末尾）；全选时替换掉选中的内容
@@ -2068,6 +2076,26 @@ def test_single_contact_send(chat, display, name):
     assert not chat.picked
 
 
+def test_single_paste_taken_by_sidebar_is_pasted_again(chat):
+    # 真机 12-07 平台-小数单聊「帅仔」：右边网页侧边栏加载完把键盘拿走，「好的」粘贴没进输入框，三次都报
+    # 「没能把回复填进企业微信的输入框」。输入框还是空的：点一下输入框再粘贴一次
+    chat.groups = {"帅仔@微信": None}
+    chat.messages["帅仔@微信"] = []
+    chat.sidebar_steals = 1
+    r = chat.driver.send("帅仔", "好的", single=True)
+    assert r.ok, r.error
+    assert chat.sent == [("帅仔@微信", "好的")]
+
+
+def test_paste_taken_twice_is_not_sent(chat):
+    chat.groups = {"帅仔@微信": None}
+    chat.messages["帅仔@微信"] = []
+    chat.sidebar_steals = 2
+    r = chat.driver.send("帅仔", "好的", single=True)
+    assert not r.ok and r.error == "没能把回复填进企业微信的输入框，未发送"
+    assert chat.sent == [] and len(chat.sidebar_text) == 2  # 最多粘两次
+
+
 def test_single_rejects_similar_contact_and_counted_group(chat):
     chat.groups = {"sln微信@微信": None, "sln": 3}
     result = chat.driver.send("sln", "你好", single=True)
@@ -2207,3 +2235,13 @@ def test_main_window_never_the_verify_window(monkeypatch):
     monkeypatch.setattr(ui, "list_windows", lambda name: (True, [main]))
     win, detail = ui.find_main_window(UIConfig())
     assert win is main and "托盘" in detail
+
+
+def test_wait_still_waits_for_sidebar_to_stop_changing(chat, monkeypatch):
+    # 单聊右边侧边栏加载时在转圈：等到连着两次截屏一样才往下填；一直在变就等到上限
+    frames = iter([1, 2, 3, 3])
+    monkeypatch.setattr(chat.driver, "_grab", lambda *boxes: [next(frames)])
+    assert chat.driver._wait_still((0, 0, 10, 10), 6.0) is True
+    counter = iter(range(10_000))
+    monkeypatch.setattr(chat.driver, "_grab", lambda *boxes: [next(counter)])
+    assert chat.driver._wait_still((0, 0, 10, 10), 1.0) is False
