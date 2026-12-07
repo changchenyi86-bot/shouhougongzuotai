@@ -30,8 +30,18 @@ from app.models import (Attachment, CandidateStatus, Channel, GroupSendAgent, Kn
 S = SendStatus
 # 发送还没有结果、需要人跟进的状态：这些建议留在「待处理」里
 PENDING = {S.QUEUED, S.SENDING, S.FAILED, S.CANCELLED}
-NEEDS_ACTION = {S.FAILED, S.CANCELLED}  # 没发出去，要有人重发或手动处理
+NEEDS_ACTION = {S.FAILED, S.CANCELLED}  # 没发出去，要有人重发或标成已另外发出
 SUPPORTED_CHANNELS = {Channel.WECOM, Channel.FEISHU, Channel.DINGTALK}
+
+
+# 发不出去时让同事找谁（12-07 用户定）：同事们不在客户群里，没有「复制后自己发」这条路，
+# 一律请他们在泡泡群里 @ 技术支持小易 机器人，或直接找易永洁。前端 web/src/api.ts 的 SEND_HELP 与此一致。
+SEND_HELP = "请在泡泡「大数据客户成功部」群 @技术支持小易，或直接找易永洁"
+
+
+def not_sent(reason: str) -> str:
+    """发不出去的提示：原因 + 消息没发出去 + 找谁。用大白话，不说「发送号」这类词。"""
+    return f"{reason.rstrip('。，；')}，消息没发出去。{SEND_HELP}"
 
 
 class SendRejected(Exception):
@@ -89,6 +99,11 @@ def is_ready(agent: SendAgent) -> bool:
 def label(agent: SendAgent) -> str:
     """发送电脑显示的名字：用登录的企业微信号的名字（12-07 用户要求，如「数帆小易」）；还没认出号时用电脑名。"""
     return agent.account_name or agent.agent_id
+
+
+def _names(agents) -> str:
+    """给人看的几个企业微信名：「数帆小易」、「平台-小数」"""
+    return "、".join(f"「{label(a)}」" for a in agents)
 
 
 def account_name(session: Session, account_id: str | None) -> str | None:
@@ -236,41 +251,41 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
         name = next((a.account_name for a in all_accounts if a.account_name), None) or account_name(session, ids[0]) or ids[0]
         matches = [a for a in all_accounts if a.agent_id not in exclude and (not agent_id or a.agent_id == agent_id)]
         if not matches:
-            return Route(None, team_id, message=f'单聊只能用「{name}」回复，它没有登录在发送电脑上，请复制后在企业微信里手动发送')
+            return Route(None, team_id, message=f'单聊只能用企业微信「{name}」回复，它现在没连上工作台')
         ready = [a for a in matches if is_ready(a)]
         if not ready:
-            return Route(None, team_id, message=f'「{name}」的发送电脑现在不在线')
+            return Route(None, team_id, message=f'单聊要用的企业微信「{name}」现在没连上')
         supported = [a for a in ready if 'single_chat' in (a.features or [])]
         if not supported:
-            return Route(None, team_id, message=f'「{name}」的发送程序版本太旧，还不会发单聊，请复制后手动发送')
+            return Route(None, team_id, message=f'企业微信「{name}」那台电脑上的发送程序版本太旧，还不会发单聊')
         return Route(primary(session, supported, channel, group_id, team_id), team_id)
     agents = [a for a in known_agents(session) if a.agent_id not in exclude]
     if agent_id:
         agent = next ( (a for a in agents if a.agent_id == agent_id), None)
         if agent is None:
-            return Route(None, team_id, message="找不到指定的发送程序")
+            return Route(None, team_id, message="找不到选的那台发送电脑")
         if not is_ready(agent):
-            return Route(None, team_id, message="指定的发送程序不在线或企业微信未登录")
+            return Route(None, team_id, message="选的那个企业微信现在没连上")
         if membership(session, channel, group_id, agent) is False:
-            return Route(None, team_id, message="指定的发送号不在这个群里")
+            return Route(None, team_id, message="选的那个企业微信不在这个群里")
         return Route(agent, team_id)
     if len(agents) == 1 and len(known_agents(session)) == 1 and not exclude:
         return Route(agents[0] if is_ready(agents[0]) else None, team_id,
-                     message=None if is_ready(agents[0]) else "电脑端发送程序不在线或企业微信未登录")
+                     message=None if is_ready(agents[0]) else "发消息用的企业微信现在没连上")
     if not agents:
-        return Route(None, team_id, message="电脑端发送程序不在线或企业微信未登录")
+        return Route(None, team_id, message="发消息用的企业微信现在没连上")
     states = [(a, membership(session, channel, group_id, a)) for a in agents]
     known = [a for a, member in states if member is True]
     pool = known or [a for a, member in states if member is None]
     if not pool:
-        return Route(None, team_id, message="发送电脑登录的企业微信号都不在这个群里（刚拉进群的话，过 1 分钟再发）")
+        return Route(None, team_id, message="我们发消息用的企业微信都不在这个群里（刚拉进群的话，过 1 分钟再发）")
     same = [a for a in pool if team_id and a.team_id == team_id]
     if same:
         ready = [a for a in same if is_ready(a)]
         if ready:
             return Route(primary(session, ready, channel, group_id, team_id), team_id)
         team = session.get(Team, team_id)
-        message = f"{team.name if team else '该组'}的发送号 {'、'.join(label(a) for a in same)} 现在不在线"
+        message = f"{team.name if team else '本组'}发消息用的企业微信{_names(same)}现在没连上"
         other = [a for a in pool if a.team_id != team_id and is_ready(a)]
         other_primaries = []
         for other_team in {a.team_id for a in other}:
@@ -282,12 +297,12 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
     if ready:
         return Route(primary(session, ready, channel, group_id, team_id), team_id)
     if known:
-        return Route(None, team_id, message=f"群里的发送号 {'、'.join(label(a) for a in pool)} 都不在线")
+        return Route(None, team_id, message=f"这个群里发消息用的企业微信{_names(pool)}{'都' if len(pool) > 1 else ''}没连上")
     # 剩下的号只是「不知道在不在群里」，又不在线：把在线但不在群里的号也说出来，免得以为是号掉线了
     outside = [a for a, member in states if member is False]
-    message = f"还没确认在这个群里的发送号 {'、'.join(label(a) for a in pool)} 不在线"
+    message = f"发消息用的企业微信{_names(pool)}现在没连上（也还没确认在不在这个群里）"
     if outside:
-        message += f"；{'、'.join(label(a) for a in outside)} 不在这个群的成员名单里（刚拉进群的话，过 1 分钟再发）"
+        message += f"；{_names(outside)}不在这个群的成员名单里（刚拉进群的话，过 1 分钟再发）"
     return Route(None, team_id, message=message)
 
 
@@ -301,7 +316,7 @@ def _reroute(session: Session, task: SendTask, exclude: Collection[str]) -> Rout
         same = [a for a in known_agents(session) if a.team_id == task.team_id and
                 (a.agent_id in exclude or membership(session, task.channel, task.group_id, a) is not False)]
         if same:
-            return Route(None, task.team_id, result.agent, "同组发送号暂时无法发送")
+            return Route(None, task.team_id, result.agent, "本组发消息用的企业微信暂时发不了")
     return result
 
 
@@ -328,7 +343,7 @@ def target_group_name(session: Session, channel: Channel, group_id: str) -> str:
         .limit(1)
     )
     if not name:
-        raise SendRejected("还不知道这个群在企业微信里的名字，无法自动发送，请复制后手动发送")
+        raise SendRejected(not_sent("还不知道这个群在企业微信里的名字，没法自动发"))
     from app.channels.wecom import single
     ids = single.parse(group_id) if channel == Channel.WECOM else None
     if ids:
@@ -337,7 +352,7 @@ def target_group_name(session: Session, channel: Channel, group_id: str) -> str:
         if any((parsed := single.parse(g)) and parsed[0] == ids[0] for g in candidates):
             agent = session.scalar(select(SendAgent).where(SendAgent.account_id == ids[0]).limit(1))
             label_name = (agent.account_name if agent else None) or account_name(session, ids[0]) or ids[0]
-            raise SendRejected(f'「{label_name}」有不止一个联系人叫「{name}」，为避免发错人，请复制后手动发送（或在企业微信里把备注改成不同的）')
+            raise SendRejected(not_sent(f'企业微信「{label_name}」里有不止一个联系人叫「{name}」，为避免发错人没有自动发'))
         return name
     others = session.scalar(
         select(func.count(distinct(Message.group_id))).where(
@@ -346,7 +361,7 @@ def target_group_name(session: Session, channel: Channel, group_id: str) -> str:
         )
     )
     if others:
-        raise SendRejected(f"有不止一个群叫「{name}」，为避免发错群，请复制后手动发送（或在企业微信里把群名改成不同的）")
+        raise SendRejected(not_sent(f"有不止一个群叫「{name}」，为避免发错群没有自动发"))
     return name
 
 
@@ -359,7 +374,7 @@ def _check_group_rate(session: Session, group_id: str) -> None:
         )
     )
     if count >= settings.send_group_max_per_hour:
-        raise SendRejected(f"这个群 1 小时内已自动发送 {count} 条，达到上限，请复制后手动发送")
+        raise SendRejected(not_sent(f"这个群 1 小时内已自动发了 {count} 条，到上限了"))
 
 
 def latest_task(session: Session, suggestion_id: uuid.UUID) -> SendTask | None:
@@ -417,18 +432,15 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
         task.quote_message_id = quote.id if quote else None
         return task
     if channel not in SUPPORTED_CHANNELS:
-        raise SendRejected("这个渠道暂不支持自动发送，请复制后手动发送")
+        raise SendRejected(not_sent("这个渠道还不支持自动发"))
     if not enabled():
-        raise SendRejected("自动发送未启用，请复制后手动发送")
+        raise SendRejected(not_sent("自动发送未启用"))
     team_id = handling_team(session, staff, channel, group_id)
     selected = route(session, channel, group_id, team_id, agent_id)
     if selected.confirm:
-        raise SendNeedsConfirm(selected.message or "同组发送号暂时无法发送", selected.confirm)
+        raise SendNeedsConfirm(selected.message or "本组发消息用的企业微信暂时发不了", selected.confirm)
     if not selected.agent:
-        from app.channels.wecom import single
-        if channel == Channel.WECOM and single.is_single(group_id):
-            raise SendRejected(selected.message or '无法选择发送号')
-        raise SendRejected((selected.message or "无法选择发送号") + "，请复制后手动发送")
+        raise SendRejected(not_sent(selected.message or "没有能发这个群的企业微信"))
     if not content.strip() and not attachment_ids:
         raise SendRejected("没有要发送的内容")
     name = target_group_name(session, channel, group_id)
@@ -462,9 +474,9 @@ def expire_stale(session: Session) -> None:
     stale = select(SendTask).where(SendTask.status == S.QUEUED, SendTask.created_at < queued_cutoff).with_for_update(skip_locked=True)
     for task in session.scalars(stale).all():
         task.status, task.finished_at = S.FAILED, now
-        why = "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "钉钉账号可能没登录" if task.channel == Channel.DINGTALK else "发送程序可能离线"
+        why = "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "钉钉账号可能没登录" if task.channel == Channel.DINGTALK else "发消息用的企业微信可能没连上"
         task.error = (f"排队超过 {settings.send_queue_timeout_minutes} 分钟没有发出（{why}），已取消，消息没有发出。"
-                      "请重新发送或复制后手动发送")
+                      f"可以点重新发送；还发不出去，{SEND_HELP}")
         _sync(session, task)
     session.flush()
     for task in session.scalars(select(SendTask).where(
@@ -616,7 +628,7 @@ def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error:
                 session.commit()
                 return task
             if result.confirm:
-                error = (error or "发送失败") + f"。同组没有别的号能发，可以改用 {label(result.confirm)} 重新发送"
+                error = (error or "发送失败") + f"。本组没有别的企业微信能发，可以改用「{label(result.confirm)}」重新发送"
         task.status, task.finished_at, task.timed_out = new_status, _now(), False
         task.error = None if ok else (error or "发送失败")
         if warning:
@@ -827,14 +839,12 @@ def request_recall(session: Session, task: SendTask, staff: Staff) -> None:
         return
     agent = session.get(SendAgent, task.agent_id) if task.agent_id else None
     if agent is None or not is_online(agent):
-        raise ReportConflict(f"发这条的发送电脑（{label(agent) if agent else task.agent_id or '未知'}）不在线，"
-                             "没法自动撤回，请到企业微信里手动撤回")
+        raise ReportConflict(f"发这条的企业微信「{label(agent) if agent else task.agent_id or '未知'}」现在没连上，"
+                             f"没法自动撤回。{SEND_HELP}")
     if RECALL_FEATURE not in (agent.features or []):
-        raise ReportConflict(f"发送电脑（{label(agent)}）上的发送程序是旧版本，还不会撤回，请到企业微信里手动撤回，"
-                             "并更新发送程序")
+        raise ReportConflict(f"企业微信「{label(agent)}」那台电脑上的发送程序是旧版本，还不会撤回。{SEND_HELP}")
     if not is_ready(agent):
-        raise ReportConflict(f"发送电脑（{label(agent)}）上的企业微信现在用不了（{agent.detail or '未就绪'}），"
-                             "请到企业微信里手动撤回")
+        raise ReportConflict(f"企业微信「{label(agent)}」现在用不了（{agent.detail or '未就绪'}），没法自动撤回。{SEND_HELP}")
     task.recall_status, task.recall_by, task.recall_error = "queued", staff.name, None
     task.recall_deadline, task.recall_requested_at = deadline, _now()
     task.recall_claimed_at = task.recall_finished_at = None
@@ -888,7 +898,7 @@ def expire_recalls(session: Session) -> None:
             if deadline is not None and now > deadline:
                 error = "发送电脑没来得及撤回，已超过企业微信的撤回时间，没有撤回"
             elif now - _aware(task.recall_requested_at) > RECALL_CLAIM_TIMEOUT:
-                error = "发送电脑一直没来领撤回任务（可能离线了），没有撤回。请到企业微信里看一下，需要的话手动撤回"
+                error = f"发送电脑一直没来领撤回任务（可能没连上），没有撤回。要撤回的话，{SEND_HELP}"
             else:
                 continue
         elif now - _aware(task.recall_claimed_at) > RECALL_RESULT_TIMEOUT:
@@ -1101,17 +1111,17 @@ def _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, m
     chat = session.get(FeishuChat, group_id)
     client = get_client(chat.app_id if chat else None)
     if not client:
-        raise SendRejected('飞书机器人没连上，请复制后手动发送（飞书渠道）')
+        raise SendRejected(not_sent('飞书机器人没连上'))
     if not listener.bot(chat.app_id if chat else None).get('open_id'):
         try:
             client.token()
         except Exception as exc:
-            raise SendRejected('飞书机器人没连上，请复制后手动发送（飞书渠道）') from exc
+            raise SendRejected(not_sent('飞书机器人没连上')) from exc
     allowed = {x.strip() for x in settings.feishu_send_allow_chats.split(',') if x.strip()}
     if allowed and group_id not in allowed:
-        raise SendRejected('飞书发送目前只开放测试群，请复制后手动发送')
+        raise SendRejected(not_sent('飞书发送目前只开放测试群'))
     if not chat or not chat.bot_in:
-        raise SendRejected('机器人不在这个群里，请先把机器人拉进群，或复制后手动发送')
+        raise SendRejected(not_sent('飞书机器人不在这个群里（要先把机器人拉进群）'))
     if not content.strip() and not attachment_ids:
         raise SendRejected('没有要发送的内容')
     _check_group_rate(session, group_id)

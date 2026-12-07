@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type DingTalkState, type FeishuState, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, SEND_HELP, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type DingTalkState, type FeishuState, type SendState, type Staff } from "./api";
 import ScanDialog, { scanShort } from "./WecomScan";
 import { scanFromHash } from "./SendAgents";
 import Conversations from "./Conversations";
@@ -397,9 +397,10 @@ export default function App() {
 /** 飞书机器人连没连上：连着就能在工作台里直接发到飞书群 */
 function FeishuIndicator({ state }: { state: FeishuState }) {
   const name = state.bot_name ? `（${state.bot_name}）` : "";
-  const text = state.ready ? `飞书机器人在线${name}` : `飞书机器人${state.detail ? `：${state.detail}` : "没连上：只能复制文字后手动发送"}`;
+  const text = state.ready ? `飞书机器人在线${name}` : `飞书机器人${state.detail ? `：${state.detail}` : "没连上：飞书群的消息发不出去"}`;
   const tip = [
     "飞书群的回复由机器人直接发出，不经过发送电脑",
+    state.ready ? "" : `发不出去时，${SEND_HELP}`,
     state.mode_note || (state.mode === "poll" ? "和七鱼并行：每十几秒读一次群消息，比实时晚一点" : ""),
     state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
     state.last_event_at ? `最近收到飞书消息：${new Date(state.last_event_at).toLocaleString()}` : "",
@@ -417,9 +418,10 @@ function DingTalkIndicator({ state }: { state: DingTalkState }) {
   const name = state.account_name ? `（${state.account_name}）` : "";
   const text = state.ready
     ? `钉钉账号在线${name}`
-    : `钉钉账号${name}${state.detail ? `：${state.detail}` : "没连上：只能复制文字后手动发送"}`;
+    : `钉钉账号${name}${state.detail ? `：${state.detail}` : "没连上：钉钉群的消息发不出去"}`;
   const tip = [
     "钉钉群的回复以这个钉钉账号本人的名义直接发出，不经过发送电脑",
+    state.ready ? "" : `发不出去时，${SEND_HELP}`,
     state.corp_name ? `所属组织：${state.corp_name}` : "",
     state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
     state.last_event_at ? `最近收到钉钉消息：${new Date(state.last_event_at).toLocaleString()}` : "",
@@ -435,7 +437,7 @@ function DingTalkIndicator({ state }: { state: DingTalkState }) {
 function SendIndicator({ state }: { state: SendState }) {
   const ready = state.agents.filter((a) => a.wecom_ready);
   const notReady = state.agents.filter((a) => !a.wecom_ready);
-  let text = "发送电脑离线：只能复制文字后手动发送";
+  let text = "发消息用的企业微信没连上：企业微信群的消息发不出去";
   // 几台一起在线时只报台数，各是哪个号鼠标停上去看
   if (state.ready) text = ready.length > 1 ? `${ready.length} 台发送电脑在线` : `发送电脑在线（${agentLabel(ready[0])}）`;
   else if (notReady[0]) text = `发送电脑：${notReady[0].detail || "企业微信未就绪"}`;
@@ -446,7 +448,7 @@ function SendIndicator({ state }: { state: SendState }) {
   return (
     <span
       className={`send-indicator ${state.ready ? "on" : "off"}`}
-      title={`电脑端发送程序操作企业微信客户端，把确认后的消息发到群里${detail ? `\n${detail}` : ""}`}
+      title={`电脑端发送程序操作企业微信客户端，把确认后的消息发到群里${detail ? `\n${detail}` : ""}${state.ready ? "" : `\n发不出去时，${SEND_HELP}`}`}
     >
       <i />
       {text}

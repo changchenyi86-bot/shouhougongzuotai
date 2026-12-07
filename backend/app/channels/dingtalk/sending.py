@@ -19,15 +19,15 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='dingtalk-send'
 
 def enqueue(session, group_id, content, attachment_ids, operator, sug, mentions):
     if not settings.dingtalk_enabled or not listener.status()['logged_in']:
-        raise send_queue.SendRejected('钉钉账号没登录，请复制后手动发送')
+        raise send_queue.SendRejected(send_queue.not_sent('钉钉账号没登录'))
     allowed = {x.strip() for x in settings.dingtalk_send_allow_chats.split(',') if x.strip()}
     if allowed and group_id not in allowed:
-        raise send_queue.SendRejected('钉钉发送目前只开放测试群，请复制后手动发送')
+        raise send_queue.SendRejected(send_queue.not_sent('钉钉发送目前只开放测试群'))
     chat = session.get(DingTalkChat, group_id)
     if not chat or not chat.in_group:
-        raise send_queue.SendRejected('工作台的钉钉账号不在这个群里，请复制后手动发送')
+        raise send_queue.SendRejected(send_queue.not_sent('工作台的钉钉账号不在这个群里'))
     if not content.strip() and not attachment_ids:
-        raise send_queue.SendRejected('没有要发送的内容，请复制后手动发送')
+        raise send_queue.SendRejected('没有要发送的内容')
     send_queue._check_group_rate(session, group_id)
     task = SendTask(suggestion_id=sug.id if sug else None, channel=Channel.DINGTALK, group_id=group_id,
                     group_name=chat.name or group_id, content=content, attachment_ids=[str(a) for a in attachment_ids] or None,

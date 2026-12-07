@@ -156,7 +156,7 @@ def test_old_agent_or_offline_cannot_recall(sending):
         s.get(SendAgent, "pc1").last_seen -= timedelta(minutes=5)
         s.commit()
     r = sending.post(f"/api/send-tasks/{tid}/recall")
-    assert r.status_code == 409 and "不在线" in r.json()["detail"]
+    assert r.status_code == 409 and "没连上" in r.json()["detail"] and "易永洁" in r.json()["detail"]
 
 
 def test_customer_group_has_24_hours(sending):

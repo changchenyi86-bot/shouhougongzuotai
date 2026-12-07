@@ -390,6 +390,12 @@ export const fetchDingTalkLogin = () => call<DingTalkLogin>("/api/dingtalk/login
 export const startDingTalkLogin = () => post<DingTalkLogin>("/api/dingtalk/login");
 export const logoutDingTalk = () => post<{ ok: boolean }>("/api/dingtalk/logout");
 
+/**
+ * 发不出去时让同事找谁（12-07 用户定）：同事们不在客户群里，没有「复制后自己发」这条路，
+ * 一律请他们在泡泡群里 @ 技术支持小易 机器人，或直接找易永洁。后端 send_queue.SEND_HELP 与此一致。
+ */
+export const SEND_HELP = "请在泡泡「大数据客户成功部」群 @技术支持小易，或直接找易永洁";
+
 /** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发，钉钉由工作台用钉钉账号直接发 */
 export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "钉钉账号" };
 
@@ -401,14 +407,14 @@ export interface InboxItem {
 /** 登录过期或没登录：页面收到这个事件后回到登录页 */
 export const AUTH_REQUIRED = "auth-required";
 
-/** 处理这个问题的组的发送号都不在线（或都没发出），问同事要不要改用别组在群里的号 */
+/** 处理这个问题的组发消息用的企业微信都没连上（或都没发出），问同事要不要改用别组在群里的号 */
 export class ConfirmAgentError extends Error {
   constructor(message: string, readonly agentId: string, readonly label: string) {
     super(message);
   }
 }
 
-/** 工作台给的原因（「…不在线。要改用 X 发吗？」）只留前半句，问句由页面自己写 */
+/** 工作台给的原因（「…没连上。要改用 X 发吗？」）只留前半句，问句由页面自己写 */
 export const reasonOf = (message: string) => {
   const reason = message.split("。要改用")[0].replace(/[。，；\s]+$/, "");
   return reason ? `${reason}。` : "";

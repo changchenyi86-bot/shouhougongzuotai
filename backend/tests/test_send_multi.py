@@ -223,7 +223,7 @@ def test_failure_does_not_silently_switch_teams_and_resend(multi, monkeypatch):
                         json={'agent_id': 'A', 'ok': False, 'nothing_sent': True, 'error': '未发送'})
     assert result.json()['status'] == 'failed'
     with db.SessionLocal() as s:
-        assert '可以改用 B' in s.get(SendTask, uuid.UUID(task['id'])).error
+        assert '可以改用「B」' in s.get(SendTask, uuid.UUID(task['id'])).error
     offline('A')
     r = multi.post(f'/api/suggestions/{sid}/resend')
     assert r.status_code == 409 and r.json()['detail']['code'] == 'confirm_agent'
@@ -276,7 +276,7 @@ def test_group_not_found_does_not_automatically_switch_teams(multi, monkeypatch)
     assert r.json()['status'] == 'failed'
     assert _claim(multi, 'B')['task'] is None
     with db.SessionLocal() as s:
-        assert '可以改用 B' in s.get(SendTask, uuid.UUID(task['id'])).error
+        assert '可以改用「B」' in s.get(SendTask, uuid.UUID(task['id'])).error
 
 
 def test_directory_refreshed_when_account_missing(multi, monkeypatch):
@@ -300,8 +300,8 @@ def test_route_message_names_accounts_outside_group(multi, monkeypatch):
         s.commit()
     offline('B')
     message = multi.get('/api/send/route', params={'channel': 'wecom', 'group_id': GROUP['group_id']}).json()['message']
-    assert message.startswith('还没确认在这个群里的发送号 B 不在线；A 不在这个群的成员名单里')
-    assert '都不在线' not in message
+    assert message.startswith('发消息用的企业微信「B」现在没连上（也还没确认在不在这个群里）；「A」不在这个群的成员名单里')
+    assert '都没连上' not in message
 
 
 def test_directory_fresh_member_ids_refetch_after_a_minute(monkeypatch):

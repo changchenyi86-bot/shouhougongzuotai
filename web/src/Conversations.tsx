@@ -3,6 +3,7 @@ import {
   handledBy,
   CHANNEL_LABEL,
   MISSED_LABEL,
+  SEND_HELP,
   SENDER_OF,
   addColleague,
   assignConversation,
@@ -707,7 +708,7 @@ function OutboxBubble({
     sent: <span className="badge ok">{by ? `已由 ${by} 发出` : "已发出"} · 稍后出现在聊天记录里</span>,
     failed: <span className="badge err">发送失败</span>,
     cancelled: <span className="badge warn">已取消</span>,
-    manual: <span className="badge">已手动处理</span>,
+    manual: <span className="badge">已另外发出</span>,
   }[task.status];
   const recallBadge = task.status === "sent" && recall ? <RecallBadge task={task} /> : null;
   const needsAction = task.status === "failed" || task.status === "cancelled";
@@ -762,8 +763,13 @@ function OutboxBubble({
               >
                 重新发送
               </button>
-              <button className="link" disabled={busy} onClick={() => onAction("dismiss")}>
-                {task.status === "failed" ? "我已手动发送" : "不发了"}
+              <button
+                className="link"
+                disabled={busy}
+                title={task.status === "failed" ? `重新发送也发不出去时，${SEND_HELP}；有人帮忙发出后点这里标成已处理` : undefined}
+                onClick={() => onAction("dismiss")}
+              >
+                {task.status === "failed" ? "已另外发出" : "不发了"}
               </button>
             </>
           )}
