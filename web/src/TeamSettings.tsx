@@ -11,6 +11,7 @@ import {
   fetchTeams,
   ROLE_LABEL,
   setTeamLead,
+  setTeamOpsFor,
   type Role,
   type SsoAccount,
   type Staff,
@@ -353,8 +354,13 @@ function Members({ me, notify }: Props) {
       <div className="card">
         <div className="card-head">
           <div>
-            <h3>组长</h3>
-            <p className="sub">组里的工单超时了提醒组长；没设组长的组提醒管理员。组长能看、能改、能转交本组所有工单。</p>
+            <h3>组长和运维搭档</h3>
+            <p className="sub">
+              组里的工单超时了提醒组长；没设组长的组提醒管理员。组长能看、能改、能转交本组所有工单。
+              <br />
+              「是谁的运维」：这个组是哪个组的运维（如 BI 运维是 BI 组的运维）。它共用那个组的发送号回复；那个组的群里，AI 判断一轮问题是部署、升级、服务器、宕机这类运维的事，就分给这个组，两边都要就两人一起处理。
+              运维组的组长是所有群默认的运维负责人，他不在线时给同组在线的人。
+            </p>
           </div>
         </div>
         <div className="table-wrap">
@@ -363,6 +369,7 @@ function Members({ me, notify }: Props) {
               <tr>
                 <th>分组</th>
                 <th>组长</th>
+                <th>是谁的运维</th>
               </tr>
             </thead>
             <tbody>
@@ -384,6 +391,33 @@ function Members({ me, notify }: Props) {
                         .filter((s) => s.active && (s.team?.id === t.id || s.id === t.lead_id))
                         .map((s) => (
                           <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select
+                      aria-label={`${t.name}是谁的运维`}
+                      value={t.ops_for_team_id ?? ""}
+                      disabled={busy || teams.some((x) => x.ops_for_team_id === t.id)}
+                      title={
+                        teams.some((x) => x.ops_for_team_id === t.id)
+                          ? `${teams.filter((x) => x.ops_for_team_id === t.id).map((x) => x.name).join("、")} 是它的运维`
+                          : "选了以后，这个组的人回复用那个组的发送号，那个组的群里运维的问题分给这个组"
+                      }
+                      onChange={(e) => {
+                        const id = e.target.value || null;
+                        const of = teams.find((x) => x.id === id);
+                        run(
+                          () => setTeamOpsFor(t.id, id),
+                          id ? `${t.name}设为${of?.name ?? ""}的运维：共用它的发送号，运维的问题分给${t.name}` : `${t.name}不再是别的组的运维`,
+                        );
+                      }}
+                    >
+                      <option value="">{teams.some((x) => x.ops_for_team_id === t.id) ? "—" : "不是"}</option>
+                      {teams
+                        .filter((x) => x.id !== t.id && !x.ops_for_team_id)
+                        .map((x) => (
+                          <option key={x.id} value={x.id}>{x.name}的运维</option>
                         ))}
                     </select>
                   </td>

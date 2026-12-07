@@ -11,6 +11,7 @@ import type {
   ConversationEnd,
   ConversationStart,
   ConversationTakeover,
+  ConversationJoin,
   DirectoryGroup,
   Gap,
   GapState,
@@ -55,6 +56,8 @@ const TEAMS: Team[] = [
   { id: "team-bi", name: "BI 组" },
   { id: "team-zt", name: "中台组" },
   { id: "team-ops", name: "中台运维" },
+  // BI 运维：BI 组的运维搭档，共用 BI 的发送号；组长胡耀民是所有 BI 群默认的运维负责人
+  { id: "team-bi-ops", name: "BI 运维", lead_id: "u-huyaomin", lead_name: "胡耀民", ops_for_team_id: "team-bi", ops_for_team_name: "BI 组" },
 ];
 const seen = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 function member(name: string, username: string, role: Staff["role"], team: Team | null, online: boolean, extra: Partial<Staff> = {}): Staff {
@@ -66,6 +69,8 @@ const STAFF: Staff[] = [
   member("宋奔", "songben", "support", TEAMS[0], false, { status: "away" }),
   member("唐已杰", "tangyijie", "support", TEAMS[1], true),
   member("陆宣任", "luxuanren", "support", TEAMS[1], false),
+  member("胡耀民", "huyaomin", "support", TEAMS[3], true),
+  member("林涛", "lintao", "support", TEAMS[3], false),
 ];
 // 演示地址后面加 ?as=jiangyu 等，以技术支持的身份看（只看分给自己的群）
 const ME = STAFF.find((x) => x.username === new URLSearchParams(location.search).get("as")) ?? STAFF[0];
@@ -185,6 +190,8 @@ const IN_GROUP: Record<string, string[]> = {
   g4: ["客服电脑1", "客服电脑2", "客服电脑3"],
   g5: ["客服电脑1", "客服电脑2", "客服电脑3"],
   wrOgQ1cDEMO7Fk3a: ["客服电脑1"],
+  g10: ["客服电脑1"],
+  g11: ["客服电脑1"],
   "single:zt-ops:wmDEMOp3Lm0000000000000000000000": ["客服电脑3"], // 单聊只有这个号
 };
 const PRIMARY = new Map<string, string>(); // 群:组 → 管理员指定的主号
@@ -197,7 +204,19 @@ interface Room {
   /** 技术支持主动发起会话的记录 */
   starts?: ConversationStart[];
   takeovers?: ConversationTakeover[];
+  /** 技术支持和运维分工：拉人一起处理、AI 转过去的记录 */
+  joins?: ConversationJoin[];
+  /** 这个群分技术支持和运维（BI 的群） */
+  pair?: boolean;
 }
+
+/** BI 的群分技术支持和运维：两边是哪两个组 */
+const SIDE_NAME = { support: "技术支持", ops: "运维" } as const;
+const BI_PAIR = { support: { id: "team-bi", name: "BI 组" }, ops: { id: "team-bi-ops", name: "BI 运维" } };
+const sideOfStaff = (id: string | undefined) => {
+  const t = STAFF.find((x) => x.id === id)?.team?.id;
+  return t === "team-bi" ? "support" : t === "team-bi-ops" ? "ops" : null;
+};
 
 /** 演示里的飞书机器人：进了零售客户群（测试群），还进过一个已经被移出的群 */
 const FEISHU_BOT = "BI-小易";
@@ -867,6 +886,8 @@ function build(): Room[] {
   const who = (r: Room, owner: string | null, assignee: string | null, open: boolean) =>
     Object.assign(r.group, { owner: owner ? brief(owner) : null, assignee: assignee ? brief(assignee) : null, conversation_open: open });
   who(bank, "姜瑜", "姜瑜", true);
+  bank.pair = true; // BI 的群：分技术支持和运维
+  Object.assign(bank.group, { assignee_side: "support" });
   who(factory, "唐已杰", "唐已杰", true);
   who(retail, "宋奔", "姜瑜", true);
   who(broker, "姜瑜", null, false);
@@ -917,7 +938,62 @@ function build(): Room[] {
   });
   who(dm, "姜瑜", "姜瑜", true);
 
-  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm];
+  // BI 的群分技术支持和运维（共用 BI 的发送号）：这一轮两边都要，姜瑜回了技术支持的部分，胡耀民那边还没回；
+  // 后面客户又问升级，AI 判断归运维
+  const store = room("wecom", "g10", "百货客户-有数项目群", true, 76);
+  store.pair = true;
+  const both = say(store, "h5Bz", 9, 12, "今天报表导出一直在排队，是不是后台哪里卡住了？另外导出的 Excel 能不能把筛选条件也带上？");
+  suggest(store, both, "adopted", {
+    content: "您好，导出时在「导出设置」里勾选「附带筛选条件」，导出的 Excel 第一页会列出当时的筛选条件。排队的问题我们运维同事在查导出服务，稍后同步您。",
+    final_content: "您好，导出时在「导出设置」里勾选「附带筛选条件」，导出的 Excel 第一页会列出当时的筛选条件。排队的问题我们运维同事在查导出服务，稍后同步您。",
+    can_answer: true,
+    confidence: "high",
+    handled_by: "姜瑜",
+    handled_at: at(9, 15),
+    duty: "both",
+    duty_reason: "导出一直排队要查导出服务和服务器资源（运维）；导出带筛选条件是功能用法（技术支持）",
+    sides_done: [{ side: "support", by: "姜瑜", at: at(9, 15), how: "reply" }],
+    question: "报表导出一直排队；导出的 Excel 能否带上筛选条件",
+  });
+  const ourReply = say(store, null, 9, 15, "您好，导出时在「导出设置」里勾选「附带筛选条件」，导出的 Excel 第一页会列出当时的筛选条件。排队的问题我们运维同事在查导出服务，稍后同步您。");
+  ourReply.sender_name = "数帆小易";
+  const upgrade = say(store, "h5Bz", 9, 40, "另外我们下周想把有数升级到 6.3，需要提前准备什么？");
+  suggest(store, upgrade, "ready", {
+    content: "您好，升级前请准备：1）确认服务器磁盘剩余 30% 以上；2）提前备份元数据库；3）约一个业务低峰的时间窗口（约 1 小时）。我们会提前一天和您确认升级步骤。",
+    can_answer: true,
+    confidence: "medium",
+    duty: "ops",
+    duty_reason: "版本升级要运维准备环境和升级窗口",
+    question: "下周升级有数到 6.3 需要提前准备什么",
+  });
+  who(store, "姜瑜", "姜瑜", true);
+  store.group.co_assignee = brief("胡耀民");
+  Object.assign(store.group, { assignee_side: "support", co_assignee_side: "ops" });
+  store.joins = [{
+    id: "join1", staff_name: "胡耀民", by_name: null, kind: "ai_add", side: "ops", from_name: null,
+    reason: "导出一直排队要查导出服务和服务器资源", at: at(9, 12),
+  }];
+
+  // 运维的问题：会话刚开就由 AI 从技术支持转给胡耀民
+  const chain = room("wecom", "g11", "连锁客户-有数项目群", true, 58);
+  chain.pair = true;
+  const down = say(chain, "x9Kq", 10, 5, "有数页面打不开了，一直转圈，服务器是不是挂了？");
+  suggest(chain, down, "ready", {
+    content: "您好，我们马上排查服务状态，麻烦告知大概从几点开始打不开、是所有人都打不开还是部分人？",
+    can_answer: true,
+    confidence: "medium",
+    duty: "ops",
+    duty_reason: "整个系统访问不了，像服务挂了，要运维上服务器查",
+    question: "有数页面整体打不开，怀疑服务器挂了",
+  });
+  who(chain, "宋奔", "胡耀民", true);
+  Object.assign(chain.group, { assignee_side: "ops" });
+  chain.joins = [{
+    id: "join2", staff_name: "胡耀民", by_name: null, kind: "ai_switch", side: "ops", from_name: "宋奔",
+    reason: "整个系统访问不了，像服务挂了", at: at(10, 5),
+  }];
+
+  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain];
 }
 
 const rooms = build();
@@ -936,7 +1012,9 @@ function visibleTo(r: Room): boolean {
   if (ME.role === "admin") return true;
   const g = r.group;
   return g.owner?.id === ME.id || Object.values(g.line_owners ?? {}).some((o) => o?.id === ME.id)
-    || (g.conversation_open && g.assignee?.id === ME.id);
+    || (g.conversation_open && (g.assignee?.id === ME.id || g.co_assignee?.id === ME.id))
+    // BI 运维看得到所有 BI 的群（群负责人是 BI 组的）
+    || (ME.team?.id === "team-bi-ops" && sideOfStaff(g.owner?.id) === "support");
 }
 
 /** 主动发起会话：开一个归自己的会话（等着分配的就接过来） */
@@ -978,6 +1056,13 @@ function summary(r: Room): Group {
     pending_count: r.items.filter((i) => {
       const s = i.suggestion;
       if (!s) return false;
+      // 分技术支持和运维的群：只归对方的那一轮不算我的；两边都要、对方回过了、我这边还没回的算我的
+      const mine = r.pair && r.group.conversation_open
+        ? r.group.assignee?.id === ME.id ? r.group.assignee_side : r.group.co_assignee?.id === ME.id ? r.group.co_assignee_side : null
+        : null;
+      if (mine && (s.duty === "support" || s.duty === "ops") && s.duty !== mine && PENDING.includes(s.status)) return false;
+      if (mine && s.duty === "both" && !PENDING.includes(s.status) && s.status !== "merged" && s.status !== "closed")
+        return !(s.sides_done ?? []).some((d) => d.side === mine);
       if (s.status === "merged") return PENDING.includes(r.items.find((x) => x.suggestion?.id === s.merged_into)?.suggestion?.status ?? "merged");
       return PENDING.includes(s.status);
     }).length,
@@ -1185,8 +1270,14 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   const teamHit = path.match(/^teams\/([^/]+)$/);
   if (teamHit) {
     const t = TEAMS.find((x) => x.id === teamHit[1])!;
-    t.lead_id = (data.lead_id as string | null) ?? null;
-    t.lead_name = STAFF.find((x) => x.id === t.lead_id)?.name ?? null;
+    if ("lead_id" in data) {
+      t.lead_id = (data.lead_id as string | null) ?? null;
+      t.lead_name = STAFF.find((x) => x.id === t.lead_id)?.name ?? null;
+    }
+    if ("ops_for_team_id" in data) {
+      t.ops_for_team_id = (data.ops_for_team_id as string | null) ?? null;
+      t.ops_for_team_name = TEAMS.find((x) => x.id === t.ops_for_team_id)?.name ?? null;
+    }
     return t;
   }
   if (path === "staff" && method === "GET")
@@ -1340,6 +1431,28 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return startIn(r);
   }
 
+  if (path === "conversations/invite" && method === "POST") {
+    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
+    const side = data.side === "support" ? "support" : "ops";
+    if (!r.pair) throw new MockHttpError(409, "这个群不分技术支持和运维");
+    if (!r.group.conversation_open) throw new MockHttpError(409, "这个群现在没有进行中的会话");
+    if (r.group.assignee_side === side || r.group.co_assignee_side === side)
+      throw new MockHttpError(409, `${SIDE_NAME[side]}这边已经有人在处理了`);
+    const pick = data.staff_id
+      ? STAFF.find((x) => x.id === data.staff_id)!
+      : side === "ops"
+        ? STAFF.find((x) => x.name === "胡耀民")!
+        : STAFF.find((x) => x.name === "姜瑜")!;
+    const who2 = { id: pick.id, name: pick.name };
+    if (side === "support" && r.group.assignee) {
+      Object.assign(r.group, { co_assignee: r.group.assignee, co_assignee_side: r.group.assignee_side, assignee: who2, assignee_side: side });
+    } else Object.assign(r.group, { co_assignee: who2, co_assignee_side: side });
+    (r.joins ??= []).push({
+      id: `join${++seq}`, staff_name: pick.name, by_name: ME.name, kind: "invite", side, from_name: null, reason: null, at: new Date().toISOString(),
+    });
+    return who2;
+  }
+
   if (path === "conversations/take-over" && method === "POST") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
     if (!r.group.conversation_open) throw new MockHttpError(409, "这个群现在没有进行中的会话，直接发起就行");
@@ -1358,7 +1471,8 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       .filter((g) =>
         view === "todo"
           // 待处理：分给我、没结束的会话都在（回完了也在，等结束）；管理员另外看所有有待处理消息的群
-          ? (g.conversation_open && g.assignee?.id === ME.id) || (g.pending_count > 0 && (ME.role === "admin" || !g.conversation_open))
+          ? (g.conversation_open && (g.assignee?.id === ME.id || g.co_assignee?.id === ME.id)) ||
+            (g.pending_count > 0 && (ME.role === "admin" || !g.conversation_open))
           : view === "unassigned"
             ? g.conversation_open && !g.assignee
             : true,
@@ -1387,8 +1501,13 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       ends: r?.ends ?? [],
       starts: r?.starts ?? [],
       takeovers: r?.takeovers ?? [],
+      joins: r?.joins ?? [],
+      duty_pair: r?.pair ? BI_PAIR : null,
       owner: r?.group.owner ?? null,
       assignee: r?.group.assignee ?? null,
+      co_assignee: r?.group.co_assignee ?? null,
+      assignee_side: r?.group.assignee_side ?? null,
+      co_assignee_side: r?.group.co_assignee_side ?? null,
       conversation_open: r?.group.conversation_open ?? false,
       started_by: r?.group.conversation_open ? (r.group.started_by ?? null) : null,
       single: r?.group.single ?? null,
@@ -1513,6 +1632,13 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return turns;
   }
 
+  hit = path.match(/^suggestions\/([^/]+)\/side-done$/);
+  if (hit && method === "POST") {
+    const s = findSuggestion(hit[1])!;
+    const side = sideOfStaff(ME.id) ?? "ops";
+    s.sides_done = [...(s.sides_done ?? []), { side, by: ME.name, at: new Date().toISOString(), how: "skip" }];
+    return s;
+  }
   hit = path.match(/^suggestions\/([^/]+)\/reopen$/);
   if (hit) {
     const s = findSuggestion(hit[1])!;
