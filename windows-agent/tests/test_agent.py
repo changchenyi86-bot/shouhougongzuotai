@@ -67,6 +67,16 @@ def test_config_roundtrip(tmp_path):
     loaded = config_mod.load(path)
     assert loaded.server.url == "http://10.0.0.5:8000" and loaded.server.token == "abc"
     assert loaded.ui.search_x == 0.1234 and loaded.ui.calibrated is True and loaded.ui.window_width == 1400
+    assert loaded.ui.find_pages == 20  # 往上翻找消息最多 20 屏（12-07 从 6 改）
+
+
+def test_old_config_without_find_pages(tmp_path):
+    # 发送电脑上已有的 config.ini 里没有 find_pages：用默认 20 屏；写了就按写的
+    path = tmp_path / "config.ini"
+    path.write_text("[ui]\npage_notches = 3\ncalibrated = true\n", encoding="utf-8")
+    assert config_mod.load(path).ui.find_pages == 20
+    path.write_text("[ui]\nfind_pages = 30\n", encoding="utf-8")
+    assert config_mod.load(path).ui.find_pages == 30
 
 
 # ---------- 主循环 ----------

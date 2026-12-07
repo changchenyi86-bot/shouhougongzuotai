@@ -78,6 +78,7 @@ class FakeChat:
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
         # 翻屏：消息带 dist（气泡下沿离聊天最底部多少像素）时才看位置，其余的一直看得见
         self.offset = 0  # 现在往上翻了几格
+        self.top = None  # 最多能往上翻几格（再往上就是群里最早的消息，滚轮滚了也不动）；None = 翻不到头
         self.notch_px = 200  # 滚轮一格滚多少像素（真机 12-03 约 200）
         self.chat_height = 832  # 聊天区多高（真机 12-03）
         # 右键过的那条聊天消息一直选中着：输入框空的时候按 ctrl+c 复制的是它（真机 12-03）
@@ -88,7 +89,10 @@ class FakeChat:
         self.esc_hides = False
 
     def scroll(self, amount):
-        self.offset = self.offset + 1 if amount > 0 else max(0, self.offset - 1)
+        if amount > 0:
+            self.offset = self.offset + 1 if self.top is None else min(self.offset + 1, self.top)
+        else:
+            self.offset = max(0, self.offset - 1)
 
     def visible(self, message):
         if "dist" not in message:
@@ -556,12 +560,12 @@ def test_long_own_message_last_short_line_counts(chat):
 
 def test_recall_search_scrolls_overlapping_pages(chat, monkeypatch):
     scrolls = []
-    monkeypatch.setattr(chat.driver.gui, "scroll", scrolls.append)
+    monkeypatch.setattr(chat.driver.gui, "scroll", lambda amount: (scrolls.append(amount), chat.scroll(amount)))
     result = recall_messages(chat, [], "找不到这条")
     assert not result.ok and result.reason == "not_found"
-    # 先回到最新消息，再往上翻 5 次、每次 3 格（比一屏矮）；一格一格地滚（Windows 上一格 = 120）
-    assert chat.driver.cfg.page_notches == 3
-    assert scrolls == [-ui.WHEEL_NOTCH] * ui.RECALL_BOTTOM_NOTCHES + [ui.WHEEL_NOTCH] * 3 * (ui.FIND_PAGES - 1)
+    # 先回到最新消息（往下滚得比最多往上翻的还多），再往上翻 19 次、每次 3 格（比一屏矮）；一格一格地滚（Windows 上一格 = 120）
+    assert chat.driver.cfg.page_notches == 3 and chat.driver.cfg.find_pages == ui.FIND_PAGES == 20
+    assert scrolls == [-ui.WHEEL_NOTCH] * (3 * 19 + 5) + [ui.WHEEL_NOTCH] * 3 * 19
 
 
 @pytest.mark.parametrize("dist", range(0, 3200, 40))
@@ -571,6 +575,94 @@ def test_every_message_within_reach_shows_on_some_page(chat, dist):
     chat.messages[G2] = [{"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三", "dist": dist}]
     r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
     assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+
+
+@pytest.mark.parametrize("dist", [3200, 4500, 6000, 7500, 9000, 10500, 12000])
+def test_quote_finds_previous_workday_message(chat, dist):
+    # 12-07 用户要能引用上一个工作日的消息：原来最多看 6 屏（往上约 3000 像素），现在 20 屏（往上约 1.2 万像素）
+    chat.messages[G2] = [{"kind": "文字", "value": "上周五那个报表导不出来", "own": False, "sender": "张三", "dist": dist}]
+    r = chat.driver.send(G2, "已经修好了，请再试一下", quote=quote_of("上周五那个报表导不出来"))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+
+
+def test_find_pages_from_config(chat, monkeypatch):
+    # config.ini [ui] find_pages 改回 6 屏：6000 像素以上的消息就找不到了，退回写明引用
+    monkeypatch.setattr(chat.driver.cfg, "find_pages", 6)
+    chat.messages[G2] = [{"kind": "文字", "value": "上周五那个报表导不出来", "own": False, "sender": "张三", "dist": 6000}]
+    r = chat.driver.send(G2, "已经修好了，请再试一下", quote=quote_of("上周五那个报表导不出来"))
+    assert r.ok and r.quote_mode == "text" and "没找到" in r.warning
+    monkeypatch.setattr(chat.driver.cfg, "find_pages", "不是数字")
+    assert chat.driver._find_pages() == ui.FIND_PAGES
+
+
+def test_stops_at_top_of_chat(chat, monkeypatch, caplog):
+    # 群里消息不多、翻 2 格就到了最早的消息：再往上翻画面不动，连着 3 次不动就不再翻，不白翻满 20 屏、也不再识字
+    import logging
+    chat.top = 2
+    reads, original = [], chat.driver.ocr.read
+    def read(box, image=None, like=None):
+        reads.append(box)
+        return original(box, image, like)
+    monkeypatch.setattr(chat.driver.ocr, "read", read)
+    up = []
+    monkeypatch.setattr(chat.driver.gui, "scroll", lambda amount: (up.append(amount) if amount > 0 else None,
+                                                                   chat.scroll(amount)))
+    chat.messages[G2] = [{"kind": "文字", "value": "别的话", "own": False, "sender": "李四"}]
+    with caplog.at_level(logging.INFO, logger="wecom_agent"):
+        r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.ok and r.quote_mode == "text" and "没找到" in r.warning
+    # 第 1 屏（最新）+ 往上翻 1 次（2 格就到顶，画面变了）+ 3 次不动 = 往上滚 4 次、每次 3 格；消息区只认了 2 屏
+    assert len(up) == 4 * 3
+    messages_box = RECT.box(CFG.header_left, CFG.header_bottom, 1, CFG.input_y - ui.RECALL_TOOLBAR_HEIGHT)
+    chat_reads = [b for b in reads if b == messages_box]
+    assert len(chat_reads) == 2, chat_reads
+    log = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "已经到最早的消息" in log and "第3屏 没动" in log and "第5屏 没动" in log
+
+
+def test_far_message_found_logs_page(chat, caplog):
+    import logging
+    chat.messages[G2] = [{"kind": "文字", "value": "上周五那个报表导不出来", "own": False, "sender": "张三", "dist": 9000}]
+    with caplog.at_level(logging.INFO, logger="wecom_agent"):
+        r = chat.driver.send(G2, "已经修好了，请再试一下", quote=quote_of("上周五那个报表导不出来"))
+    assert r.quote_mode == "native"
+    assert any("屏才找到" in rec.getMessage() for rec in caplog.records)
+
+
+def test_scrolls_down_only_as_far_as_last_time(chat, monkeypatch):
+    # 每次找之前先往下滚回最新消息。记着上次在这个群往上翻了几格：发送程序刚启动没记着时按最远（19 次 × 3 格）滚；
+    # 上次翻得很远、停在上面没回来，下次往下滚够那么多，最新的消息照样找得到；上次第一屏就找到了，下次只滚 20 格，
+    # 近处的消息不因为最多看 20 屏而每次多滚几十格
+    downs = []
+    monkeypatch.setattr(chat.driver.gui, "scroll", lambda amount: (downs.append(1) if amount < 0 else None,
+                                                                   chat.scroll(amount)))
+
+    def down_for(*args, **kw):
+        downs.clear()
+        result = chat.driver.send(*args, **kw)
+        assert result.quote_mode == "native", (result.error, result.warning)
+        return len(downs)
+
+    far = {"kind": "文字", "value": "上周五那个报表导不出来", "own": False, "sender": "张三", "dist": 9000}
+    new = {"kind": "文字", "value": "今天又打不开了", "own": False, "sender": "李四"}
+    chat.messages[G2] = [far, new]
+    assert down_for(G2, "已经修好了", quote=quote_of("上周五那个报表导不出来")) == 3 * 19 + 5
+    assert chat.offset > 20  # 假的企业微信发完不会自己滚回最新消息：停在上面
+    up = chat.offset
+    assert down_for(G2, "马上看", quote=quote_of("今天又打不开了", sender="李四")) == up + 5
+    assert chat.offset == 0
+    assert down_for(G2, "好的", quote=quote_of("今天又打不开了", sender="李四")) == ui.RECALL_BOTTOM_NOTCHES
+    # 没在这个聊天里找过（比如发送程序刚重启）就按最远滚
+    chat.driver._left_up.clear()
+    downs.clear()
+    assert recall_messages(chat, [{"kind": "文字", "value": "要撤回的这条"}], "要撤回的这条").ok
+    assert len(downs) == 3 * 19 + 5
+
+
+def test_recall_far_message(chat):
+    # 撤回和引用用的是同一套往上翻屏，翻得一样远
+    message = {"kind": "文字", "value": "要撤回的这条", "dist": 9000}
+    assert recall_messages(chat, [message], "要撤回的这条").ok
 
 
 def test_old_five_notch_paging_missed_the_gap(chat, monkeypatch):
@@ -683,7 +775,7 @@ def test_not_found_logs_each_page(chat, monkeypatch, caplog):
         r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
     assert r.quote_mode == "text"
     assert [t for t in tags if t.startswith("quote-page")] == [f"quote-page{n}" for n in range(1, ui.FIND_PAGES + 1)]
-    log = next(rec.getMessage() for rec in caplog.records if "屏都没找到" in rec.getMessage())
+    log = next(rec.getMessage() for rec in caplog.records if "没找到要引用的消息" in rec.getMessage())
     assert "第1屏 「别的话」…「别的话」1行" in log and f"第{ui.FIND_PAGES}屏" in log
 
 

@@ -70,9 +70,12 @@ RECALL_IMAGE_SCORE = 0.85  # 图片匹配阈值；真机可调
 RECALL_CONFIRM_BUTTONS = ("撤回", "确定", "我知道了", "知道了")
 RECALL_VERIFY_SECONDS = 5.0  # 撤回要等服务器回应，最多看这么久「撤回了一条消息」出没出来
 WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
-# 往上翻找消息（撤回、引用）每次翻几格在 config.ini [ui] page_notches 里（默认 3 格）。
+# 往上翻找消息（撤回、引用）每次翻几格、最多看几屏在 config.ini [ui] page_notches、find_pages 里（默认 3 格、20 屏）。
 # 真机 12-03：滚轮一格约 200 像素，聊天区才 832 像素高，原来一次翻 5 格比一屏还高，夹在两屏之间的消息永远看不到
-FIND_PAGES = 6  # 找消息时最多看几屏（最新一屏 + 往上翻 5 次；按 3 格一翻，和原来翻 3 次 × 5 格一样远）
+# 12-07 用户要能引用上一个工作日的消息：最多看的屏数从 6 改成 20（往上约 1.1 万像素，约 14 个整屏）
+FIND_PAGES = 20  # 找消息时最多看几屏（最新一屏 + 往上翻 19 次）；config.ini 没写 find_pages 时用这个
+FIND_SETTLE = 3.0  # 翻屏找消息时每屏最多等多久停稳：第一屏前刚往下滚了很多格；翻得远时企业微信可能在加载更早的消息
+TOP_STILL_PAGES = 3  # 连着这么多次往上翻、聊天记录都没动 = 已经到最早的消息，不再接着翻（小群不用白翻满 20 屏）
 RECALL_BOTTOM_NOTCHES = 20  # 每次开始找之前，先往下滚几格回到最新消息（不够往上翻的总格数时按总格数多滚几格）
 QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少秒（真机 12-03：要一秒多才出来）
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
@@ -872,6 +875,8 @@ class WeComDriver:
         self._search_moved = True  # 输入群名后搜索区有没有过变化
         self._recall_seen: list[OcrLine] = []  # 找消息（撤回、引用）时最后一屏识别到的文字（没找到时写进日志）
         self._pages_seen: list[str] = []  # 找消息时每一屏从哪条到哪条（没找到时写进日志，看翻屏有没有漏）
+        # 各个聊天上次找消息后停在往上多少格（发送程序启动后还没找过的聊天按最远算），下次只要往下滚这么多就回到最新消息
+        self._left_up: dict[tuple[str, bool], int] = {}
         self._pressed = False
         self._ever_pressed = False  # 这次发送有没有按过发送键（没按过 = 肯定什么都没发出去）
         self._win: Window | None = None  # 上次找到的企业微信主窗口
@@ -1390,7 +1395,8 @@ class WeComDriver:
                 locate = lambda frame: self._locate_recall(box, frame, kind, value)  # noqa: E731
                 location, frame = self._find_up(
                     box, locate, lambda: self._ensure_front(rect, area),
-                    (lambda n: save_screen(f"recall-page{n}")) if self.cfg.recall_debug else None)
+                    (lambda n: save_screen(f"recall-page{n}")) if self.cfg.recall_debug else None,
+                    chat=(group_name, bool(single)))
                 self._mark(f"查找{label}")
                 if frame is None:
                     raise UIError("聊天记录一直在滚动，没法确定要撤回的消息在哪，未撤回")
@@ -1519,38 +1525,72 @@ class WeComDriver:
             if timing := self.timing():
                 log.info("撤回用时%s", timing)
 
-    def _find_up(self, box, locate, before_page=None, shot=None):
+    def _find_up(self, box, locate, before_page=None, shot=None, chat=None):
         """从最新消息往上一屏一屏地找。每屏等画面停稳再认（企业微信滚动有动画，没停稳就点会点到别的消息）。
 
         每次翻 page_notches 格，比聊天区矮、相邻两屏有重叠，不会有消息夹在两屏之间看不到。
         before_page()：每屏认之前做的检查；shot(n)：第 n 屏没找到时留截图（排查用）。
+        chat：(群名, 是不是单聊)，记下这次往上翻了多少格，下次在这个聊天里找时往下滚够就行。
         返回 (位置, 那一屏的截图)；没找到返回 (None, 最后一屏)；画面一直在动返回 (None, None)。
         """
         step = max(1, int(getattr(self.cfg, "page_notches", 3) or 3))
+        pages = self._find_pages()
         if before_page:
             before_page()  # 滚轮之前先确认鼠标下面是企业微信，免得滚到盖在上面的别的程序
         self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
-        self._wheel(-max(RECALL_BOTTOM_NOTCHES, step * (FIND_PAGES - 1) + 5))
+        # 先回到最新消息：上次在这个聊天里找时可能往上翻了很多格、停在那里（撤回后、没发出时），往下滚得比那更多才回得来。
+        # 记着上次翻了几格就按几格；没记着（发送程序刚启动、还没在这个聊天里找过）按最远的 step × (pages - 1) 格。
+        # 这样最多看的屏数调大后，找近处的消息也不用每次多滚几十格（一格约 0.02 秒）
+        farthest = step * (pages - 1)
+        left = self._left_up.get(chat, farthest) if chat is not None else farthest
+        self._wheel(-max(RECALL_BOTTOM_NOTCHES, left + 5))
         time.sleep(0.1)  # 滚轮发出后稍等动画开始，免得在还没动的时候就当成停稳了
         self._recall_seen, self._pages_seen = [], []
-        frame = None
-        for page in range(FIND_PAGES):
-            if before_page:
-                before_page()
-            frame = self._settled(box)
-            if frame is None:
-                return None, None
-            self._recall_seen = []
-            location = locate(frame)
-            if location:
-                return location, frame
-            self._pages_seen.append(f"第{page + 1}屏 {self._page_brief(self._recall_seen)}")
-            if shot:
-                shot(page + 1)
-            if page < FIND_PAGES - 1:
-                self._wheel(step)
-                time.sleep(0.1)
-        return None, frame
+        frame = last = None
+        still = 0  # 连着几次往上翻了画面都没动
+        went_up = 0  # 这次往上翻了几格
+        try:
+            for page in range(pages):
+                if before_page:
+                    before_page()
+                frame = self._settled(box, FIND_SETTLE)
+                if frame is None:
+                    return None, None
+                if last is not None and not differs(frame, last):
+                    # 往上翻了画面却没动：已经到最早的消息（也可能企业微信还在加载更早的，所以连着几次不动才停）。
+                    # 和上一屏一模一样，不用再认一遍
+                    still += 1
+                    self._pages_seen.append(f"第{page + 1}屏 没动")
+                    if still >= TOP_STILL_PAGES:
+                        log.info("找消息：往上翻到第 %d 屏，聊天记录连着 %d 次没动，已经到最早的消息，不再往上翻",
+                                 page + 1, still)
+                        return None, frame
+                else:
+                    still, last = 0, frame
+                    self._recall_seen = []
+                    location = locate(frame)
+                    if location:
+                        if page >= 6:  # 原来最多看 6 屏；记一下翻到第几屏才找到，看 20 屏够不够、慢了多少
+                            log.info("找消息：往上翻到第 %d 屏才找到", page + 1)
+                        return location, frame
+                    self._pages_seen.append(f"第{page + 1}屏 {self._page_brief(self._recall_seen)}")
+                    if shot:
+                        shot(page + 1)
+                if page < pages - 1:
+                    went_up += step  # 先记再滚：滚到一半出错也按滚完算，下次宁可多往下滚
+                    self._wheel(step)
+                    time.sleep(0.1)
+            return None, frame
+        finally:
+            if chat is not None:
+                self._left_up[chat] = went_up
+
+    def _find_pages(self) -> int:
+        """找消息时最多看几屏：config.ini [ui] find_pages，没写或写错用 FIND_PAGES。"""
+        try:
+            return max(1, int(getattr(self.cfg, "find_pages", FIND_PAGES) or FIND_PAGES))
+        except (TypeError, ValueError):
+            return FIND_PAGES
 
     @staticmethod
     def _page_brief(lines: list[OcrLine]) -> str:
@@ -1655,13 +1695,14 @@ class WeComDriver:
         box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
         compose = self._compose_box(rect)
         locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
-        location, frame = self._find_up(box, locate, shot=lambda n: self._quote_shot(f"quote-page{n}"))
+        location, frame = self._find_up(box, locate, shot=lambda n: self._quote_shot(f"quote-page{n}"),
+                                        chat=(name, bool(self._single)))
         self._mark("查找引用的消息")
         if frame is None:
             return "聊天记录一直在滚动，没法确定原消息的位置"
         if not location:
             self._quote_shot("quote-notfound")
-            log.info("引用：%d 屏都没找到要引用的消息；各屏：%s", FIND_PAGES, "；".join(self._pages_seen))
+            log.info("引用：往上 %d 屏内都没找到要引用的消息；各屏：%s", len(self._pages_seen), "；".join(self._pages_seen))
             return "聊天里最近几屏没找到这条消息"
         self._quote_shot("quote-found")
         self.verify_header(rect, name)
