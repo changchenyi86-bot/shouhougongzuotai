@@ -335,3 +335,17 @@ def test_directory_member_ids_custom_max_age(monkeypatch):
     now[0] += 61
     assert d.member_ids('room') == {'pingtai'}  # 默认还是 10 分钟
     assert d.member_ids('room', max_age=180) == {'pingtai', 'XiaoYi'}
+
+
+def test_rejection_says_screen_locked_in_plain_words(multi):
+    """本组的号连着但屏幕锁了：提示说去电脑上解锁、找谁，不说「发送号」「复制后手动发送」（12-07 用户要求）。"""
+    bi, mid = team(multi, 'BI组'), team(multi, '中台组')
+    assign(multi, 'A', bi); assign(multi, 'B', mid); my_team(bi)
+    r = multi.post('/api/agent/heartbeat', headers=AUTH, json={
+        'agent_id': 'A', 'wecom_ready': False, 'detail': '发送电脑的屏幕已锁定，无法操作企业微信（请设置为不锁屏）'})
+    assert r.status_code == 200
+    offline('B')
+    detail = send(multi)[0].json()['detail']
+    assert detail.startswith('BI组发消息用的企业微信「A」那台电脑屏幕锁了')
+    assert detail.endswith(send_queue.SEND_HELP)
+    assert '发送号' not in detail and '复制' not in detail

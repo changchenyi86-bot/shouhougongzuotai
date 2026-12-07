@@ -106,6 +106,17 @@ def _names(agents) -> str:
     return "、".join(f"「{label(a)}」" for a in agents)
 
 
+def _state(agents) -> str:
+    """这几个号为什么发不了，用大白话：连着但屏幕锁了（12-07 数帆小易那台笔记本没人碰 5 分钟就待机锁屏）、
+    要扫码的直接说；别的都说没连上（细节鼠标停在顶部状态上能看到）。"""
+    details = [a.detail or "" for a in agents if is_online(a)]
+    if any("锁" in d for d in details):
+        return "那台电脑屏幕锁了，要有人去电脑上解锁"
+    if any("扫码" in d for d in details):
+        return "要扫码登录"
+    return "现在没连上"
+
+
 def account_name(session: Session, account_id: str | None) -> str | None:
     if not account_id:
         return None
@@ -271,7 +282,7 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
         return Route(agent, team_id)
     if len(agents) == 1 and len(known_agents(session)) == 1 and not exclude:
         return Route(agents[0] if is_ready(agents[0]) else None, team_id,
-                     message=None if is_ready(agents[0]) else "发消息用的企业微信现在没连上")
+                     message=None if is_ready(agents[0]) else f"发消息用的企业微信{_names(agents)}{_state(agents)}")
     if not agents:
         return Route(None, team_id, message="发消息用的企业微信现在没连上")
     states = [(a, membership(session, channel, group_id, a)) for a in agents]
@@ -285,7 +296,7 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
         if ready:
             return Route(primary(session, ready, channel, group_id, team_id), team_id)
         team = session.get(Team, team_id)
-        message = f"{team.name if team else '本组'}发消息用的企业微信{_names(same)}现在没连上"
+        message = f"{team.name if team else '本组'}发消息用的企业微信{_names(same)}{_state(same)}"
         other = [a for a in pool if a.team_id != team_id and is_ready(a)]
         other_primaries = []
         for other_team in {a.team_id for a in other}:
@@ -297,10 +308,10 @@ def route(session: Session, channel: Channel, group_id: str, team_id: uuid.UUID 
     if ready:
         return Route(primary(session, ready, channel, group_id, team_id), team_id)
     if known:
-        return Route(None, team_id, message=f"这个群里发消息用的企业微信{_names(pool)}{'都' if len(pool) > 1 else ''}没连上")
+        return Route(None, team_id, message=f"这个群里发消息用的企业微信{_names(pool)}{_state(pool)}")
     # 剩下的号只是「不知道在不在群里」，又不在线：把在线但不在群里的号也说出来，免得以为是号掉线了
     outside = [a for a, member in states if member is False]
-    message = f"发消息用的企业微信{_names(pool)}现在没连上（也还没确认在不在这个群里）"
+    message = f"发消息用的企业微信{_names(pool)}{_state(pool)}（也还没确认在不在这个群里）"
     if outside:
         message += f"；{_names(outside)}不在这个群的成员名单里（刚拉进群的话，过 1 分钟再发）"
     return Route(None, team_id, message=message)
