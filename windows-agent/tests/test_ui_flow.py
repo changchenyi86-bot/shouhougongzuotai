@@ -2220,6 +2220,16 @@ def test_single_paste_taken_by_sidebar_is_pasted_again(chat):
     assert chat.sent == [("帅仔@微信", "好的")]
 
 
+def test_single_image_taken_by_sidebar_is_pasted_again(chat):
+    # 真机 12-07 16:16 帅仔单聊：侧边栏 0.5 秒就看着不动了，图片粘贴时它才加载完把键盘拿走，报「没能把图片放进输入框」
+    chat.groups = {"帅仔@微信": None}
+    chat.messages["帅仔@微信"] = []
+    chat.sidebar_steals = 1
+    r = chat.driver.send("帅仔", "", files=[Path("image.png")], single=True)
+    assert r.ok, r.error
+    assert chat.sent == [("帅仔@微信", ("图片", "image.png"))]
+
+
 def test_paste_taken_twice_is_not_sent(chat):
     chat.groups = {"帅仔@微信": None}
     chat.messages["帅仔@微信"] = []

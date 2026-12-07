@@ -2197,15 +2197,26 @@ class WeComDriver:
         for path in files:
             kind = "图片" if is_image(path) else "文件"
             label = f"{kind}「{path.name}」"
-            if is_image(path):
-                self.clip.set_image(path)
-            else:
-                self.clip.set_files([path])
-            self._ensure_front(rect, [(ix, iy)])
-            self.gui.click(ix, iy)
-            time.sleep(0.1)
-            # 核对：输入框里有东西了
-            if not self._paste_and_check(None, 0.8):
+            for attempt in range(2):
+                if is_image(path):
+                    self.clip.set_image(path)
+                else:
+                    self.clip.set_files([path])
+                self._ensure_front(rect, [(ix, iy)])
+                self.gui.click(ix, iy)
+                time.sleep(0.1)
+                # 核对：输入框里有东西了
+                if self._paste_and_check(None, 0.8):
+                    break
+                # 输入框还是空的：键盘多半被单聊右边刚加载完的侧边栏拿走了（真机 12-07 16:16 帅仔单聊图片），
+                # 点一下输入框再粘一次；输入框里有东西就不重粘
+                got = self._read_input(ix, iy)
+                log.warning("粘贴%s后核对没通过（第 %d 次）：%s", label, attempt + 1, self._paste_miss(got))
+                if attempt == 0 and got == "":
+                    time.sleep(0.3)
+                    if "第一次粘贴没进输入框，点输入框后重粘了一次" not in self._notes:
+                        self._notes.append("第一次粘贴没进输入框，点输入框后重粘了一次")
+                    continue
                 raise UIError(f"没能把{label}放进企业微信的输入框，未发送")
             before = self._press_send(rect, name, ix, iy)
             # 核对：输入框空了，说明发出去了
