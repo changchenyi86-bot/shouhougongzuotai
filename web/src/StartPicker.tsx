@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CHANNEL_LABEL, fetchGroupDirectory, startConversation, type DirectoryGroup, type Staff } from "./api";
+import { CHANNEL_LABEL, fetchGroupDirectory, startConversation, takeOverConversation, type DirectoryGroup, type Staff } from "./api";
 
 interface Props {
   me: Staff;
@@ -17,12 +17,14 @@ function shortDay(iso: string) {
   return new Date().toDateString() === d.toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
-/** 这一行能做什么：发起 / 打开 / 接手，或者别人正在处理、发起不了 */
-function actionOf(g: DirectoryGroup, me: Staff): { label: string; start: boolean } | null {
-  if (!g.conversation_open) return { label: "发起", start: true };
-  if (!g.assignee) return { label: "接手并发起", start: true };
-  if (g.assignee.id === me.id || g.co_assignee?.id === me.id || me.role === "admin") return { label: "打开", start: false };
-  return null;
+type Action = "start" | "open" | "take";
+
+/** 这一行能做什么：发起 / 打开 / 接手，别人正在处理的「我来接」（直接接过来，原来的人会收到提醒） */
+function actionOf(g: DirectoryGroup, me: Staff): { label: string; act: Action } {
+  if (!g.conversation_open) return { label: "发起", act: "start" };
+  if (!g.assignee) return { label: "接手并发起", act: "start" };
+  if (g.assignee.id === me.id || g.co_assignee?.id === me.id || me.role === "admin") return { label: "打开", act: "open" };
+  return { label: "我来接", act: "take" };
 }
 
 function statusOf(g: DirectoryGroup, me: Staff): { text: string; tone?: "busy" | "warn" } {
@@ -33,7 +35,7 @@ function statusOf(g: DirectoryGroup, me: Staff): { text: string; tone?: "busy" |
   if (g.conversation_open && g.assignee)
     return g.assignee.id === me.id
       ? { text: "我在处理" }
-      : { text: `${g.assignee.name} 处理中${me.role === "admin" ? "" : "，要发消息请他转给你"}`, tone: "busy" };
+      : { text: `${g.assignee.name} 处理中`, tone: "busy" };
   if (g.conversation_open) return { text: "有会话等着分配", tone: "warn" };
   if (g.ended_at) return { text: `${g.ended_by ? `${g.ended_by} ` : ""}${shortDay(g.ended_at)}结束了会话` };
   return { text: "还没有过会话" };
@@ -69,17 +71,20 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
     return () => document.removeEventListener("keydown", onKey);
   }, [busy, onClose]);
 
-  const pick = async (g: DirectoryGroup, start: boolean) => {
+  const pick = async (g: DirectoryGroup, act: Action) => {
     const k = `${g.channel}:${g.group_id}`;
     setBusy(k);
     try {
-      if (start) {
+      if (act === "start") {
         await startConversation(g.channel, g.group_id);
         notify(`已发起会话：${groupLabel(g)}。在下面写好消息发出就行，客户回复也先到你这里`);
+      } else if (act === "take") {
+        const { previous } = await takeOverConversation(g.channel, g.group_id);
+        notify(`已接过来：${groupLabel(g)}${previous ? `。${previous.name} 那边会收到提醒` : ""}`);
       }
       onPicked(g);
     } catch (e) {
-      notify(`发起失败：${(e as Error).message}`);
+      notify(`${act === "take" ? "接手" : "发起"}失败：${(e as Error).message}`);
     } finally {
       setBusy(null);
     }
@@ -90,7 +95,7 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
       <div className="dialog start-dialog" role="dialog" aria-label="发起会话">
         <h3>发起会话</h3>
         <p className="hint">
-          选一个群，主动给客户发消息。发起后这次会话归你跟进，客户回复也先到你这里；聊完照常点「结束会话」。
+          选一个群，主动给客户发消息。发起后这次会话归你跟进，客户回复也先到你这里；聊完照常点「结束会话」。别人正在处理的群可以点「我来接」直接接过来，对方会收到提醒。
         </p>
         <input
           className="group-search"
@@ -126,17 +131,14 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
                     {owner} · {st.text}
                   </div>
                 </div>
-                {act ? (
-                  <button
-                    className={act.start ? "primary" : ""}
-                    disabled={!!busy}
-                    onClick={() => pick(g, act.start)}
-                  >
-                    {busy === k ? "…" : act.label}
-                  </button>
-                ) : (
-                  <span className="sl-off">处理中</span>
-                )}
+                <button
+                  className={act.act === "start" ? "primary" : ""}
+                  disabled={!!busy}
+                  title={act.act === "take" ? `从${g.assignee?.name ?? "别人"}手里接过这次会话，对方会收到提醒` : undefined}
+                  onClick={() => pick(g, act.act)}
+                >
+                  {busy === k ? "…" : act.label}
+                </button>
               </li>
             );
           })}

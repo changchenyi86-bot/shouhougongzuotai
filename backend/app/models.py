@@ -449,6 +449,22 @@ class Conversation(Base):
     co_assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[co_assignee_id])
 
 
+class ConversationTakeover(Base):
+    """技术支持把别人手上的会话接过来（「我来接」）：谁、从谁手里、什么时候。聊天记录里显示一条分隔线，被接走的人收到提醒。"""
+
+    __tablename__ = "conversation_takeovers"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16))
+    group_id: Mapped[str] = mapped_column(String(128))
+    by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    by_name: Mapped[str] = mapped_column(String(64))
+    from_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"), index=True)
+    from_name: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
 class GroupOwner(Base):
     """群负责人：这个群的新会话先分给负责人；负责人不在线时分给同组的人。"""
 

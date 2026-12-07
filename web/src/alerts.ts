@@ -204,7 +204,7 @@ function startTicker(onTick: () => void, ms: number): () => void {
 const TICK_MS = 1000; // 标题一秒闪一次
 const POLL_EVERY = 5; // 五秒问一次后台
 
-const KIND_ORDER: Record<AlertItem["kind"], number> = { message: 0, unassigned: 1, assigned: 2 };
+const KIND_ORDER: Record<AlertItem["kind"], number> = { message: 0, unassigned: 1, assigned: 2, taken: 3 };
 
 export class AlertWatcher {
   private cursor: string | null = null; // 上次问到的时间（后台的钟）；在眼前时为空
@@ -340,10 +340,11 @@ export class AlertWatcher {
     for (const [key, list] of groups) {
       const top = [...list].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind])[0];
       const name = top.group_name || "客户群";
-      const msgs = list.filter((i) => i.kind !== "assigned");
+      const msgs = list.filter((i) => i.kind !== "assigned" && i.kind !== "taken");
       const line = top.kind === "assigned" ? "" : `${top.sender_name ? `${top.sender_name}：` : ""}${top.preview || "发来一条消息"}`;
       const more = msgs.length > 1 ? `${msgs.length} 条新消息 · ` : "";
-      if (top.kind === "assigned") show(name, "这个会话转给你处理了", key, top);
+      if (top.kind === "taken") show(name, top.preview, key); // 已经不归我了，点了不打开
+      else if (top.kind === "assigned") show(name, "这个会话转给你处理了", key, top);
       else if (top.kind === "unassigned") show(`等你分配 · ${name}`, `${more}${line}`, key, top);
       else show(name, `${more}${line}`, key, top);
     }

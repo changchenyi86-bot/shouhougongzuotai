@@ -13,7 +13,7 @@
   运维组只通过专用发送号接群，没有负责人的群不分给运维组。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
-  别人正在处理的群不能发起，要请他转过来。
+  别人正在处理的群可以「我来接」（take_over）直接接过来，原来处理的人收到提醒。
 """
 
 import uuid
@@ -25,8 +25,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, send_queue
-from app.models import (OPEN_SUGGESTION, Channel, Conversation, GroupLineOwner, GroupOwner, GroupTeamOwner, Message, Role,
-                        SendAgent, SendTask, Staff, Suggestion, Team)
+from app.models import (OPEN_SUGGESTION, Channel, Conversation, ConversationTakeover, GroupLineOwner, GroupOwner,
+                        GroupTeamOwner, Message, Role, SendAgent, SendTask, Staff, Suggestion, Team)
 
 GroupKey = tuple[Channel, str]
 
@@ -305,6 +305,46 @@ def start(session: Session, staff: Staff, channel: Channel, group_id: str) -> Co
     return conv
 
 
+class NoConversation(Exception):
+    """群里没有进行中的会话：直接发起就行，不用接。"""
+
+
+def take_over(session: Session, staff: Staff, channel: Channel, group_id: str) -> Staff | None:
+    """「我来接」：把别人手上进行中的会话接过来，返回原来处理的人（本来就是自己的、或还没分给人的返回 None）。
+
+    两组一起处理的群：接和自己同组的那一份；都不同组时接主处理人那一份。记一条接手记录，不提交。
+    """
+    conv = current(session, channel, group_id, lock=True)
+    if conv is None:
+        raise NoConversation("这个群现在没有进行中的会话，直接发起就行")
+    if staff.id in handlers(conv):
+        return None
+    if conv.assignee_id is None:
+        assign(conv, staff)
+        return None
+    co_same = conv.co_assignee_id is not None and staff.team_id is not None and \
+        _team_of(session, conv.co_assignee_id) == staff.team_id and _team_of(session, conv.assignee_id) != staff.team_id
+    previous = conv.co_assignee if co_same else conv.assignee
+    if co_same:
+        assign_co(conv, staff)
+    else:
+        assign(conv, staff)
+    session.add(ConversationTakeover(conversation_id=conv.id, channel=channel, group_id=group_id, by_id=staff.id,
+                                     by_name=staff.name, from_id=previous.id if previous else None,
+                                     from_name=previous.name if previous else "", at=_now()))
+    return previous
+
+
+def taken_from(session: Session, staff: Staff, channel: Channel, group_id: str) -> ConversationTakeover | None:
+    """这个群进行中的会话是不是从这个人手里接走的（他再看这个群时告诉他被谁接走了）。"""
+    conv = current(session, channel, group_id)
+    if conv is None or staff.id in handlers(conv):
+        return None
+    return session.scalar(select(ConversationTakeover).where(
+        ConversationTakeover.conversation_id == conv.id, ConversationTakeover.from_id == staff.id)
+        .order_by(ConversationTakeover.at.desc()).limit(1))
+
+
 def assign_waiting(session: Session) -> int:
     """还没分出去的进行中会话（没负责人的群当时没人在线、刚补上负责人等）按规则再分一次，返回分出去几个。"""
     moved = 0
@@ -384,7 +424,8 @@ def visible(session: Session, staff: Staff) -> set[GroupKey] | None:
 def ensure_access(session: Session, staff: Staff, channel: Channel, group_id: str) -> None:
     keys = visible(session, staff)
     if keys is not None and (channel, group_id) not in keys:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "这个群没有分给你")
+        took = taken_from(session, staff, channel, group_id)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"这个群已被{took.by_name}接走" if took else "这个群没有分给你")
 
 
 def can_reassign(session: Session, staff: Staff, channel: Channel, group_id: str, conv: Conversation) -> bool:
