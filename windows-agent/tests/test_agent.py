@@ -564,6 +564,13 @@ def test_comparable_ignores_wecom_space_after_mention():
     assert same_text("@张三（Zhang）\u2005您好", "@张三 您好", ["张三"])
     assert not same_text("@平台-小帆(平台-小帆)测试", "@平台-小帆 测", ["平台-小帆"])
     assert not same_text("@张三丰 您好", "@张三 您好", ["张三"])
+    # 回复里自己写着括号（紧挨着名字）：企业微信 @ 后补一个空格，照样对得上
+    assert same_text("@张三 (说明)您好", "@张三(说明)您好", ["张三"])
+    assert same_text("@张三 （说明）您好", "@张三（说明）您好", ["张三"])
+    # 引用回复：输入框前面带着引用条，只看结尾
+    from wecom_agent.mention import ends_with
+    assert ends_with("「李四：在吗」\n@平台-小帆(平台-小帆)\u2005看下", "@平台-小帆 看下", ["平台-小帆"])
+    assert not ends_with("「李四：在吗」\n@平台-小帆(平台-小帆)\u2005看看", "@平台-小帆 看下", ["平台-小帆"])
 
 
 def test_quote_parsed_downloaded_passed_and_mode_reported(monkeypatch):

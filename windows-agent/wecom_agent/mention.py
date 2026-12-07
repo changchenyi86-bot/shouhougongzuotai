@@ -202,17 +202,30 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
     return None, f"群里有 {len(found)} 个叫「{m.name}」的人，分不清是哪一个"
 
 
-def comparable(text: str, names: list[str]) -> str:
+def comparable(text: str, names: list[str], *, drop_alias: bool = False) -> str:
     """比较输入框内容时用：统一换行和特殊空格，去掉每个「@名字」后面紧跟的空白（企业微信会自己加一个）。
 
-    「@名字(别名)」也当成「@名字」：设了别名的同事，企业微信 @ 上以后插进输入框的就是这样
-    （12-07 真机：点中「平台-小帆(平台-小帆)」后输入框里是「@平台-小帆(平台-小帆) 」）。
+    drop_alias：「@名字(别名)」也当成「@名字」。设了别名的同事，企业微信 @ 上以后插进输入框的就是这样
+    （12-07 真机：点中「平台-小帆(平台-小帆)」后输入框里是「@平台-小帆(平台-小帆) 」）。只用在输入框那边。
     """
+    alias = r"(?:[(（][^()（）\n]*[)）])?" if drop_alias else ""
     text = _SPACES.sub(" ", text.replace("\r\n", "\n").replace("\r", "\n"))
     for name in sorted(set(names), key=len, reverse=True):
-        text = re.sub(re.escape("@" + name) + r"(?:[(（][^()（）\n]*[)）])?[ \t]*", "@" + name + " ", text)
+        text = re.sub(re.escape("@" + name) + alias + r"[ \t]*", "@" + name + " ", text)
     return re.sub(r" +\n", "\n", text).strip()
 
 
+def _box_readings(got: str, names: list[str]) -> list[str]:
+    # 回复里自己写着「@张三(说明)」时，输入框原样对得上；别名那种去掉括号才对得上：两种读法都试
+    return [comparable(got, names), comparable(got, names, drop_alias=True)]
+
+
 def same_text(got: str, expected: str, names: list[str]) -> bool:
-    return comparable(got, names) == comparable(expected, names)
+    want = comparable(expected, names)
+    return want in _box_readings(got, names)
+
+
+def ends_with(got: str, expected: str, names: list[str]) -> bool:
+    """引用回复时输入框前面可能还带着引用条：只看结尾。"""
+    want = comparable(expected, names)
+    return any(have.endswith(want) for have in _box_readings(got, names))

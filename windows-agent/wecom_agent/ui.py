@@ -2283,8 +2283,7 @@ class WeComDriver:
             except Exception:  # noqa: BLE001  只是排查信息
                 log.exception("读剪贴板格式失败")
         if not (mentions.same_text(got or "", content, names)
-                or (self._quote_area is not None and mentions.comparable(got or "", names).endswith(
-                    mentions.comparable(content, names)))):
+                or (self._quote_area is not None and mentions.ends_with(got or "", content, names))):
             log.warning("@ 之后输入框里的内容和回复对不上，改为整段按普通文字发出。输入框：%r；回复：%r", got, content)
             self._clear_input(ix, iy)
             self._fill_plain(content, ix, iy)

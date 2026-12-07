@@ -666,7 +666,8 @@ def _already_in_group(session: Session, task: SendTask) -> Message | None:
     names = _mention_names(task)
     for msg in session.scalars(select(Message).where(
             Message.channel == task.channel, Message.group_id == task.group_id, Message.sent_at >= since)):
-        if sender_kind(msg.sender_id) == "internal" and _squash(_drop_alias_notes(msg.content, names)) == text:
+        if sender_kind(msg.sender_id) == "internal" and text in (
+                _squash(msg.content), _squash(_drop_alias_notes(msg.content, names))):
             return msg
     return None
 
@@ -1054,15 +1055,17 @@ def sent_text(session: Session, task: SendTask) -> str:
 def _pick(pool: list[Message], kind: str, value, taken: list[Message], names: list[str] | None = None) -> Message | None:
     free = [m for m in pool if m not in taken]
 
-    def said(m: Message) -> str:
-        return _squash(_drop_alias_notes(m.content, names or []))
+    def said(m: Message) -> set[str]:
+        # 原话，和把「@名字(别名)」当成「@名字」的读法：回复里自己写着括号时原话就对得上
+        return {_squash(m.content), _squash(_drop_alias_notes(m.content, names or []))}
 
     if kind == "text":
-        return next((m for m in free if m.msg_type == MessageType.TEXT and said(m) == value), None)
+        return next((m for m in free if m.msg_type == MessageType.TEXT and value in said(m)), None)
     if kind == "quote":
         # 引用回复在会话存档里可能把被引用的话也带在文字里：文字一样，或以回复结尾都算
-        return (next((m for m in free if m.msg_type == MessageType.TEXT and said(m) == value), None)
-                or next((m for m in free if m.msg_type == MessageType.TEXT and value and said(m).endswith(value)), None))
+        return (next((m for m in free if m.msg_type == MessageType.TEXT and value in said(m)), None)
+                or next((m for m in free if m.msg_type == MessageType.TEXT and value
+                         and any(s.endswith(value) for s in said(m))), None))
     att: Attachment | None = value  # type: ignore[assignment]
     if att is None:
         return None
