@@ -233,6 +233,8 @@ class AgentOut(BaseModel):
     # 企业微信要扫码（被踢下线要重新登录、弹出扫码验证）时发送程序传上来的画面的情况；画面本身只有管理员能看
     scan: AgentScanOut | None = None
     can_scan: bool = Field(default=False, description="发送程序会传扫码画面、会照做工作台的「刷新二维码」等操作")
+    holder_id: uuid.UUID | None = Field(default=None, description="这个号的手机在谁手上：要扫码时泡泡也提醒他，他也能看这台的二维码")
+    holder_name: str | None = None
 
 
 class AgentScanIn(BaseModel):
@@ -257,6 +259,7 @@ class AgentPatch(BaseModel):
     account_id: str | None = Field(default=None, min_length=1, max_length=128)
     team_id: uuid.UUID | None = None
     takes_groups: bool | None = Field(default=None, description="这个号所在的群，新会话分给它所属的组")
+    holder_id: uuid.UUID | None = Field(default=None, description="这个号的手机在谁手上（扫码提醒他）；null 清掉")
 
 
 class RouteIn(BaseModel):

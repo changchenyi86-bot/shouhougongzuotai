@@ -81,7 +81,7 @@ const key = (channel: string, groupId: string) => `${channel}:${groupId}`;
 function agent(id: string, account: string, name: string, team: Team, ready: boolean, extra: Partial<SendAgent> = {}): SendAgent {
   return {
     agent_id: id, account_id: account, account_name: name, account_source: "learned", team_id: team.id, team_name: team.name,
-    label: `${id}（${name}）`, online: ready, ready, wecom_ready: ready, detail: ready ? "企业微信已就绪" : null,
+    label: name, online: ready, ready, wecom_ready: ready, detail: ready ? "企业微信已就绪" : null, holder_id: null, holder_name: null,
     last_seen: seen(ready ? 0 : 47), version: "0.9.0", can_scan: true, scan: null, created_at: seen(60 * 24 * 10), ...extra,
   };
 }
@@ -89,6 +89,8 @@ const AGENTS: SendAgent[] = [
   agent("客服电脑1", "bi-support", "BI技术支持", TEAMS[0], true),
   agent("客服电脑2", "zt-support", "中台技术支持", TEAMS[1], false, {
     online: true,
+    holder_id: "u-tangyijie",
+    holder_name: "唐已杰",
     last_seen: seen(0),
     detail: "企业微信要扫码验证",
     scan: {
@@ -821,7 +823,7 @@ function build(): Room[] {
     error: null,
     warning: null,
     agent_id: "客服电脑2",
-    agent_label: "客服电脑2（中台技术支持）",
+    agent_label: "中台技术支持",
     created_by: ME.name,
     created_at: new Date(Date.now() - 20_000).toISOString(),
     finished_at: new Date(Date.now() - 17_000).toISOString(),
@@ -833,9 +835,9 @@ function build(): Room[] {
     content: "新的许可证文件已经发到您邮箱，替换后重启服务即可生效。",
     attachments: [],
     status: "failed",
-    error: "客服电脑2（中台技术支持）没发出（发送电脑的屏幕已锁定），同组没有别的号能发，可以改用 客服电脑3（中台运维）重新发送",
+    error: "中台技术支持没发出（发送电脑的屏幕已锁定），同组没有别的号能发，可以改用 中台运维重新发送",
     agent_id: "客服电脑2",
-    agent_label: "客服电脑2（中台技术支持）",
+    agent_label: "中台技术支持",
     created_by: "王五",
     created_at: at(8, 55),
     finished_at: at(8, 56),
@@ -1303,8 +1305,12 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if ("account_id" in data) {
       const acc = SEND_ACCOUNTS.find((x) => x.account_id === data.account_id);
       Object.assign(a, acc
-        ? { account_id: acc.account_id, account_name: acc.name, account_source: "admin", label: `${a.agent_id}（${acc.name}）` }
+        ? { account_id: acc.account_id, account_name: acc.name, account_source: "admin", label: acc.name }
         : { account_source: "learned" });
+    }
+    if ("holder_id" in data) {
+      const who = STAFF.find((x) => x.id === data.holder_id);
+      Object.assign(a, { holder_id: who?.id ?? null, holder_name: who?.name ?? null });
     }
     return a;
   }
