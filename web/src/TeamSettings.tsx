@@ -395,15 +395,16 @@ function Members({ me, notify }: Props) {
                     </select>
                   </td>
                   <td>
+                    {teams.some((x) => x.ops_for_team_id === t.id) ? (
+                      <span className="sub">
+                        {teams.filter((x) => x.ops_for_team_id === t.id).map((x) => x.name).join("、")} 是它的运维，共用它的发送号
+                      </span>
+                    ) : (
                     <select
                       aria-label={`${t.name}是谁的运维`}
                       value={t.ops_for_team_id ?? ""}
-                      disabled={busy || teams.some((x) => x.ops_for_team_id === t.id)}
-                      title={
-                        teams.some((x) => x.ops_for_team_id === t.id)
-                          ? `${teams.filter((x) => x.ops_for_team_id === t.id).map((x) => x.name).join("、")} 是它的运维`
-                          : "选了以后，这个组的人回复用那个组的发送号，那个组的群里运维的问题分给这个组"
-                      }
+                      disabled={busy}
+                      title="选了以后，这个组的人回复用那个组的发送号，那个组的群里运维的问题分给这个组"
                       onChange={(e) => {
                         const id = e.target.value || null;
                         const of = teams.find((x) => x.id === id);
@@ -413,13 +414,14 @@ function Members({ me, notify }: Props) {
                         );
                       }}
                     >
-                      <option value="">{teams.some((x) => x.ops_for_team_id === t.id) ? "—" : "不是"}</option>
+                      <option value="">不是</option>
                       {teams
                         .filter((x) => x.id !== t.id && !x.ops_for_team_id)
                         .map((x) => (
                           <option key={x.id} value={x.id}>{x.name}的运维</option>
                         ))}
                     </select>
+                    )}
                   </td>
                 </tr>
               ))}
