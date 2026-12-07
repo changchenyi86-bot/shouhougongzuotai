@@ -1,8 +1,10 @@
 """电脑端发送程序中不依赖 Windows 的部分：群名核对、配置读写、主循环。"""
 
+import pytest
+
 from wecom_agent import config as config_mod
 from wecom_agent.config import AgentConfig
-from wecom_agent.matching import find_title, match_title
+from wecom_agent.matching import find_title, match_title, recent_seen, remark_title
 from wecom_agent.runner import RecallResult, Runner, SendResult
 from wecom_agent.server import Attachment, ServerError, ServerRejected, Task
 
@@ -137,7 +139,8 @@ class FakeDriver:
     def status(self):
         return True, "企业微信已就绪"
 
-    def send(self, group_name, content, files=None, mentions=None, quote=None, *, single=False):
+    def send(self, group_name, content, files=None, mentions=None, quote=None, *, single=False, recent=None):
+        self.recents = getattr(self, "recents", []) + [recent]
         self.singles = getattr(self, "singles", []) + [single]
         self.sent.append((group_name, content) if not files else (group_name, content, [f.name for f in files]))
         self.mentions.append(mentions)
@@ -432,7 +435,8 @@ class RecallDriver(FakeDriver):
         self.recall_calls: list[tuple] = []
         self.recall_results = results or []
 
-    def recall(self, group_name, content, files=None, mentions=None, sent_at=None, *, single=False):
+    def recall(self, group_name, content, files=None, mentions=None, sent_at=None, *, single=False, recent=None):
+        self.recall_recents = getattr(self, "recall_recents", []) + [recent]
         self.recall_singles = getattr(self, "recall_singles", []) + [single]
         self.recall_calls.append((group_name, content, [(f.name, f.exists()) for f in files or []], sent_at))
         r = self.recall_results.pop(0) if self.recall_results else RecallResult(True, recalled=["文字"])
@@ -662,6 +666,28 @@ def test_runner_routes_single_and_suppresses_mentions():
     assert driver.recall_singles == [True]
 
 
+def test_recent_chat_passed_from_claim_to_driver(monkeypatch):
+    """工作台给的这个群最近几条聊天交给发送和撤回（群在这个号里显示成备注时点开核对用）；旧版工作台不给也照常。"""
+    from wecom_agent.config import ServerConfig
+    from wecom_agent.server import Server
+    server = Server(ServerConfig())
+    for key in ("task", "recall"):
+        data = {"id": "1", "group_name": "长安汽车", "content": "hi", "recent": ["最近一条聊天的原话", "", None, 3]}
+        monkeypatch.setattr(server, "_post", lambda *a, **kw: {key: data})
+        assert server.claim()[0].recent == ["最近一条聊天的原话"]
+        data.pop("recent")
+        assert server.claim()[0].recent == []
+
+    server, driver = RecallServer(), RecallDriver()
+    server.tasks = [Task("1", "长安汽车", "你好", recent=["最近一条聊天的原话"]),
+                    Task("2", "长安汽车", "你好", kind="recall", recent=["最近一条聊天的原话"])]
+    runner, clock = _runner(server, driver)
+    runner.step()
+    clock.t += 5
+    runner.step()
+    assert driver.recents == [["最近一条聊天的原话"]] and driver.recall_recents == [["最近一条聊天的原话"]]
+
+
 def test_big_file_still_locked_after_send_is_reported(monkeypatch, tmp_path):
     """发出大文件后企业微信还开着它、临时目录删不掉：照样回报已发出，不能抛异常让发送程序退出（12-04 60.8MB 实测）。"""
     import os
@@ -695,3 +721,27 @@ def test_big_file_still_locked_after_send_is_reported(monkeypatch, tmp_path):
     assert server.reports == [("t1", True, None)]
     assert not old.exists()
     assert [p.name.startswith(runner_mod.WORKDIR_PREFIX) for p in tmp_path.iterdir()] == [True]
+
+
+@pytest.mark.parametrize("text,remark", [
+    ("自助分析(35) 外部", "自助分析"),
+    ("自助分析（35）外部", "自助分析"),  # 全角括号
+    ("自助分析 (35)", "自助分析"),
+    ("长安汽车-网易-BD-支持二期(8)", None),  # 名字更长的另一个群
+    ("长安汽车(8)", None),  # 名字是它开头一截的另一个群
+    ("长安汽车-网易…(35)", None),  # 群名显示不全
+    ("自助分析…(35)", None),  # 备注显示不全：点开后标题也对不上，不点
+    ("张三", None),  # 不是群
+    ("包含：长安汽车-网易-BD-支持", None),
+])
+def test_remark_title(text, remark):
+    assert remark_title(text, "长安汽车-网易-BD-支持") == remark
+
+
+def test_recent_seen_tolerates_wrapping_and_misread_ends():
+    recent = ["我的识别码是 ABC-123，麻烦帮忙看一下报表为什么打不开[微笑]", "好的谢谢", "另一个群才有的一句话，这里看不到"]
+    # 换行拆开、标点空格认得不一样、开头一个字认错，都还算看到了这一条；「好的谢谢」太短不算数
+    assert recent_seen(["孔煜", "我的识刖码是ABC一123,麻烦帮忙", "看一下报表为什么打不开", "好的谢谢"], recent) == 1
+    assert recent_seen(["好的谢谢", "收到"], recent) == 0
+    assert recent_seen([], recent) == 0
+

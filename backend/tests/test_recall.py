@@ -104,6 +104,7 @@ def test_recall_flow_reopens_reply(sending):
     assert got["task"] is None and got["recall"]["id"] == tid
     assert got["recall"]["content"] == "您好，请清理缓存后重试" and got["recall"]["group_name"] == "某客户-有数项目群"
     assert got["recall"]["deadline"] and got["recall"]["sent_at"]
+    assert got["recall"]["recent"] == ["报表导出一直转圈怎么办？"]  # 群在发送号里显示成备注时点开核对用
     assert _outbox(sending)[0]["recall_status"] == "recalling"
     assert _sug(sending, sid)["status"] == "edited"  # 还没撤回成功，先不动
 

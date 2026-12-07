@@ -66,5 +66,8 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
     if created and _is_recent(msg) and (ADAPTERS[msg.channel].needs_reply(msg) or joins_round(session, msg)):
         # 群里没有进行中的会话就开一个，按分流规则分给人
         routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at)
-        worker.enqueue(msg.id)
+        if settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id):
+            worker.enqueue(msg.id, duty_pending=True)
+        else:
+            worker.enqueue(msg.id)
     return msg, created

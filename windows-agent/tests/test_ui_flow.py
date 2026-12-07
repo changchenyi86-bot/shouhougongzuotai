@@ -40,6 +40,9 @@ class FakeChat:
         self.switch_before_send = None
         self.truncate_at = None  # 搜索结果里群名超过这么多字就显示成「开头一截 + 省略号」
         self.ellipsis = "…"
+        # 这个号给群设的备注：群名 -> 备注。搜真群名搜得到，但搜索结果、聊天标题都只显示备注（真机 12-07）
+        self.remarks: dict[str, str] = {}
+        self.extra_results: list[str] = []  # 搜索结果里多出来的几行（如按群成员搜到的群下面的「包含：某人」）
         self.seq = 0  # 剪贴板修改次数
         self.popup = None  # 搜索下拉面板在屏幕上的位置；None = 这个版本没有单独的面板
         self.list_rows: list[OcrLine] = []  # 左侧会话列表里、没被搜索面板盖住的行
@@ -171,7 +174,7 @@ class FakeChat:
                         self.stray = {77: ("SearchWnd", (300, 0, 1000, 800))}
                         return
                     shown = line.text.split("(")[0]
-                    self.current = next((g for g in self.groups if self._shown(g) == shown), shown)
+                    self.current = next((g for g in self.groups if self._shown(self._display(g)) == shown), shown)
                     self.focus = None
                     self.chat_selected = None
         self.selected = False
@@ -308,6 +311,9 @@ class FakeChat:
         elif self.focus == "input":
             self.inputs[self.current] = text
 
+    def _display(self, group):
+        return self.remarks.get(group, group)
+
     def _shown(self, group):
         if self.truncate_at and len(group) > self.truncate_at:
             return group[:self.truncate_at] + self.ellipsis
@@ -316,9 +322,10 @@ class FakeChat:
     def result_lines(self):
         if self.results_hidden:
             return []
-        hits = [g for g in self.groups if self.search and self.search in g]
-        label = {g: self._shown(g) + (f"({self.groups[g]})" if self.groups[g] else "") for g in hits}
-        return [OcrLine(label[g], 20, 100 + 40 * i, 200, 120 + 40 * i) for i, g in enumerate(hits)]
+        hits = [g for g in self.groups if self.search and (self.search in g or self.search in self._display(g))]
+        label = {g: self._shown(self._display(g)) + (f"({self.groups[g]})" if self.groups[g] else "") for g in hits}
+        rows = [label[g] for g in hits] + (self.extra_results if hits else [])
+        return [OcrLine(text, 20, 100 + 40 * i, 200, 120 + 40 * i) for i, text in enumerate(rows)]
 
     def frame(self, box):
         """这块区域现在的样子（代替截图）。"""
@@ -408,7 +415,7 @@ class FakeChat:
             if self.stray:
                 return []  # 被全局搜索窗口顶上的空白条盖住，认不出字
             count = self.groups.get(self.current)
-            return [OcrLine(self.current + (f"({count})" if count else ""), 400, 20, 600, 40)]
+            return [OcrLine(self._display(self.current) + (f"({count})" if count else ""), 400, 20, 600, 40)]
         if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：引用条（只有原话）和自动加的「@名字」
             q = self.quoted.get(self.current)
             if not q:
@@ -2215,6 +2222,16 @@ def test_single_paste_taken_by_sidebar_is_pasted_again(chat):
     assert chat.sent == [("帅仔@微信", "好的")]
 
 
+def test_single_image_taken_by_sidebar_is_pasted_again(chat):
+    # 真机 12-07 16:16 帅仔单聊：侧边栏 0.5 秒就看着不动了，图片粘贴时它才加载完把键盘拿走，报「没能把图片放进输入框」
+    chat.groups = {"帅仔@微信": None}
+    chat.messages["帅仔@微信"] = []
+    chat.sidebar_steals = 1
+    r = chat.driver.send("帅仔", "", files=[Path("image.png")], single=True)
+    assert r.ok, r.error
+    assert chat.sent == [("帅仔@微信", ("图片", "image.png"))]
+
+
 def test_paste_taken_twice_is_not_sent(chat):
     chat.groups = {"帅仔@微信": None}
     chat.messages["帅仔@微信"] = []
@@ -2373,3 +2390,90 @@ def test_wait_still_waits_for_sidebar_to_stop_changing(chat, monkeypatch):
     counter = iter(range(10_000))
     monkeypatch.setattr(chat.driver, "_grab", lambda *boxes: [next(counter)])
     assert chat.driver._wait_still((0, 0, 10, 10), 1.0) is False
+
+
+# ---- 这个号给群设了备注（真机 12-07：平台-小数把「长安汽车-网易-BD-支持」备注成「自助分析」，搜群名只出来「自助分析(35)」） ----
+
+REMARKED = "长安汽车-网易-BD-支持"
+RECENT = ["我的识别码是 ABC-123，麻烦帮忙看一下报表为什么打不开", "好的谢谢"]
+
+
+def remarked(chat, *, popup=True):
+    chat.groups[REMARKED] = 35
+    chat.remarks[REMARKED] = "自助分析"
+    chat.messages[REMARKED] = [{"kind": "文字", "value": "我的识别码是 ABC-123，麻烦帮忙\n看一下报表为什么打不开",
+                                "own": False}]
+    if popup:
+        chat.popup = POPUP
+
+
+def test_remarked_group_sent_after_recent_chat_matches(chat):
+    remarked(chat)
+    r = chat.driver.send(REMARKED, "已经在查了", recent=RECENT)
+    assert r.ok, r.error
+    assert chat.sent == [(REMARKED, "已经在查了")]
+    assert any("自助分析" in note for note in chat.driver._notes)
+    assert not any("显示不全" in note for note in chat.driver._notes)
+
+
+def test_remarked_group_not_sent_when_recent_chat_differs(chat):
+    remarked(chat)
+    r = chat.driver.send(REMARKED, "已经在查了", recent=["别的群里说的话，和这个群一点关系都没有"])
+    assert not r.ok and "自助分析" in r.error and "对不上" in r.error
+    assert r.reason == "group_not_found" and r.nothing_sent and chat.sent == []
+    assert chat.inputs.get(REMARKED, "") == ""  # 一个字都没填
+
+
+def test_remarked_group_without_recent_chat_not_sent(chat):
+    remarked(chat)
+    for recent in (None, ["好的谢谢"]):  # 太短的话哪个群都有，不算数
+        r = chat.driver.send(REMARKED, "已经在查了", recent=recent)
+        assert not r.ok and "自助分析" in r.error and r.reason == "group_not_found" and chat.sent == []
+
+
+def test_remark_path_needs_single_group_result(chat):
+    remarked(chat)
+    chat.groups[REMARKED + "-运维"] = 12
+    chat.remarks[REMARKED + "-运维"] = "运维群"
+    r = chat.driver.send(REMARKED, "已经在查了", recent=RECENT)
+    assert not r.ok and r.reason == "group_not_found" and chat.sent == []
+
+
+def test_remark_path_not_taken_for_group_found_by_member(chat):
+    remarked(chat)
+    chat.extra_results = ["包含：长安汽车-网易-BD-支持"]
+    r = chat.driver.send(REMARKED, "已经在查了", recent=RECENT)
+    assert not r.ok and r.reason == "group_not_found" and chat.sent == []
+
+
+def test_remark_path_only_in_search_popup(chat):
+    remarked(chat, popup=False)  # 没找到搜索面板、按整列认的：列表里还有别的会话，不按备注点
+    r = chat.driver.send(REMARKED, "已经在查了", recent=RECENT)
+    assert not r.ok and r.reason == "group_not_found" and chat.sent == []
+
+
+def test_similar_named_group_is_not_a_remark(chat):
+    chat.popup = POPUP
+    chat.groups.pop("某客户-有数项目群")
+    chat.messages["某客户-有数项目群二期"] = [{"kind": "文字", "value": RECENT[0], "own": False}]
+    # 只搜到名字更长的另一个群：不能当成备注，聊天对上了也不发
+    r = chat.driver.send("某客户-有数项目群", "回复", recent=RECENT)
+    assert not r.ok and r.reason == "group_not_found" and chat.sent == []
+
+
+def test_remark_only_trusted_within_this_send(chat):
+    remarked(chat)
+    assert chat.driver.send(REMARKED, "已经在查了", recent=RECENT).ok
+    # 下一次发到别的群：标题按那个群自己的名字核对，不沿用上一次的备注
+    assert chat.driver.send("某客户-有数项目群", "回复").ok
+    assert chat.driver._aliases == {}
+    assert chat.sent == [(REMARKED, "已经在查了"), ("某客户-有数项目群", "回复")]
+
+
+def test_recall_in_remarked_group(chat):
+    remarked(chat)
+    chat.messages[REMARKED].append({"kind": "文字", "value": "已经在查了"})
+    r = chat.driver.recall(REMARKED, "已经在查了", recent=RECENT)
+    assert r.ok, r.error
+    assert chat.recall_order == ["已经在查了"]
+

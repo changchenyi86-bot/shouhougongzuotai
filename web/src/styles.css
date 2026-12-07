@@ -1554,6 +1554,32 @@ button.ai-fold[aria-expanded="true"]::after { transform: translateY(1px) rotate(
   border: 1px solid var(--border);
 }
 .sug-reply .ai-text { margin: 0; }
+/* 建议回复可以直接改：平时看着就是文字，鼠标移上去、点进去才露出编辑框 */
+.sug-reply:has(.ai-edit) { position: relative; }
+.sug-reply:has(.ai-edit) > .copy-btn { position: absolute; top: 7px; right: 6px; float: none; margin: 0; z-index: 1; }
+.sug-reply .ai-at { margin-bottom: 2px; padding-right: 52px; }
+.ai-panel textarea.ai-edit {
+  display: block;
+  min-height: 1.7em;
+  padding: 2px 52px 2px 4px;
+  margin: 0 -4px;
+  border: 1px dashed transparent;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text);
+  resize: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  width: calc(100% + 8px);
+}
+.ai-panel textarea.ai-edit:hover { border-color: var(--border-strong); cursor: text; }
+.ai-panel textarea.ai-edit:focus { outline: none; box-shadow: none; border-style: solid; border-color: var(--accent); background: var(--panel); }
+.sug-reply.edited { border-color: var(--accent); }
+.sug-edit-note { display: flex; gap: 8px; align-items: center; margin: 4px 0 0; font-size: 12px; line-height: 18px; color: var(--text-3); }
+.sug-edit-note .link { font-size: 12px; }
 .sug-reply .copy-btn { float: right; height: 24px; margin: -1px -4px 0 10px; color: var(--text-2); }
 
 /* 按钮：采纳（主）、修改；无需回复是靠右的文字按钮。内容长、卡片要滚动时按钮贴在卡片底部，不用往下翻找 */
@@ -3152,3 +3178,40 @@ table.t.mon-table td { padding: 7px 10px; }
 
 /* 发送号页：号的名字下面小字写电脑名 */
 .agent-pc { font-size: 12px; font-weight: normal; margin-top: 2px; }
+
+/* 技术支持和运维分工（BI 组和 BI 运维共用数帆小易）：每轮归谁、两边都要时对方回过了 */
+.duty-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  border-radius: 5px;
+  white-space: nowrap;
+  color: var(--warn);
+  background: var(--warn-soft);
+  cursor: default;
+}
+.duty-tag.both { color: var(--accent-text); background: var(--accent-soft); }
+.chip-status.side-wait { color: var(--warn); background: var(--warn-soft); }
+.chip-status.side-wait::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.chip-status.side-wait .link { margin: 0 0 0 6px; font-size: 12px; }
+.chip-line .chip-line { display: contents; }
+.end-sep.join span { color: var(--warn); background: var(--warn-soft); }
+.side-todo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 16px 8px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  flex: none;
+}
+.side-todo b { color: var(--warn); font-weight: 600; flex: none; }
+.side-todo span { flex: 1 1 260px; min-width: 0; color: var(--text-2); }
+.side-todo button { flex: none; font-size: 12.5px; }
+.ai-head .duty-tag, .ai-line .duty-tag { margin-left: 2px; }

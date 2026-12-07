@@ -60,6 +60,8 @@ class Task:
     deadline: str | None = None  # recall：企业微信最晚能撤回到什么时候（ISO 格式，工作台估的，可能为空）
     quote: Quote | None = None  # send：文字要引用的群消息
     chat_type: str = "group"
+    # 工作台记的这个群最近几条文字消息（新的在前）：这个号给群设了备注、搜群名只搜到显示成备注的群时，点开核对用
+    recent: list[str] = field(default_factory=list)
 
 
 def _quote(q: dict | None) -> Quote | None:
@@ -130,7 +132,8 @@ class Server:
                                       [a for a in m.get("aliases") or [] if isinstance(a, str) and a.strip()])
                               for m in t.get("mentions") or [] if m.get("name")],
                     kind=kind, sent_at=t.get("sent_at"), deadline=t.get("deadline"),
-                    quote=_quote(t.get("quote")), chat_type=t.get("chat_type") or "group") if t else None
+                    quote=_quote(t.get("quote")), chat_type=t.get("chat_type") or "group",
+                    recent=[r for r in t.get("recent") or [] if isinstance(r, str) and r.strip()][:20]) if t else None
         return task, float(data.get("retry_after") or 0)
 
     def report(self, task_id: str, ok: bool, error: str | None, warning: str | None = None,

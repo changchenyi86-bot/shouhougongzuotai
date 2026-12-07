@@ -192,7 +192,8 @@ def membership(session: Session, channel: Channel, group_id: str, agent: SendAge
 def handling_team(session: Session, staff: Staff | None, channel: Channel, group_id: str) -> uuid.UUID | None:
     from app import routing
     if staff and staff.team_id:
-        return staff.team_id
+        team = session.get(Team, staff.team_id)
+        return team.ops_for_team_id if team and team.ops_for_team_id else staff.team_id
     owner = routing.owner_of(session, channel, group_id)
     return owner.team_id if owner else None
 
