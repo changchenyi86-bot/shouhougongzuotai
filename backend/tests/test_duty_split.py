@@ -390,3 +390,24 @@ def test_start_joins_opposite_side_and_release_keeps_other_handler(split):
         session.commit()
         conv = routing.current(session, Channel.WECOM, "duty")
         assert conv.assignee_id == uuid.UUID(x["hu_id"]) and conv.co_assignee_id is None
+
+
+def test_handled_while_pending_clears_duty(split, monkeypatch):
+    """AI 排队期间已经有人处理了这一轮：不再判分工，也不能让「待判分工」一直挡着提醒。"""
+    x = split
+    delayed = []
+    monkeypatch.setattr(worker, "schedule", lambda delay, fn, *args: delayed.append((fn, args)))
+    since = x["support"].get("/api/alerts").json()["now"]
+    decide(x, "ops")
+    _msg(x["client"], "duty")
+    sug = suggestion(x["client"])
+    assert sug["duty"] == "pending"
+    assert x["support"].post(f"/api/suggestions/{sug['id']}/dismiss", json={}).status_code == 200
+    # 已经处理掉的「待判分工」不挡提醒
+    items = x["support"].get("/api/alerts", params={"after": since}).json()["items"]
+    assert any(i["kind"] == "assigned" and i["group_id"] == "duty" for i in items)
+    fn, args = delayed.pop()
+    fn(*args)
+    assert suggestion(x["client"])["duty"] is None
+    g = _group(x["client"], "duty")
+    assert g["assignee"]["name"] == "技术支持甲" and g["co_assignee"] is None
