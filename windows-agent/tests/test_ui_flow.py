@@ -1921,6 +1921,16 @@ def test_verify_window_up_touches_nothing(chat, monkeypatch):
     assert r.reason == "wecom_unavailable" and r.nothing_sent  # 工作台换同组别的号发，不记成不在群里
 
 
+def test_no_failure_screenshot_while_qr_window_is_up(monkeypatch, tmp_path):
+    """12-07 客服电脑1：验证窗口弹着时三次发送失败，各留了一张整屏截图，上面是二维码（等于登录凭据）。现在不留。"""
+    monkeypatch.setattr(ui, "LOG_DIR", tmp_path)
+    shots = []
+    monkeypatch.setattr(ui, "screenshot", lambda box=None: shots.append(box))
+    monkeypatch.setattr(ui, "login_window", lambda name: 777)
+    assert ui.save_screen("failed") is None and shots == []
+    assert not (tmp_path / "screens").exists() or not any((tmp_path / "screens").iterdir())
+
+
 def test_verify_window_popping_up_mid_send_stops_before_next_key(chat, monkeypatch):
     seen = []
     monkeypatch.setattr(ui, "login_window", lambda name: (seen.append(1), 777 if len(seen) > 2 else None)[1])
