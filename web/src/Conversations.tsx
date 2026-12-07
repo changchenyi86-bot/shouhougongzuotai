@@ -708,7 +708,7 @@ function OutboxBubble({
     sent: <span className="badge ok">{by ? `已由 ${by} 发出` : "已发出"} · 稍后出现在聊天记录里</span>,
     failed: <span className="badge err">发送失败</span>,
     cancelled: <span className="badge warn">已取消</span>,
-    manual: <span className="badge">已另外发出</span>,
+    manual: <span className="badge">已处理，不再发送</span>,
   }[task.status];
   const recallBadge = task.status === "sent" && recall ? <RecallBadge task={task} /> : null;
   const needsAction = task.status === "failed" || task.status === "cancelled";
