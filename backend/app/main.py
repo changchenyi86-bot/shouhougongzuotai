@@ -309,6 +309,8 @@ async def lifespan(_: FastAPI):
         tasks.append(asyncio.create_task(cards_sync.loop()))
     if settings.monitor_enabled:
         tasks.append(asyncio.create_task(monitor.loop()))
+    from app import gc_watch
+    gc_watch.install()  # 启动时的对象冻结，之后的全量垃圾回收不再查它们；停顿长的记日志
     yield
     for task in tasks:
         task.cancel()

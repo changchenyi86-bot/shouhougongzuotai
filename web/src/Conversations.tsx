@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePageVisible } from "./visible";
 import {
   handledBy,
   CHANNEL_LABEL,
@@ -83,6 +84,8 @@ interface Props {
   onOpenTicket?: (id: string) => void;
   /** 建了工单（刷新导航红点） */
   onTicketsChanged?: () => void;
+  /** 会话页是不是当前页（切到别的页时会话页还留着，但不再定时刷新） */
+  active?: boolean;
 }
 
 /** 正在建工单：从哪进来的、带哪一轮 */
@@ -428,6 +431,13 @@ function left(ms: number): string {
   if (s >= 3600) return `${Math.floor(s / 3600)} 小时`;
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
+
+/** 后台有变化时群列表最多隔这么久重拉一次 */
+const GROUPS_GAP_MS = 4_000;
+/** 后台没变化时群列表也隔这么久重拉一次（负责人、群名这类不算进变化版本号的） */
+const GROUPS_IDLE_MS = 30_000;
+/** 当前群没变化时聊天记录也隔这么久刷新一次（兜底） */
+const REFRESH_IDLE_MS = 30_000;
 
 /** 隔 every 毫秒刷新一次当前时间（0 = 不刷新） */
 function useNow(every: number): number {
@@ -808,8 +818,11 @@ function OutboxBubble({
   );
 }
 
-export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge, onKnowledgeChanged, jump, onOpenTicket, onTicketsChanged }: Props) {
+export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge, onKnowledgeChanged, jump, onOpenTicket, onTicketsChanged, active = true }: Props) {
   const admin = me.role === "admin";
+  // 人看得到会话页时才定时刷新：会话页是当前页、浏览器标签页显示着（12-07 后台标签页和别的页的刷新把后台挤满了）
+  const visible = usePageVisible();
+  const live = active && visible;
   const [view, setView] = useState<GroupView>("todo");
   const [groups, setGroups] = useState<Group[]>([]);
   const [search, setSearch] = useState("");
@@ -860,7 +873,21 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const stick = useRef(true); // 停在最底部时，图片加载完撑高了页面也保持在底部
   const scrollPlan = useRef<{ kind: "bottom" } | { kind: "keep"; height: number; top: number } | null>(null);
 
+  // 后台的变化版本号：version 全局（群列表用），group 是当前群的（聊天记录、工单用）。下面每 2 秒问一次
+  const seen = useRef<{ version: string | null; group: string | null; groupKey: string | null }>({
+    version: null,
+    group: null,
+    groupKey: null,
+  });
+  // 群列表上次什么时候拉的、当时后台是哪个版本；后台有变化最多 GROUPS_GAP_MS 拉一次，没变化 GROUPS_IDLE_MS 兜底拉一次
+  const groupsLoad = useRef<{ at: number; version: string | null; timer?: number }>({ at: 0, version: null });
+
   const loadGroups = useCallback(() => {
+    const g = groupsLoad.current;
+    g.at = Date.now();
+    g.version = seen.current.version;
+    window.clearTimeout(g.timer);
+    g.timer = undefined;
     fetchGroups(view)
       .then((g) => {
         setGroups(g);
@@ -869,10 +896,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       .catch((e: Error) => setError(e.message));
   }, [view]);
 
+  // 打开页面、换了「待处理 / 全部…」马上拉；之后由下面的变化检查拉（标签页在后台时等切回来再拉）
+  const liveNow = useRef(live);
+  liveNow.current = live;
   useEffect(() => {
-    loadGroups();
-    const t = setInterval(loadGroups, 15_000);
-    return () => clearInterval(t);
+    if (liveNow.current) loadGroups();
   }, [loadGroups]);
 
   // 从工单页跳回来：打开那个群，AI 写好的回复放进输入框
@@ -1019,9 +1047,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       const start = Math.max(0, items.length - 100);
       const count = items.length - start;
       try {
+        // 从已显示的最早那条往后取（older: 0），不再多查一倍用不上的更早消息；停在最新处时多带 10 条新消息
         const c = await fetchConversation(target.channel, target.group_id, {
           anchor: items[start].message.id,
-          limit: Math.min(200, 2 * count + (moreAfter ? 0 : 20)),
+          older: 0,
+          limit: Math.min(200, count + (moreAfter ? 0 : 10)),
         });
         if (openSeq.current !== seq) return; // 请求期间换了群，这是上一个群的
         const from = c.items.findIndex((i) => i.message.id === items[start].message.id);
@@ -1082,43 +1112,56 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     (t) => t.status === "queued" || t.status === "sending" || t.recall_status === "queued" || t.recall_status === "recalling",
   );
   useEffect(() => {
-    // 有消息正在发送时每秒看一次结果，发完马上显示「已发出」
-    const t = setInterval(() => refresh(), sending ? 1_000 : 10_000);
+    if (!live) return;
+    // 有消息正在发送时每秒看一次结果，发完马上显示「已发出」；平时靠下面的变化检查，这里只是兜底
+    const t = setInterval(() => refresh(), sending ? 1_000 : REFRESH_IDLE_MS);
     return () => clearInterval(t);
-  }, [refresh, sending]);
+  }, [refresh, sending, live]);
 
-  // 每 2 秒问一次后台有没有新变化，有就马上刷新群列表和当前群，新消息几秒内就能看到。
-  // 上面的定时刷新保留作兜底；页面切到后台时不问，切回来立刻问一次。
-  const latest = useRef({ refresh, loadGroups, loadGroupTickets });
-  latest.current = { refresh, loadGroups, loadGroupTickets };
+  // 每 2 秒问一次后台有没有新变化：全局有变化才重拉群列表（最多 4 秒一次），当前群有变化才重拉它的聊天记录和工单，
+  // 新消息几秒内就能看到。会话页不是当前页、标签页切到后台时不问；切回来马上问一次，期间有变化就补拉。
+  const latest = useRef({ refresh, loadGroups, loadGroupTickets, target });
+  latest.current = { refresh, loadGroups, loadGroupTickets, target };
   useEffect(() => {
-    let version: string | null = null;
+    if (!live) return;
     let stopped = false;
     const check = () => {
       if (stopped || document.hidden) return;
-      fetchUpdates()
-        .then(({ version: v }) => {
+      const t = latest.current.target;
+      fetchUpdates(t)
+        .then(({ version, group }) => {
           if (stopped) return;
-          if (version !== null && v !== version) {
-            latest.current.loadGroups();
+          const s = seen.current;
+          s.version = version;
+          const g = groupsLoad.current;
+          if (g.version === null && g.at) g.version = version; // 打开页面时拉的那次还不知道版本号
+          const idle = Date.now() - g.at >= GROUPS_IDLE_MS;
+          if (idle || version !== g.version) {
+            const wait = g.at + GROUPS_GAP_MS - Date.now();
+            if (idle || wait <= 0) latest.current.loadGroups();
+            else if (g.timer === undefined) g.timer = window.setTimeout(() => latest.current.loadGroups(), wait);
+          }
+          const key = t ? `${t.channel}|${t.group_id}` : null;
+          if (key && key === s.groupKey && s.group !== null && group !== undefined && group !== s.group) {
             latest.current.refresh();
             latest.current.loadGroupTickets();
           }
-          version = v;
+          s.groupKey = key;
+          s.group = group ?? null;
         })
         .catch(() => {
           /* 下次再问 */
         });
     };
     check();
-    const t = setInterval(check, 2_000);
-    document.addEventListener("visibilitychange", check);
+    const timer = setInterval(check, 2_000);
     return () => {
       stopped = true;
-      clearInterval(t);
-      document.removeEventListener("visibilitychange", check);
+      clearInterval(timer);
+      window.clearTimeout(groupsLoad.current.timer);
+      groupsLoad.current.timer = undefined;
     };
-  }, []);
+  }, [live]);
 
   const changed = () => {
     refresh(true);

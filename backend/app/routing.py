@@ -108,19 +108,21 @@ def _pick_without_owner(session: Session, channel: Channel, group_id: str) -> St
 CO_RECHECK = 180
 
 
-def account_teams(session: Session, channel: Channel, group_id: str, recheck: float | None = None) -> list[Team]:
+def account_teams(session: Session, channel: Channel, group_id: str, recheck: float | None = None,
+                  network: bool = True) -> list[Team]:
     """按群里的发送号定这个群归哪些组：勾了「所在群归本组」的号在群里，就归它所属的组。没有返回空。
 
     几个组的号都在同一个群（如 BI 的数帆小易和中台运维的平台-小数）时都算，按群名先写的产品线排先后：
     数据中台在前的不是 BI 的组在前，BI 在前或看不出的 BI 组在前。排第一的组接会话，其余的组各分一个人一起处理。
     recheck：企业微信成员名单缓存超过这么多秒就重查（默认 10 分钟）。
+    network=False：只用缓存的成员名单，不去企业微信查。
     """
     from app import knowledge_owners
 
     agents = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
                                                           SendAgent.team_id.is_not(None))))
     ids = {a.team_id for a in agents
-           if send_queue.membership(session, channel, group_id, a, fresh=False, recheck=recheck) is True}
+           if send_queue.membership(session, channel, group_id, a, fresh=False, recheck=recheck, network=network) is True}
     teams = [t for t in (session.get(Team, tid) for tid in ids) if t is not None]
     if len(teams) > 1:
         line = _line_team(session, channel, group_id)
@@ -503,14 +505,17 @@ def team_sides(session: Session) -> dict[uuid.UUID, str]:
     return sides
 
 
-def duty_pair(session: Session, channel: Channel, group_id: str) -> DutyPair | None:
-    """这个群要分技术支持和运维吗：群里的发送号归的组配了运维搭档就返回这一对，否则 None。"""
+def duty_pair(session: Session, channel: Channel, group_id: str, network: bool = True) -> DutyPair | None:
+    """这个群要分技术支持和运维吗：群里的发送号归的组配了运维搭档就返回这一对，否则 None。
+
+    network=False：判断群里有哪些号时只用缓存的企业微信成员名单（打开群、刷新聊天记录用，不让页面等企业微信）。
+    """
     if not session.scalar(select(Team.id).where(Team.ops_for_team_id.is_not(None)).limit(1)):
         return None  # 没有组配运维搭档：不用查群里有哪些发送号
     from app.channels.wecom import single
     if channel == Channel.WECOM and single.parse(group_id):
         return None
-    for team in account_teams(session, channel, group_id):
+    for team in account_teams(session, channel, group_id, network=network):
         ops = session.scalar(select(Team).where(Team.ops_for_team_id == team.id).order_by(Team.name))
         if ops:
             return DutyPair(team, ops)

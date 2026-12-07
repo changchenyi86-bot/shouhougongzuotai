@@ -81,6 +81,15 @@ _NEW_COLUMNS = {
                 "ep_submit_at": "TIMESTAMP WITH TIME ZONE", "ep_submit_context": "JSON"},
     "popo_feedback": {"title": "VARCHAR(80)", "outcome": "TEXT", "done_at": "TIMESTAMP WITH TIME ZONE"},
 }
+# 页面每几秒问一次的接口按这些列取最大值、按时间筛（/api/updates、/api/alerts），没有索引就每次把整张表扫一遍
+# （12-07 忙时 messages、suggestions 每秒被读 4 万行左右）
+_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS ix_messages_received_at ON messages (received_at)",
+    "CREATE INDEX IF NOT EXISTS ix_suggestions_updated_at ON suggestions (updated_at)",
+    "CREATE INDEX IF NOT EXISTS ix_suggestions_created_at ON suggestions (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_suggestions_duty_at ON suggestions (duty_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tickets_updated_at ON tickets (updated_at)",
+]
 # 早期版本的非空约束需要放开
 _DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"]}
 
@@ -97,6 +106,8 @@ def _add_missing_columns() -> None:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} "
                                           f"{ddl.replace('TIMESTAMP WITH TIME ZONE', 'DATETIME')}"))
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_teams_ops_for_team_id ON teams (ops_for_team_id)"))
+            for ddl in _INDEXES:
+                conn.execute(text(ddl))
         return
     if engine.dialect.name != "postgresql":
         return
@@ -107,6 +118,8 @@ def _add_missing_columns() -> None:
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_teams_ops_for_team_id ON teams (ops_for_team_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_eval_cases_source_ref ON eval_cases (source_ref)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversations_co_assignee_id ON conversations (co_assignee_id)"))
+        for ddl in _INDEXES:
+            conn.execute(text(ddl))
         for table, columns in _DROP_NOT_NULL.items():
             for name in columns:
                 conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {name} DROP NOT NULL"))
