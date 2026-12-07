@@ -40,7 +40,7 @@ def schedule(delay: float, fn, *args) -> None:
         timer.start()
 
 
-def enqueue(message_id: uuid.UUID, wait: float | None = None) -> None:
+def enqueue(message_id: uuid.UUID, wait: float | None = None, duty_pending: bool = False) -> None:
     """为消息创建（或重置）建议记录并排队生成。"""
     if not settings.ai_suggest_enabled:
         return
@@ -49,6 +49,8 @@ def enqueue(message_id: uuid.UUID, wait: float | None = None) -> None:
         if sug is None:
             sug = Suggestion(message_id=message_id)
             session.add(sug)
+        if duty_pending:
+            sug.duty, sug.duty_reason, sug.duty_at = "pending", None, None
         sug.status, sug.error = SuggestionStatus.GENERATING, None
         session.commit()
     schedule(settings.ai_round_wait_seconds if wait is None else wait, run, message_id)
@@ -128,6 +130,25 @@ def run(message_id: uuid.UUID) -> None:
             if any(not any(_key(message) < _key(m) < _key(candidate) for m in support) for candidate in newer):
                 return
         round = round_messages(session, message) or [message]
+        round_sugs = list(session.scalars(select(Suggestion).where(Suggestion.message_id.in_([m.id for m in round]))))
+        if any(item.duty == "pending" for item in round_sugs):
+            from app import routing
+            from app.ai import duty
+            try:
+                decision = duty.classify(session, message, round)
+            except Exception:  # noqa: BLE001
+                log.exception("AI 分工判断失败 message=%s", message_id)
+                decision = duty.DutyCheck(duty="support", reason="AI 没判断出来，先给技术支持")
+            at = datetime.now(timezone.utc)
+            for item in round_sugs:
+                item.duty, item.duty_reason, item.duty_at = decision.duty, decision.reason, at
+            conv = routing.current(session, message.channel, message.group_id, lock=True)
+            if conv:
+                routing.apply_duty(session, conv, sug, decision.duty, decision.reason, round)
+                # 容量不足的说明属于整轮。
+                for item in round_sugs:
+                    item.duty_reason = sug.duty_reason
+            session.commit()
         result = error = None
         try:
             with usage.scope(**usage.for_message(message)):

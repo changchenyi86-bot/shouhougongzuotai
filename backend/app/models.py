@@ -126,6 +126,10 @@ class Suggestion(Base):
         Enum(SuggestionStatus, native_enum=False, length=16), default=SuggestionStatus.GENERATING, index=True
     )
 
+    duty: Mapped[str | None] = mapped_column(String(16))
+    duty_reason: Mapped[str | None] = mapped_column(Text)
+    duty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sides_done: Mapped[list | None] = mapped_column(JSON)
     covers: Mapped[list | None] = mapped_column(JSON)
     merged_into: Mapped[uuid.UUID | None] = mapped_column()
     question: Mapped[str | None] = mapped_column(Text)
@@ -340,12 +344,19 @@ class Team(Base):
     """分组，如 BI 组、中台组（含运维）。负责人不在线时，会话分给同组的人。"""
 
     __tablename__ = "teams"
+    __table_args__ = (Index("uq_teams_ops_for_team_id", "ops_for_team_id", unique=True),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(32), unique=True)
     sort: Mapped[int] = mapped_column(default=0)
     lead_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    ops_for_team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
+    ops_for_team: Mapped["Team | None"] = relationship(remote_side=[id], foreign_keys=[ops_for_team_id])
     lead: Mapped["Staff | None"] = relationship(foreign_keys=[lead_id])
+
+    @property
+    def ops_for_team_name(self) -> str | None:
+        return self.ops_for_team.name if self.ops_for_team else None
 
     @property
     def lead_name(self) -> str | None:
@@ -463,6 +474,25 @@ class ConversationTakeover(Base):
     from_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"), index=True)
     from_name: Mapped[str] = mapped_column(String(64))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class ConversationJoin(Base):
+    __tablename__ = "conversation_joins"
+    __table_args__ = (Index("ix_conversation_joins_group_at", "channel", "group_id", "at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16))
+    group_id: Mapped[str] = mapped_column(String(128))
+    staff_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    staff_name: Mapped[str] = mapped_column(String(64))
+    by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    by_name: Mapped[str | None] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))
+    side: Mapped[str] = mapped_column(String(16))
+    from_name: Mapped[str | None] = mapped_column(String(64))
+    reason: Mapped[str | None] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
 class GroupOwner(Base):

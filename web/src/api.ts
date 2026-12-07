@@ -162,6 +162,23 @@ export interface Suggestion {
   ticket_hint?: string | null;
   /** 这一轮转成（或挂到）了哪张工单 */
   ticket?: { id: string; number: string; status: string } | null;
+  /** 分技术支持和运维的群（如 BI）：AI 判断这一轮归谁。pending 还在判断，none 是寒暄致谢、不改分工 */
+  duty?: Duty | null;
+  /** AI 判断归谁的一句理由 */
+  duty_reason?: string | null;
+  /** 两边都要的一轮：哪一边已经处理完（回了、点了不用回、结束了自己那边） */
+  sides_done?: SideDone[] | null;
+}
+
+export type Side = "support" | "ops";
+export type Duty = "pending" | "support" | "ops" | "both" | "none";
+export const SIDE_LABEL: Record<Side, string> = { support: "技术支持", ops: "运维" };
+export interface SideDone {
+  side: Side;
+  by: string;
+  at: string;
+  /** reply 回了 / skip 点了这边不用回 / end 结束了自己那边 / group 我方的号直接在群里回的 */
+  how: "reply" | "skip" | "end" | "group";
 }
 
 export type Missed = "rewritten" | "own" | "transfer" | "escalated" | "ticket";
@@ -487,8 +504,11 @@ export interface Group {
   line_owners?: Partial<Record<"bi" | "ed", StaffBrief | null>>;
   /** 进行中的会话分给了谁 */
   assignee: StaffBrief | null;
-  /** 两组一起处理时（两个组的发送号都在群里），另一组处理的人 */
+  /** 两组一起处理时（两个组的发送号都在群里，或技术支持和运维一起），另一组处理的人 */
   co_assignee?: StaffBrief | null;
+  /** 分技术支持和运维的群：处理的人各是哪一边 */
+  assignee_side?: Side | null;
+  co_assignee_side?: Side | null;
   /** 有进行中的会话 */
   conversation_open: boolean;
   /** 没有进行中的会话时：最近一次会话什么时候、谁结束的 */
@@ -600,6 +620,28 @@ export interface ConversationTakeover {
   at: string;
 }
 
+/** 技术支持和运维分工：有人被拉进来一起处理、或 AI 判断后转了过去 */
+export interface ConversationJoin {
+  id: string;
+  /** 被拉进来（或转过去）的人 */
+  staff_name: string;
+  /** 谁拉的；为空是 AI */
+  by_name: string | null;
+  /** ai_add AI 拉进来一起处理 / ai_switch AI 判断是这边的问题，从原来的人转过来 / invite 同事拉进来（或自己加入） */
+  kind: "ai_add" | "ai_switch" | "invite";
+  side: Side;
+  /** ai_switch：原来处理的人 */
+  from_name?: string | null;
+  reason?: string | null;
+  at: string;
+}
+
+/** 这个群分技术支持和运维：两边各是哪个组 */
+export interface DutyPair {
+  support: StaffBrief;
+  ops: StaffBrief;
+}
+
 export interface Conversation {
   items: InboxItem[];
   has_more_before: boolean;
@@ -611,9 +653,15 @@ export interface Conversation {
   starts?: ConversationStart[];
   /** 这个群最近几次「我来接」，从早到晚 */
   takeovers?: ConversationTakeover[];
+  /** 技术支持和运维分工：拉人一起处理、AI 转过去的记录，从早到晚 */
+  joins?: ConversationJoin[];
+  /** 这个群分不分技术支持和运维（如 BI 组和 BI 运维组共用数帆小易）；不分为空 */
+  duty_pair?: DutyPair | null;
   owner: StaffBrief | null;
   assignee: StaffBrief | null;
   co_assignee?: StaffBrief | null;
+  assignee_side?: Side | null;
+  co_assignee_side?: Side | null;
   conversation_open: boolean;
   /** 进行中的会话是谁主动发起的 */
   started_by?: string | null;
@@ -679,6 +727,13 @@ export function startConversation(channel: Channel, groupId: string): Promise<Co
 /** 「我来接」：把别人手上进行中的会话直接接过来，返回原来处理的人（本来就是自己的、没分给人的为空） */
 export const takeOverConversation = (channel: Channel, group_id: string) =>
   post<{ previous: StaffBrief | null }>("/api/conversations/take-over", { channel, group_id });
+
+/** 「拉运维一起处理 / 拉技术支持一起处理」：那一边的负责人在线给他，不在线给同组在线的；staff_id 指定人。返回被拉进来的人 */
+export const inviteToConversation = (channel: Channel, group_id: string, side: Side, staff_id?: string) =>
+  post<StaffBrief>("/api/conversations/invite", { channel, group_id, side, ...(staff_id ? { staff_id } : {}) });
+
+/** 两边都要的一轮，对方回过了：我这边不用回了 */
+export const markSideDone = (suggestionId: string) => post<Suggestion>(`/api/suggestions/${suggestionId}/side-done`);
 
 export interface GroupNameResult {
   channel: Channel;
@@ -782,9 +837,12 @@ export const ROLE_LABEL: Record<Role, string> = { admin: "管理员", support: "
 export interface Team {
   id: string;
   name: string;
-  /** 组长：组里工单超时时提醒他（没设就提醒管理员） */
+  /** 组长：组里工单超时时提醒他（没设就提醒管理员）；运维搭档组的组长还是所有群默认的运维负责人 */
   lead_id?: string | null;
   lead_name?: string | null;
+  /** 这个组是哪个组的运维搭档：共用那个组的发送号，那个组的群里 AI 判断是运维的问题分给本组 */
+  ops_for_team_id?: string | null;
+  ops_for_team_name?: string | null;
 }
 
 export interface Staff {
@@ -858,6 +916,8 @@ export const addTeam = (name: string) => post<Team>("/api/teams", { name });
 export const fetchStaff = () => call<Staff[]>("/api/staff");
 export const setTeamLead = (teamId: string, lead_id: string | null) =>
   call<Team>(`/api/teams/${teamId}`, { method: "PATCH", body: JSON.stringify({ lead_id }) });
+export const setTeamOpsFor = (teamId: string, ops_for_team_id: string | null) =>
+  call<Team>(`/api/teams/${teamId}`, { method: "PATCH", body: JSON.stringify({ ops_for_team_id }) });
 export const addStaff = (body: { name: string; username: string; password?: string; role: Role; team_id: string | null; email?: string | null }) =>
   post<Staff>("/api/staff", body);
 export const editStaff = (
