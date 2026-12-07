@@ -34,6 +34,7 @@ PURPOSES = {
     "ticket_prefill": "工单预填",
     "ticket_knowledge": "工单知识回流",
     "ticket_draft": "工单草稿",
+    "popo_feedback": "泡泡群反馈识别",
     "other": "其他",
 }
 PURPOSE_BY_SCHEMA = {
@@ -52,6 +53,7 @@ PURPOSE_BY_SCHEMA = {
     "TicketKnowledge": "ticket_knowledge",
     "SolutionDraft": "ticket_draft",
     "ReplyDraft": "ticket_draft",
+    "FeedbackIntent": "popo_feedback",
 }
 
 _scope: contextvars.ContextVar[dict] = contextvars.ContextVar("usage_scope", default={})
