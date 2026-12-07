@@ -15,7 +15,7 @@ from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, require_admin
 from app.db import get_session
-from app.models import (Attachment, Channel, Conversation, ConversationJoin, ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
+from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationJoin, ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
                         Message, MessageType, SendStatus, SendTask,
                         Staff, Suggestion, SuggestionStatus)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationStartOut, DirectoryGroupOut, EndIn,
@@ -191,7 +191,7 @@ def alerts(
         if sides:  # 分技术支持和运维的群：AI 还没判完分工时先不报，判完了说清为什么分给他
             pending = session.scalar(select(Suggestion.id).join(Message, Message.id == Suggestion.message_id).where(
                 Message.channel == c.channel, Message.group_id == c.group_id, Message.sent_at >= c.opened_at,
-                Suggestion.duty == "pending").limit(1))
+                Suggestion.duty == "pending", Suggestion.status.in_(OPEN_SUGGESTION)).limit(1))
             if pending:
                 continue
             join = session.scalar(select(ConversationJoin).where(ConversationJoin.conversation_id == c.id,
