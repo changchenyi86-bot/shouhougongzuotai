@@ -203,10 +203,14 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
 
 
 def comparable(text: str, names: list[str]) -> str:
-    """比较输入框内容时用：统一换行和特殊空格，去掉每个「@名字」后面紧跟的空白（企业微信会自己加一个）。"""
+    """比较输入框内容时用：统一换行和特殊空格，去掉每个「@名字」后面紧跟的空白（企业微信会自己加一个）。
+
+    「@名字(别名)」也当成「@名字」：设了别名的同事，企业微信 @ 上以后插进输入框的就是这样
+    （12-07 真机：点中「平台-小帆(平台-小帆)」后输入框里是「@平台-小帆(平台-小帆) 」）。
+    """
     text = _SPACES.sub(" ", text.replace("\r\n", "\n").replace("\r", "\n"))
     for name in sorted(set(names), key=len, reverse=True):
-        text = re.sub(re.escape("@" + name) + r"[ \t]*", "@" + name + " ", text)
+        text = re.sub(re.escape("@" + name) + r"(?:[(（][^()（）\n]*[)）])?[ \t]*", "@" + name + " ", text)
     return re.sub(r" +\n", "\n", text).strip()
 
 

@@ -559,6 +559,11 @@ def test_comparable_ignores_wecom_space_after_mention():
     assert same_text("@张三 您好", "@张三 您好", ["张三"])
     assert same_text("@张三 您好\r\n第二行", "@张三您好\n第二行", ["张三"])
     assert not same_text("@张三 您好", "@张三 你好", ["张三"])
+    # 设了别名的同事：企业微信插进输入框的是「@名字(别名) 」（12-07 真机）
+    assert same_text("@平台-小帆(平台-小帆)\u2005测试", "@平台-小帆 测试", ["平台-小帆"])
+    assert same_text("@张三（Zhang）\u2005您好", "@张三 您好", ["张三"])
+    assert not same_text("@平台-小帆(平台-小帆)测试", "@平台-小帆 测", ["平台-小帆"])
+    assert not same_text("@张三丰 您好", "@张三 您好", ["张三"])
 
 
 def test_quote_parsed_downloaded_passed_and_mode_reported(monkeypatch):
