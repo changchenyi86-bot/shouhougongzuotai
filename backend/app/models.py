@@ -1098,3 +1098,28 @@ class AlertEvent(Base):
     receivers: Mapped[list | None] = mapped_column(JSON)
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class PopoFeedback(Base):
+    """泡泡群里同事 @ 机器人发来的 bug 和建议（app/popo_feedback.py）：收到就在群里回「收到」，Claude 处理完再回结果。"""
+
+    __tablename__ = "popo_feedback"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    msg_id: Mapped[str] = mapped_column(String(128), unique=True, comment="泡泡消息编号（事件里的 uuid），同一条只收一次")
+    event_type: Mapped[str] = mapped_column(String(64))
+    group_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    sender: Mapped[str] = mapped_column(String(128), default="", comment="发送人泡泡账号（公司邮箱）")
+    sender_name: Mapped[str] = mapped_column(String(64), default="")
+    msg_type: Mapped[int | None] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text, default="", comment="正文，图片换成 [图片1] 这样的占位")
+    images: Mapped[list | None] = mapped_column(JSON, comment="正文里的图片地址；不进日志、不在命令行里打印")
+    raw: Mapped[dict | None] = mapped_column(JSON, comment="解密后的事件原样，字段对不上时据此再认")
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    acked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="群里回「收到」的时间")
+    ack_error: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="new", comment="new 待处理 / doing 在处理 / done 已处理 / skip 不处理")
+    kind: Mapped[str | None] = mapped_column(String(16), comment="bug / suggestion / other，Claude 判断后填")
+    note: Mapped[str | None] = mapped_column(Text, comment="处理记录：判断、PR、上线情况")
+    replies: Mapped[list | None] = mapped_column(JSON, comment="机器人在群里回过的话（时间、内容、消息编号）")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

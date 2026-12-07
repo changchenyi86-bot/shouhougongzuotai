@@ -1,0 +1,209 @@
+"""泡泡群里 @ 机器人的 bug 和建议：验签解密、记下、回「收到」、命令行回结果。"""
+import hashlib
+import json
+import shutil
+import subprocess
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import popo, popo_feedback
+from app.config import settings
+from app.main import app
+from app.models import PopoFeedback
+
+AES = "0123456789abcdefFEDCBA9876543210"
+TOKEN = "event-token"
+GROUP = "6764551"
+
+
+@pytest.fixture()
+def events(client, tmp_path, monkeypatch):
+    (tmp_path / "token").write_text(TOKEN + "\n")
+    (tmp_path / "aes").write_text(AES + "\n")
+    monkeypatch.setattr(settings, "popo_event_token_file", str(tmp_path / "token"))
+    monkeypatch.setattr(settings, "popo_event_aes_file", str(tmp_path / "aes"))
+    monkeypatch.setattr(settings, "popo_feedback_groups", GROUP + ", 123")
+    monkeypatch.setattr(settings, "popo_robot_file", str(tmp_path / "robot.json"))
+    monkeypatch.setattr(settings, "ops_popo_relay_url", "")
+    sent = []
+
+    def send_text(receiver, content):
+        sent.append((receiver, content))
+        return f"m{len(sent)}"
+
+    monkeypatch.setattr(popo, "send_text", send_text)
+    monkeypatch.setattr(popo_feedback, "_later", lambda fn, *args: fn(*args))
+    return sent
+
+
+def signed(event: dict, ts: str | None = None, token: str = TOKEN) -> tuple[str, bytes]:
+    ts = ts or str(int(time.time() * 1000))
+    nonce = "abc123"
+    sig = hashlib.sha256("".join(sorted([token, ts, nonce])).encode()).hexdigest()
+    body = json.dumps({"encrypt": popo_feedback.encrypt(json.dumps(event, ensure_ascii=False), AES)}).encode()
+    return f"/popo/autoloop-callback?signature={sig}&timestamp={ts}&nonce={nonce}", body
+
+
+def at_event(uuid="u-1", group=GROUP, notify="@技术支持小易 导出报错了<br />[img]https://img.example/a.png?x=1&amp;y=2[/img]看下"):
+    return {"eventType": popo_feedback.GROUP_AT,
+            "eventData": {"from": "zhangsan@corp.netease.com", "to": "robot", "sessionId": group,
+                          "notify": notify, "msgType": 1, "uuid": uuid}}
+
+
+def test_crypto_same_as_relay():
+    """和中转 relay.cjs 的 Node 写法互相解得开。"""
+    text = "success 中文"
+    enc = popo_feedback.encrypt(text, AES)
+    assert popo_feedback.decrypt(enc, AES) == text
+    if not shutil.which("node"):
+        pytest.skip("没有 node")
+    js = ("const c=require('crypto');const k=process.argv[1];"
+          "const d=c.createDecipheriv('aes-128-cbc',Buffer.from(k.slice(0,16)),Buffer.from(k.slice(16,32)));"
+          "process.stdout.write(Buffer.concat([d.update(Buffer.from(process.argv[2],'base64')),d.final()]).toString());"
+          "const e=c.createCipheriv('aes-128-cbc',Buffer.from(k.slice(0,16)),Buffer.from(k.slice(16,32)));"
+          "process.stderr.write(Buffer.concat([e.update('来自 node','utf8'),e.final()]).toString('base64'));")
+    out = subprocess.run(["node", "-e", js, AES, enc], capture_output=True, text=True, check=True)
+    assert out.stdout == text
+    assert popo_feedback.decrypt(out.stderr, AES) == "来自 node"
+
+
+def test_group_at_recorded_and_acked(events):
+    anon = TestClient(app)
+    url, body = signed(at_event())
+    r = anon.post(url, content=body, headers={"Content-Type": "application/json"})
+    assert r.status_code == 200
+    assert popo_feedback.decrypt(r.json()["success"], AES) == "success"
+    from app import db
+    with db.SessionLocal() as s:
+        fb = s.query(PopoFeedback).one()
+        assert fb.group_id == GROUP and fb.sender == "zhangsan@corp.netease.com" and fb.sender_name == "zhangsan"
+        assert fb.text == "@技术支持小易 导出报错了\n[图片1]看下"
+        assert fb.images == ["https://img.example/a.png?x=1&y=2"]
+        assert fb.acked_at is not None and fb.status == "new"
+        assert fb.replies[0]["text"] == "收到"
+    assert events == [(GROUP, "收到")]
+    # 泡泡重推同一条：不重复记、不重复回
+    url, body = signed(at_event())
+    assert anon.post(url, content=body).status_code == 200
+    assert len(events) == 1
+
+
+def test_ignored_and_refused(events):
+    anon = TestClient(app)
+    from app import db
+    # 别的群、私聊、校验地址都不记
+    for event in (at_event(uuid="u-2", group="999"),
+                  {"eventType": "IM_P2P_TO_ROBOT_MSG", "eventData": {"from": "a@b.com", "notify": "hi", "uuid": "p"}},
+                  {"eventType": "valid_url"}):
+        url, body = signed(event)
+        assert anon.post(url, content=body).status_code == 200  # 验签过了照样回执
+    # 签名不对、时间太久：不认，中转也没开 → 404
+    url, body = signed(at_event(uuid="u-3"), token="wrong")
+    assert anon.post(url, content=body).status_code == 404
+    url, body = signed(at_event(uuid="u-4"), ts=str(int(time.time()) - 3600))
+    assert anon.post(url, content=body).status_code == 404
+    with db.SessionLocal() as s:
+        assert s.query(PopoFeedback).count() == 0
+    assert events == []
+    # 群号认不出（字段名对不上）：先记下以免漏，但不回
+    url, body = signed({"eventType": popo_feedback.GROUP_AT, "eventData": {"from": "a@b.com", "notify": "x", "uuid": "u-5"}})
+    assert anon.post(url, content=body).status_code == 200
+    with db.SessionLocal() as s:
+        assert s.query(PopoFeedback).one().group_id == ""
+    assert events == []
+
+
+def test_relay_still_gets_it(events, monkeypatch):
+    """中转照转；中转没接住时替它回执。"""
+    from app.api import popo_relay
+    from fastapi.responses import Response
+    monkeypatch.setattr(settings, "ops_popo_relay_url", "http://fixture")
+    calls = []
+
+    def forward(target, method, data, content_type):
+        calls.append(target)
+        return Response("relay unavailable", status_code=502)
+
+    monkeypatch.setattr(popo_relay, "forward", forward)
+    anon = TestClient(app)
+    url, body = signed(at_event(uuid="u-6"))
+    r = anon.post(url, content=body)
+    assert r.status_code == 200 and popo_feedback.decrypt(r.json()["success"], AES) == "success"
+    assert calls and calls[0].startswith("http://fixture/popo/autoloop-callback?signature=")
+    # 不是机器人事件（卡片按钮回调）：原样给中转的回复
+    r = anon.post("/popo/autoloop-callback", content=b'{"x":1}')
+    assert r.status_code == 502
+
+
+def test_ack_failure_kept(events, monkeypatch):
+    def broken(receiver, content):
+        raise popo.PopoError("泡泡返回错误（HTTP 200，errcode=40001）")
+
+    monkeypatch.setattr(popo, "send_text", broken)
+    url, body = signed(at_event(uuid="u-7"))
+    assert TestClient(app).post(url, content=body).status_code == 200
+    from app import db
+    with db.SessionLocal() as s:
+        fb = s.query(PopoFeedback).one()
+        assert fb.acked_at is None and "40001" in fb.ack_error
+
+
+def test_cli(events, capsys, tmp_path, monkeypatch):
+    anon = TestClient(app)
+    for uuid in ("c-1", "c-2"):
+        url, body = signed(at_event(uuid=uuid))
+        anon.post(url, content=body)
+    assert popo_feedback.main(["list"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["id"] for r in rows] == [1, 2] and rows[0]["images"] == 1 and rows[0]["acked"]
+    assert "img.example" not in json.dumps(rows)  # 图片地址不打印
+
+    assert popo_feedback.main(["show", "1"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["fields"]["eventData"]["sessionId"] == "str[7]（数字）"
+    assert "img.example" not in json.dumps(shown)
+
+    assert popo_feedback.main(["reply", "1", "已修好，刷新页面就行"]) == 0
+    assert events[-1] == (GROUP, "已修好，刷新页面就行")
+    assert popo_feedback.main(["mark", "1", "done", "--kind", "bug", "--note", "PR #170"]) == 0
+    capsys.readouterr()
+    assert popo_feedback.main(["list"]) == 0
+    assert [json.loads(line)["id"] for line in capsys.readouterr().out.splitlines()] == [2]
+    assert popo_feedback.main(["list", "--all"]) == 0
+    done = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert done["status"] == "done" and done["kind"] == "bug" and [r["text"] for r in done["replies"]] == ["收到", "已修好，刷新页面就行"]
+
+    class R:
+        status_code = 200
+        headers = {"content-type": "image/png"}
+        content = b"\x89PNG"
+
+    import httpx
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: R())
+    assert popo_feedback.main(["images", "1", str(tmp_path / "img")]) == 0
+    out = capsys.readouterr().out
+    assert out.strip().endswith("fb1_1.png") and "img.example" not in out
+    assert (tmp_path / "img" / "fb1_1.png").read_bytes() == b"\x89PNG"
+    assert popo_feedback.main(["show", "99"]) == 1
+
+
+def test_clean():
+    text, images = popo_feedback.clean("a&lt;b<br/>c<span>d</span>[IMG] u1 [/IMG][img]u2[/img]")
+    assert text == "a<b\ncd[图片1][图片2]" and images == ["u1", "u2"]
+
+
+def test_monitor_item(events, monkeypatch):
+    from app import db, monitor
+    with db.SessionLocal() as s:
+        assert monitor.check_popo_feedback(s)[0].state == "ok"
+    monkeypatch.setattr(popo, "send_text", lambda *a: (_ for _ in ()).throw(popo.PopoError("机器人不在群里")))
+    url, body = signed(at_event(uuid="m-1"))
+    TestClient(app).post(url, content=body)
+    with db.SessionLocal() as s:
+        item = monitor.check_popo_feedback(s)[0]
+        assert item.state == "bad" and "机器人不在群里" in item.detail
+    monkeypatch.setattr(settings, "popo_feedback_groups", "")
+    with db.SessionLocal() as s:
+        assert monitor.check_popo_feedback(s)[0].state == "off"

@@ -214,6 +214,12 @@ class Settings(BaseSettings):
     popo_card_template: str = ""  # 消息卡片模板编号（变量 title/body/source/options/state/result）；留空发文字消息
     popo_ticket_card_template: str = ""  # 工单专用卡片模板（变量 title/body/result/url/linkText，带「打开 EP 工单」按钮）；填了优先用它
     popo_email_domain: str = "corp.netease.com"  # 只填了邮箱前缀时补上的域名
+    # 机器人事件订阅的 token 和 aesKey（文件，只读挂载中转那两份）；都配了才自己解群里 @ 机器人的事件
+    popo_event_token_file: str = ""
+    popo_event_aes_file: str = ""
+    # 收 bug 和建议的泡泡群号（逗号分隔）：这些群里 @ 机器人的消息记下来、回一句「收到」，等 Claude 处理
+    popo_feedback_groups: str = ""
+    popo_feedback_ack: str = "收到"  # 留空不回
 
     # ---- 通道监控：各渠道、发送电脑、AI、定时任务出问题时，用上面的泡泡机器人私聊通知接收人（app/monitor.py） ----
     monitor_enabled: bool = True

@@ -1,0 +1,340 @@
+"""泡泡群里同事 @ 机器人「技术支持小易」报的 bug 和建议。
+
+泡泡把群里 @ 机器人的消息（事件 IM_CHAT_TO_ROBOT_AT_MSG）加密推到 /popo/autoloop-callback。这里验签、解密，
+是 settings.popo_feedback_groups 里的群就记一条 PopoFeedback，马上用机器人在群里回一句「收到」；
+Claude 定时来看，判断修不修，修完用 `reply` 在群里回结果。事件照旧转给中转（私聊那套不变）。
+
+在后端容器里用（Claude 经 Remote Control 调）：
+    python -m app.popo_feedback list [--all]        待处理的（--all 含已处理），一行一条 JSON
+    python -m app.popo_feedback show 12             一条的详情（事件字段名，图片只给个数）
+    python -m app.popo_feedback images 12 /tmp/fb   把这条的图片下到目录里，只打印文件名
+    python -m app.popo_feedback reply 12 已修好…    机器人在这条所在的群里回一句
+    python -m app.popo_feedback mark 12 done --kind bug --note "PR #170 已上线"
+图片地址不带令牌就能下，所以不进日志、不在命令行里打印。
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import html
+import json
+import logging
+import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from sqlalchemy import func, select
+
+from app import db, popo
+from app.config import settings
+from app.models import PopoFeedback, Staff
+
+log = logging.getLogger(__name__)
+GROUP_AT = "IM_CHAT_TO_ROBOT_AT_MSG"
+SIGNATURE_WINDOW = 600  # 秒，同中转
+BEIJING = ZoneInfo("Asia/Shanghai")
+IMG = re.compile(r"\[img\]([\s\S]*?)\[/img\]", re.I)
+STATUSES = ("new", "doing", "done", "skip")
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="popo-feedback")
+
+
+def _later(fn, *args) -> None:
+    """回「收到」放后台单独一个线程，不排在 AI 建议后面、也不拖慢给泡泡的回执。测试里换成同步。"""
+    _executor.submit(fn, *args)
+
+
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def enabled() -> bool:
+    return bool(settings.popo_event_token_file and settings.popo_event_aes_file)
+
+
+def groups() -> set[str]:
+    return {g.strip() for g in settings.popo_feedback_groups.split(",") if g.strip()}
+
+
+# ---- 验签、加解密：同中转 relay.cjs（AES-128-CBC，key 取 aesKey 前 16 位、iv 取后 16 位，PKCS7，Base64） ----
+
+def verified(query: dict, token: str, now: float | None = None) -> bool:
+    sig, ts, nonce = query.get("signature"), query.get("timestamp"), query.get("nonce")
+    if not sig or not ts or not nonce:
+        return False
+    try:
+        seconds = float(ts)
+    except ValueError:
+        return False
+    seconds = seconds / 1000 if seconds > 1e12 else seconds
+    if abs((now or time.time()) - seconds) > SIGNATURE_WINDOW:
+        return False
+    expect = hashlib.sha256("".join(sorted([token, str(ts), str(nonce)])).encode()).hexdigest()
+    return hmac.compare_digest(expect, str(sig).lower())
+
+
+def _cipher(aes_key: str) -> Cipher:
+    if len(aes_key) != 32:
+        raise ValueError("aesKey 长度应为 32")
+    return Cipher(algorithms.AES(aes_key[:16].encode()), modes.CBC(aes_key[16:32].encode()))
+
+
+def encrypt(text: str, aes_key: str) -> str:
+    padder = padding.PKCS7(128).padder()
+    data = padder.update(text.encode()) + padder.finalize()
+    enc = _cipher(aes_key).encryptor()
+    return base64.b64encode(enc.update(data) + enc.finalize()).decode()
+
+
+def decrypt(b64: str, aes_key: str) -> str:
+    dec = _cipher(aes_key).decryptor()
+    data = dec.update(base64.b64decode(b64)) + dec.finalize()
+    unpadder = padding.PKCS7(128).unpadder()
+    return (unpadder.update(data) + unpadder.finalize()).decode()
+
+
+def ack_body() -> bytes:
+    """回给泡泡的「收到」回执：{"success": 加密的 "success"}。"""
+    return json.dumps({"success": encrypt("success", _read(settings.popo_event_aes_file))}).encode()
+
+
+# ---- 收事件 ----
+
+def receive(query: dict, body: bytes | None) -> bool:
+    """回调入口调：是验签、解密都过了的机器人事件返回 True（可以替中转回执）。群里 @ 的记下来。从不抛异常。"""
+    if not enabled() or not body:
+        return False
+    try:
+        encrypted = json.loads(body).get("encrypt")
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(encrypted, str):
+        return False
+    try:
+        if not verified(query, _read(settings.popo_event_token_file)):
+            return False
+        event = json.loads(decrypt(encrypted, _read(settings.popo_event_aes_file)))
+    except Exception as exc:
+        log.warning("泡泡事件解不开：%s", type(exc).__name__)
+        return False
+    try:
+        record(event)
+    except Exception:
+        log.exception("泡泡群反馈没记下")
+    return True
+
+
+def _group_of(data: dict) -> str:
+    for key in ("sessionId", "session_id", "groupId", "group_id", "chatId", "teamId", "to"):
+        value = str(data.get(key) or "").strip()
+        if value.isdigit():
+            return value
+    return ""
+
+
+def clean(notify: str) -> tuple[str, list[str]]:
+    """泡泡正文是 HTML：<br /> 换行、去标签、反转义；[img]地址[/img] 摘出来，正文里换成 [图片1]。"""
+    images: list[str] = []
+
+    def keep(m: re.Match) -> str:
+        images.append(html.unescape(m.group(1).strip()))
+        return f"[图片{len(images)}]"
+
+    text = IMG.sub(keep, notify or "")
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    return html.unescape(text).strip(), images
+
+
+def _name_of(session, data: dict, email: str) -> str:
+    for key in ("fromName", "senderName", "nickName", "nickname", "name"):
+        value = str(data.get(key) or "").strip()
+        if value:
+            return value[:64]
+    if email:
+        staff = session.scalars(select(Staff).where(func.lower(Staff.email) == email.lower())).first()
+        if staff:
+            return staff.name
+    return email.split("@")[0][:64]
+
+
+def record(event: dict) -> PopoFeedback | None:
+    """群里 @ 机器人的消息：是收反馈的群（或认不出群号，先记下以免漏）就存一条；收反馈的群里的回一句「收到」。"""
+    kind = str(event.get("eventType") or "")
+    data = event.get("eventData") or {}
+    if kind in ("", "valid_url", "IM_P2P_TO_ROBOT_MSG") or not isinstance(data, dict):
+        return None
+    group = _group_of(data)
+    wanted = groups()
+    if not wanted or (group and group not in wanted):
+        return None
+    msg_id = str(data.get("uuid") or data.get("msgId") or data.get("messageId") or "")
+    if not msg_id:
+        msg_id = "h" + hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:40]
+    text, images = clean(str(data.get("notify") or data.get("content") or ""))
+    email = str(data.get("from") or "").strip()
+    with db.SessionLocal() as session:
+        if session.scalar(select(PopoFeedback.id).where(PopoFeedback.msg_id == msg_id)):
+            return None  # 泡泡重推的同一条
+        fb = PopoFeedback(msg_id=msg_id, event_type=kind[:64], group_id=group, sender=email[:128],
+                          sender_name=_name_of(session, data, email), text=text, images=images or None,
+                          raw=event, msg_type=_int(data.get("msgType")))
+        session.add(fb)
+        session.commit()
+        session.refresh(fb)
+    log.info("泡泡群反馈 #%s 已记下（群 %s，%s 张图）", fb.id, group or "认不出", len(images))
+    if group and settings.popo_feedback_ack.strip():
+        _later(acknowledge, fb.id)
+    return fb
+
+
+def _int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _say(session, fb: PopoFeedback, text: str) -> str | None:
+    msg_id = popo.send_text(fb.group_id, text)
+    fb.replies = [*(fb.replies or []), {"at": datetime.now(timezone.utc).isoformat(), "text": text, "msg_id": msg_id}]
+    return msg_id
+
+
+def acknowledge(feedback_id: int) -> None:
+    with db.SessionLocal() as session:
+        fb = session.get(PopoFeedback, feedback_id)
+        if fb is None or fb.acked_at or not fb.group_id:
+            return
+        try:
+            _say(session, fb, settings.popo_feedback_ack.strip())
+            fb.acked_at, fb.ack_error = datetime.now(timezone.utc), None
+        except popo.PopoError as exc:
+            fb.ack_error = str(exc)[:500]
+            log.warning("泡泡群反馈 #%s 回「收到」失败：%s", feedback_id, exc)
+        session.commit()
+
+
+# ---- 命令行（Claude 经 Remote Control 在后端容器里跑） ----
+
+def _local(dt: datetime | None) -> str:
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(BEIJING).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _brief(fb: PopoFeedback) -> dict:
+    return {"id": fb.id, "time": _local(fb.received_at), "group": fb.group_id, "sender": fb.sender,
+            "sender_name": fb.sender_name, "msg_type": fb.msg_type, "text": fb.text, "images": len(fb.images or []),
+            "status": fb.status, "kind": fb.kind, "acked": _local(fb.acked_at), "ack_error": fb.ack_error,
+            "note": fb.note, "replies": [{"time": _local(datetime.fromisoformat(r["at"])), "text": r["text"]}
+                                         for r in (fb.replies or [])]}
+
+
+def _fields(value, depth: int = 0):
+    """事件结构：字段名和值的类型、长度，不给值（图片地址、正文不外露）。"""
+    if isinstance(value, dict) and depth < 3:
+        return {k: _fields(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return f"list[{len(value)}]"
+    if isinstance(value, str):
+        return f"str[{len(value)}]" + ("（数字）" if value.isdigit() else "")
+    return type(value).__name__ if value is not None else "null"
+
+
+def _download(urls: list[str], folder: Path, prefix: str) -> list[str]:
+    import httpx
+    folder.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for n, url in enumerate(urls, 1):
+        try:
+            r = httpx.get(url, timeout=30, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            saved.append(f"第 {n} 张没下到（{type(exc).__name__}）")
+            continue
+        mime = r.headers.get("content-type", "").split(";")[0].strip()
+        if r.status_code != 200 or not mime.startswith("image/") or len(r.content) > 20 * 1024 * 1024:
+            saved.append(f"第 {n} 张没下到（HTTP {r.status_code}，{mime or '不是图片'}）")
+            continue
+        ext = {"image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}.get(mime, "png")
+        path = folder / f"{prefix}_{n}.{ext}"
+        path.write_bytes(r.content)
+        saved.append(str(path))
+    return saved
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.popo_feedback")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("list")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--limit", type=int, default=50)
+    sub.add_parser("show").add_argument("id", type=int)
+    p = sub.add_parser("images")
+    p.add_argument("id", type=int)
+    p.add_argument("folder")
+    p = sub.add_parser("reply")
+    p.add_argument("id", type=int)
+    p.add_argument("text")
+    p = sub.add_parser("mark")
+    p.add_argument("id", type=int)
+    p.add_argument("status", choices=STATUSES)
+    p.add_argument("--kind", choices=("bug", "suggestion", "other"))
+    p.add_argument("--note")
+    args = parser.parse_args(argv)
+
+    with db.SessionLocal() as session:
+        if args.cmd == "list":
+            q = select(PopoFeedback).order_by(PopoFeedback.id.desc()).limit(args.limit)
+            if not args.all:
+                q = q.where(PopoFeedback.status.in_(("new", "doing")))
+            for fb in reversed(session.scalars(q).all()):
+                print(json.dumps(_brief(fb), ensure_ascii=False))
+            return 0
+        fb = session.get(PopoFeedback, args.id)
+        if fb is None:
+            print(f"没有 #{args.id}", file=sys.stderr)
+            return 1
+        if args.cmd == "show":
+            out = _brief(fb) | {"event_type": fb.event_type, "msg_id": fb.msg_id, "fields": _fields(fb.raw or {})}
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 0
+        if args.cmd == "images":
+            for line in _download(fb.images or [], Path(args.folder), f"fb{fb.id}"):
+                print(line)
+            return 0
+        if args.cmd == "reply":
+            if not fb.group_id:
+                print("这条认不出是哪个群，回不了", file=sys.stderr)
+                return 1
+            try:
+                _say(session, fb, args.text.strip())
+            except popo.PopoError as exc:
+                print(f"没发出去：{exc}", file=sys.stderr)
+                return 3
+            session.commit()
+            print(f"已在群里回 #{fb.id}")
+            return 0
+        if args.cmd == "mark":
+            fb.status = args.status
+            if args.kind:
+                fb.kind = args.kind
+            if args.note is not None:
+                fb.note = args.note
+            session.commit()
+            print(json.dumps(_brief(fb), ensure_ascii=False))
+            return 0
+    return 2
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING)
+    raise SystemExit(main(sys.argv[1:]))

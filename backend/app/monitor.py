@@ -372,6 +372,25 @@ def check_ep(session: Session) -> list[Item]:
     return items
 
 
+def check_popo_feedback(session: Session) -> list[Item]:
+    """泡泡群里 @ 机器人报 bug：最近一条没能在群里回「收到」就报（多半是机器人被移出群或凭据失效）。"""
+    from app import popo_feedback
+    from app.models import PopoFeedback
+
+    name = "泡泡群反馈回「收到」"
+    if not (popo_feedback.enabled() and popo_feedback.groups() and settings.popo_feedback_ack.strip()):
+        return [Item("popo_feedback", "泡泡", name, "off")]
+    last = session.scalars(select(PopoFeedback).where(PopoFeedback.group_id != "")
+                           .order_by(PopoFeedback.id.desc()).limit(1)).first()
+    if last is None or last.acked_at:
+        return [Item("popo_feedback", "泡泡", name, "ok")]
+    if last.ack_error:
+        return [Item("popo_feedback", "泡泡", name, "bad",
+                     f"{_clock(last.received_at)} 群里有人 @ 机器人，没能回「收到」：{_short(last.ack_error, 120)}",
+                     since=_aware(last.received_at), after=0)]
+    return [Item("popo_feedback", "泡泡", name, "idle")]
+
+
 def _usage_item(session: Session, key: str, name: str, purposes: list[str] | None, exclude: list[str] | None,
                 enabled: bool) -> Item:
     from app.models import TokenUsage
@@ -554,7 +573,7 @@ def check_drill(session: Session) -> list[Item]:
     return [Item("drill", "演练", "演练（模拟故障）", "ok")]
 
 
-CHECKS = ("wecom", "feishu", "dingtalk", "sending", "ep", "ai", "jobs", "drill")
+CHECKS = ("wecom", "feishu", "dingtalk", "sending", "ep", "ai", "jobs", "popo", "drill")
 
 
 def collect(session: Session) -> tuple[list[Item], list[str]]:
@@ -564,7 +583,8 @@ def collect(session: Session) -> tuple[list[Item], list[str]]:
     runners = {
         "wecom": lambda: check_wecom(session), "feishu": check_feishu, "dingtalk": check_dingtalk,
         "sending": lambda: check_sending(session), "ep": lambda: check_ep(session), "ai": lambda: check_ai(session),
-        "jobs": lambda: check_jobs(session), "drill": lambda: check_drill(session),
+        "jobs": lambda: check_jobs(session), "popo": lambda: check_popo_feedback(session),
+        "drill": lambda: check_drill(session),
     }
     for name in CHECKS:
         try:
