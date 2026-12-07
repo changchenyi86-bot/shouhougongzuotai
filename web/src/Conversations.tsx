@@ -650,7 +650,7 @@ function OutboxBubble({
     <div className={`bubble-row staff outbox ${task.status} ${recall === "recalled" ? "recalled" : ""}`}>
       <Avatar name={task.created_by} customer={false} />
       <div className="msg-col">
-        <SenderLine name={task.created_by ?? "工作台"} kind="internal" time={hm(task.created_at)} />
+        <SenderLine name={task.created_by ?? "工作台"} kind="internal" at={task.created_at} />
         {task.attachments.map((a) => (
           <AttachmentView key={a.id} att={a} />
         ))}
@@ -1701,7 +1701,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                           <SenderLine
                             name={senderName(m)}
                             kind={m.sender_kind}
-                            time={hm(m.sent_at)}
+                            at={m.sent_at}
                             colleague={isColleague(m)}
                             onTag={admin && m.sender_kind !== "internal" ? () => setMateAsk(mateAsk === m.id ? null : m.id) : undefined}
                             tagHint={isColleague(m) ? "点一下可以改回按客户处理" : "是我们的同事？点一下标成同事"}

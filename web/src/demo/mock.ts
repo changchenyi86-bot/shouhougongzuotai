@@ -36,9 +36,12 @@ import { handleTickets } from "./ticketMock";
 import { handleMonitor } from "./monitorMock";
 import { briefOf } from "../quoteText";
 
+/** 演示里的秒数按时分算出来，固定又不全是 :00（消息旁的时间精确到秒） */
+const sec = (h: number, m: number) => (h * 7 + m * 13) % 60;
+
 const at = (h: number, m: number) => {
   const d = new Date();
-  d.setHours(h, m, 0, 0);
+  d.setHours(h, m, sec(h, m), 0);
   return d.toISOString();
 };
 
@@ -870,7 +873,7 @@ function build(): Room[] {
   const earlier = (days: number, h: number, m: number) => {
     const d = new Date();
     d.setDate(d.getDate() - days);
-    d.setHours(h, m, 0, 0);
+    d.setHours(h, m, sec(h, m), 0);
     return d.toISOString();
   };
   const past = (r: Room, customer: string | null, days: number, h: number, mi: number, content: string) => {
