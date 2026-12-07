@@ -436,3 +436,19 @@ def test_sending_timeout_gives_big_files_more_time(sending):
     assert status()[0] == "sending"  # 3 + 6 分钟内还在等
     _shift(task["id"], minutes=5)
     assert status() == ("failed", True)
+
+
+def test_claim_gives_recent_group_chat(sending):
+    """发送任务带上这个群最近几条文字消息（新的在前）：发送号给群设了备注、搜群名只搜到显示成备注的群时，
+    发送程序点开后拿来核对是不是这个群。太短的、撤回的、别的群的、两周前的不给。"""
+    _online(sending)
+    old = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+    _msg(sending, 1, content="两周多以前说的一句比较长的话", sent_at=old)
+    _msg(sending, 2, content="我的识别码是 ABC-123，麻烦\n帮忙看一下")
+    _msg(sending, 3, content="好的谢谢")
+    _msg(sending, 4, content="别的群里说的一句比较长的话", group_id="wrOTHER", group_name="别的群")
+    sid = _msg(sending, 5, content="报表导出一直转圈怎么办？")
+    assert _adopt_send(sending, sid, content="您好").status_code == 200
+    task = _claim(sending)["task"]
+    assert task["recent"] == ["报表导出一直转圈怎么办？", "我的识别码是 ABC-123，麻烦 帮忙看一下"]
+
