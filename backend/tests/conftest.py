@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import db  # noqa: E402
 from app.ai import llm, worker  # noqa: E402
+from app.ai.duty import DutyCheck  # noqa: E402
 from app.ai.llm import SuggestionDraft  # noqa: E402
 from app.ai.reflow import Judgement  # noqa: E402
 from app.ai.suggest import RoundQuery  # noqa: E402
@@ -31,6 +32,7 @@ class FakeLLM:
         self.error: Exception | None = None
         # 和 AI 对话、回流判断的固定结果，按输出结构取
         self.results: dict[type, object] = {
+            DutyCheck: DutyCheck(duty="support", reason="使用问题"),
             RoundQuery: RoundQuery(question="补全后的客户问题"),
             RefinedReply: RefinedReply(reply="您好，请先清理浏览器缓存再重新导出。", note=""),
             Judgement: Judgement(general=True, reason="导出问题，别的客户也会遇到", title="报表导出一直转圈",

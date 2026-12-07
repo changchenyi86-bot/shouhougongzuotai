@@ -9,7 +9,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import mentions, routing, send_queue
-from app.ai import converge, reflow, worker
+from app.ai import converge, duty, reflow, worker
 from app.auth import current_staff
 from app.db import get_session
 from app.models import OPEN_SUGGESTION, Channel, Message, Staff, Suggestion, SuggestionStatus
@@ -105,6 +105,7 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
     plain = mentions.without_mentions(content, [m.name for m in body.mentions])  # 自动加上的「@客户」不算改动
     edited = plain != (sug.content or "").strip()
     _mark(sug, S.EDITED if edited else S.ADOPTED, staff)
+    duty.mark_side(session, sug, staff, "reply")
     sug.final_content, sug.delivery = content, "manual"
     reflow.record(session, sug, plain, body.via_chat)
     detail = "请复制后在客户端发送"
@@ -128,8 +129,24 @@ def dismiss(suggestion_id: uuid.UUID, body: HandleIn, staff: Staff = Depends(cur
     """忽略：这条消息无需回复（如“好的”“谢谢”）或已在群里回复过。"""
     sug = _get(session, suggestion_id, staff)
     _ensure_open(sug)
+    duty.mark_side(session, sug, staff, "skip")
     _mark(sug, S.DISMISSED, staff)
     sug.note = body.note
+    session.commit()
+    return sug
+
+
+@router.post("/suggestions/{suggestion_id}/side-done", response_model=SuggestionOut)
+def side_done(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
+              session: Session = Depends(get_session)) -> Suggestion:
+    sug = _get(session, suggestion_id, staff)
+    msg = session.get(Message, sug.message_id)
+    conv = routing.current(session, msg.channel, msg.group_id)
+    if not conv or staff.id not in routing.handlers(conv):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有正在处理会话的人可以操作")
+    if sug.duty != "both" or not routing.side_of(staff, routing.duty_pair(session, msg.channel, msg.group_id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "这条建议不需要两边分别处理")
+    duty.mark_side(session, sug, staff, "skip")
     session.commit()
     return sug
 

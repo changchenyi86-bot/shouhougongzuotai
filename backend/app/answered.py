@@ -9,12 +9,13 @@
 
 import logging
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models import OPEN_SUGGESTION, Channel, Message, Suggestion, SuggestionStatus, SyncCursor
+from app.models import OPEN_SUGGESTION, Channel, Message, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, SyncCursor
 
 log = logging.getLogger(__name__)
 
@@ -53,11 +54,58 @@ def mark(session: Session, channel: Channel, group_id: str, before: datetime, wh
     return result.rowcount or 0
 
 
+def _from_workbench(session: Session, message: Message) -> bool:
+    """这条回流进来的我方发言，是不是工作台自己发出去的（发送时已按发送人记过单边）。"""
+    from app import send_queue
+    tasks = list(session.scalars(select(SendTask).where(SendTask.channel == message.channel,
+        SendTask.group_id == message.group_id, SendTask.status.in_((SendStatus.SENT, SendStatus.SENDING)),
+        SendTask.created_at >= _aware(message.sent_at) - timedelta(hours=24))))
+    candidates = []
+    for task in tasks:
+        if task.status == SendStatus.SENDING:
+            # 会话存档可能先于发送成功回报到达；仅用于匹配，不修改数据库里的任务状态。
+            fields = ("id", "channel", "group_id", "claimed_at", "created_at", "agent_id", "attachment_ids",
+                      "content", "quote_message_id", "quote_mode", "external_ids")
+            data = {name: getattr(task, name) for name in fields}
+            candidates.append(SimpleNamespace(**data, status=SendStatus.SENT, finished_at=message.sent_at))
+        else:
+            candidates.append(task)
+    landed = send_queue.landed(session, candidates)
+    return any(message.id == m.id for match in landed.values() for m in match.messages)
+
+
+def _mark_group_reply(session: Session, message: Message) -> None:
+    """同事直接在群里回了：两边都要的轮次记一笔「群里已回复」，两边都算回过。
+
+    工作台发出去的消息也会回流到聊天记录，那种已经按发送人记过单边，不能再算两边都回了。
+    出错只记日志：不影响下面标「已一并回复」。
+    """
+    from app import routing
+    from app.ai import duty
+    try:
+        with session.begin_nested():
+            conv = routing.current(session, message.channel, message.group_id)
+            if conv is None:
+                return
+            rows = list(session.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id).where(
+                Message.channel == message.channel, Message.group_id == message.group_id,
+                Message.sent_at >= conv.opened_at, Message.sent_at < message.sent_at,
+                Suggestion.duty == "both", Suggestion.status.in_(OPEN_SUGGESTION)).with_for_update(of=Suggestion)))
+            if not rows or _from_workbench(session, message):
+                return
+            for sug in rows:
+                duty.mark_group(sug, message.sender_name)
+            session.flush()
+    except Exception:  # noqa: BLE001
+        log.exception("我方发言后记两边都回过失败 message=%s", message.id)
+
+
 def after_our_message(session: Session, message: Message) -> None:
     """收到我方的一句发言（新入库的）：之前客户发的都算已回复。出错只记日志，不影响消息入库。"""
     if message.recalled_at is not None:
         return
     try:
+        _mark_group_reply(session, message)
         n = mark(session, message.channel, message.group_id, _aware(message.sent_at), message.sender_name,
                  _aware(message.sent_at))
         session.commit()
@@ -76,6 +124,18 @@ def after_sent(session: Session, task) -> None:
     """
     try:
         with session.begin_nested():
+            from app import routing
+            from app.ai import duty
+            conv = routing.current(session, task.channel, task.group_id)
+            staff = session.scalar(select(Staff).where(Staff.name == task.created_by)) if task.created_by else None
+            if conv and staff:
+                rows = session.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id).where(
+                    Message.channel == task.channel, Message.group_id == task.group_id,
+                    Message.sent_at >= conv.opened_at, Message.sent_at < task.created_at,
+                    Suggestion.duty == "both").with_for_update(of=Suggestion))
+                for sug in rows:
+                    duty.mark_side(session, sug, staff, "reply")
+                session.flush()
             n = mark(session, task.channel, task.group_id, _aware(task.created_at), task.created_by,
                      _aware(task.finished_at) if task.finished_at else None)
     except Exception:  # noqa: BLE001

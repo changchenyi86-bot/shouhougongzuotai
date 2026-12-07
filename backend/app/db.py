@@ -34,8 +34,8 @@ def init_db() -> None:
 # 早期版本建的表缺少的列（create_all 不会给已有表加列）
 _NEW_COLUMNS = {
     "staff": {"email": "VARCHAR(128)"},
-    "teams": {"lead_id": "UUID REFERENCES staff(id) ON DELETE SET NULL"},
-    "suggestions": {"ticket_hint": "TEXT", "ticket_id": "UUID", "send_status": "VARCHAR(16)", "send_error": "TEXT", "send_agent": "VARCHAR(160)",
+    "teams": {"lead_id": "UUID REFERENCES staff(id) ON DELETE SET NULL", "ops_for_team_id": "UUID REFERENCES teams(id) ON DELETE SET NULL"},
+    "suggestions": {"duty": "VARCHAR(16)", "duty_reason": "TEXT", "duty_at": "TIMESTAMP WITH TIME ZONE", "sides_done": "JSON", "ticket_hint": "TEXT", "ticket_id": "UUID", "send_status": "VARCHAR(16)", "send_error": "TEXT", "send_agent": "VARCHAR(160)",
                     "sent_at": "TIMESTAMP WITH TIME ZONE",
                     "knowledge": "JSON", "knowledge_error": "TEXT", "knowledge_note": "TEXT",
                     "needs_reply": "BOOLEAN", "auto_dismissed": "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -96,6 +96,7 @@ def _add_missing_columns() -> None:
                     if name not in existing:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} "
                                           f"{ddl.replace('TIMESTAMP WITH TIME ZONE', 'DATETIME')}"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_teams_ops_for_team_id ON teams (ops_for_team_id)"))
         return
     if engine.dialect.name != "postgresql":
         return
@@ -103,6 +104,7 @@ def _add_missing_columns() -> None:
         for table, columns in _NEW_COLUMNS.items():
             for name, ddl in columns.items():
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {ddl}"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_teams_ops_for_team_id ON teams (ops_for_team_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_eval_cases_source_ref ON eval_cases (source_ref)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversations_co_assignee_id ON conversations (co_assignee_id)"))
         for table, columns in _DROP_NOT_NULL.items():
