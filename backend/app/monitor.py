@@ -627,8 +627,8 @@ class Notice:
     seconds: float  # 出问题多久了（恢复的是前后一共多久）
 
 
-def compose(notices: list[Notice], after: float, repeat: float) -> tuple[str, str, str]:
-    """一轮要报的几项合成一张卡片：标题、正文（Markdown）、纯文字。"""
+def compose(notices: list[Notice], after: float, repeat: float, immediate: frozenset[str] = frozenset()) -> tuple[str, str, str]:
+    """一轮要报的几项合成一张卡片：标题、正文（Markdown）、纯文字。immediate：一出问题就马上报的项（企业微信要扫码这类）。"""
     new = [n for n in notices if n.kind == "problem"]
     again = [n for n in notices if n.kind == "repeat"]
     fixed = [n for n in notices if n.kind == "recovery"]
@@ -655,7 +655,14 @@ def compose(notices: list[Notice], after: float, repeat: float) -> tuple[str, st
                 text = f"{n.state.detail or '出问题'}（{_clock(n.state.since)} 起，已 {duration(n.seconds)}）"
             lines.append(f"- **{who(n)}**：{text}")
             plain.append(f"- {who(n)}：{text}")
-    footer = f"持续 {int(after)} 分钟以上才报；没恢复的 {int(repeat)} 分钟后再提醒一次，之后间隔加倍。接收人在工作台「团队设置 · 告警」里改"
+    open_keys = [n.state.key for n in new + again]
+    if open_keys and all(k in immediate for k in open_keys):
+        when = "要扫码这类问题一出现就马上报"  # 12-07 用户看到「持续 5 分钟以上才报」以为要等 5 分钟
+    elif any(k in immediate for k in open_keys):
+        when = f"要扫码的一出现就马上报，其他问题持续 {int(after)} 分钟以上才报"
+    else:
+        when = f"持续 {int(after)} 分钟以上才报"
+    footer = f"{when}；没恢复的 {int(repeat)} 分钟后再提醒一次，之后间隔加倍。接收人在工作台「团队设置 · 告警」里改"
     return title, "\n".join(lines), "\n".join(plain) + "\n" + footer
 
 
@@ -757,7 +764,8 @@ def _run(session: Session) -> list[Notice]:
     if notices:
         kinds = {n.kind for n in notices}
         kind = "problem" if "problem" in kinds else "repeat" if "repeat" in kinds else "recovery"
-        title, body, plain = compose(notices, after, repeat_minutes(session))
+        immediate = frozenset(item.key for item in items if item.after == 0)
+        title, body, plain = compose(notices, after, repeat_minutes(session), immediate)
         footer = plain.rsplit("\n", 1)[-1]
         # 这一轮有要扫码这类自带链接的项（还没恢复的），卡片按钮就打开它
         linked = [by_key[n.state.key] for n in notices if n.kind != "recovery" and n.state.key in by_key
