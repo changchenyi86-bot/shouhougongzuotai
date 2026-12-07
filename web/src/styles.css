@@ -3150,3 +3150,6 @@ table.t.mon-table td.mon-name { font-weight: 500; }
 .mon-body .li { padding-left: 12px; position: relative; }
 .mon-body .li::before { content: "·"; position: absolute; left: 3px; }
 table.t.mon-table td { padding: 7px 10px; }
+
+/* 发送号页：号的名字下面小字写电脑名 */
+.agent-pc { font-size: 12px; font-weight: normal; margin-top: 2px; }

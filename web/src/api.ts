@@ -202,6 +202,9 @@ export interface SendAgent {
   scan?: AgentScan | null;
   /** 发送程序会传扫码画面、会照做「刷新二维码」等（0.9.0 起） */
   can_scan?: boolean;
+  /** 这个号的手机在谁手上：要扫码时泡泡也提醒他，他也能看这台的二维码 */
+  holder_id?: string | null;
+  holder_name?: string | null;
 }
 
 /** 发送电脑上企业微信要扫码的情况 */
@@ -716,7 +719,10 @@ export const fetchSendRoute = (channel: Channel, group_id: string) =>
 export const setSendRoute = (channel: Channel, group_id: string, team_id: string | null, agent_id: string | null) =>
   call<void>("/api/send/route", { method: "PUT", body: JSON.stringify({ channel, group_id, team_id, agent_id }) });
 export const fetchSendAgents = () => call<SendAgent[]>("/api/send/agents");
-export const editSendAgent = (agent_id: string, body: { account_id?: string | null; team_id?: string | null; takes_groups?: boolean }) =>
+export const editSendAgent = (
+  agent_id: string,
+  body: { account_id?: string | null; team_id?: string | null; takes_groups?: boolean; holder_id?: string | null },
+) =>
   call<SendAgent>(`/api/send/agents/${encodeURIComponent(agent_id)}`, { method: "PATCH", body: JSON.stringify(body) });
 export const removeSendAgent = (agent_id: string) =>
   call<void>(`/api/send/agents/${encodeURIComponent(agent_id)}`, { method: "DELETE" });

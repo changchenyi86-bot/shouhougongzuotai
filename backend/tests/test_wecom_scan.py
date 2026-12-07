@@ -188,7 +188,7 @@ def test_needs_scan_alerts_right_away_with_link_to_qr(scan, monkeypatch):
     notices = monitor.run_once()  # 不等 5 分钟
     assert [n.kind for n in notices] == ["problem"]
     card = sent[0]
-    assert card["to"] == ME and "客服电脑2" in card["title"]
+    assert card["to"] == ME and "平台-小数" in card["title"]
     assert "要扫码登录" in card["body"] and "平台-小数" in card["body"]
     assert card["url"] == "https://help-analysis.163yun.com/#team/scan/%E5%AE%A2%E6%9C%8D%E7%94%B5%E8%84%912"
     assert card["link_text"] == "打开工作台扫码"
@@ -215,3 +215,92 @@ def test_not_running_waits_like_other_problems(scan, monkeypatch):
     online(scan, ready=False)
     upload(scan, kind="not_running", image=b"")
     assert monitor.run_once() == [] and sent == []
+
+
+def staff(client, name, username, email=None, role="support"):
+    teams = {t["name"]: t["id"] for t in client.get("/api/teams").json()}
+    body = {"name": name, "username": username, "password": "secret-123", "role": role,
+            "team_id": next(iter(teams.values()))}
+    if email:
+        body["email"] = email
+    r = client.post("/api/staff", json=body)
+    assert r.status_code in (200, 201), r.text
+    return r.json()["id"]
+
+
+def test_named_by_account_and_holder_can_scan(scan):
+    """12-07 用户要求：发送电脑用登录的企业微信号的名字；号的手机持有人也能看这台的二维码、扫码。"""
+    online(scan, ready=False)
+    upload(scan)
+    row = agent_row(scan)
+    assert row["label"] == "平台-小数" and row["holder_id"] is None
+    wang = staff(scan, "王五", "wangwu", "wangwu@corp.netease.com")
+    zhao = staff(scan, "赵六", "zhaoliu")
+    r = scan.patch(f"/api/send/agents/{AGENT}", json={"holder_id": wang})
+    assert r.status_code == 200 and r.json()["holder_id"] == wang and r.json()["holder_name"] == "王五"
+    assert scan.patch(f"/api/send/agents/{AGENT}", json={"holder_id": "00000000-0000-0000-0000-000000000000"}).status_code == 422
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as holder, TestClient(app) as other:
+        assert holder.post("/api/auth/login", json={"username": "wangwu", "password": "secret-123"}).status_code == 200
+        assert other.post("/api/auth/login", json={"username": "zhaoliu", "password": "secret-123"}).status_code == 200
+        assert holder.get(f"/api/send/agents/{AGENT}/scan/image").status_code == 200
+        assert holder.post(f"/api/send/agents/{AGENT}/scan/refresh").status_code == 200
+        assert holder.post(f"/api/send/agents/{AGENT}/scan/open").status_code == 200
+        assert other.get(f"/api/send/agents/{AGENT}/scan/image").status_code == 403
+        assert other.post(f"/api/send/agents/{AGENT}/scan/refresh").status_code == 403
+        assert holder.patch(f"/api/send/agents/{AGENT}", json={"holder_id": zhao}).status_code == 403  # 只有管理员能改持有人
+    # 清掉持有人
+    assert scan.patch(f"/api/send/agents/{AGENT}", json={"holder_id": None}).json()["holder_id"] is None
+
+
+def test_scan_alert_also_goes_to_holder(scan, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(monitor, "now", clock)
+    sent = []
+    monkeypatch.setattr(popo, "ready", lambda: True)
+    monkeypatch.setattr(popo, "send", lambda receiver, **kw: sent.append({"to": receiver, **kw}) or "m")
+    monkeypatch.setattr(settings, "monitor_receivers", ME)
+    monkeypatch.setattr(settings, "sso_redirect_uri", "https://help-analysis.163yun.com/api/auth/sso/callback")
+    monkeypatch.setattr(monitor, "_beats", {})
+    online(scan, ready=False)
+    wang = staff(scan, "王五", "wangwu", "wangwu@corp.netease.com")
+    scan.patch(f"/api/send/agents/{AGENT}", json={"holder_id": wang})
+    upload(scan, kind="verify")
+    assert [n.kind for n in monitor.run_once()] == ["problem"]
+    assert [c["to"] for c in sent] == [ME, "wangwu@corp.netease.com"]  # 我收全部，持有人收他这台的
+    mine = sent[1]
+    assert "平台-小数" in mine["title"] and "扫码验证" in mine["body"] and mine["link_text"] == "打开工作台扫码"
+    assert mine["url"].endswith("#team/scan/%E5%AE%A2%E6%9C%8D%E7%94%B5%E8%84%912")
+    # 扫完：两边都说恢复了
+    scan.post("/api/agent/scan", headers=AUTH, json={"agent_id": AGENT, "kind": "none"})
+    online(scan, ready=True)
+    clock.skip(minutes=1)
+    assert [n.kind for n in monitor.run_once()] == ["recovery"]
+    assert [c["to"] for c in sent[2:]] == [ME, "wangwu@corp.netease.com"] and "已恢复" in sent[3]["title"]
+    # 离线这类不是扫码的问题，不发给持有人
+    sent.clear()
+    with db.SessionLocal() as session:
+        session.get(SendAgent, AGENT).last_seen = datetime.now(timezone.utc) - timedelta(minutes=30)
+        session.commit()
+    clock.skip(minutes=30)
+    monitor.run_once()
+    assert sent and all(c["to"] == ME for c in sent)
+
+
+def test_holder_who_is_already_a_receiver_gets_one_card(scan, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(monitor, "now", clock)
+    sent = []
+    monkeypatch.setattr(popo, "ready", lambda: True)
+    monkeypatch.setattr(popo, "send", lambda receiver, **kw: sent.append({"to": receiver, **kw}) or "m")
+    monkeypatch.setattr(settings, "monitor_receivers", ME)
+    monkeypatch.setattr(monitor, "_beats", {})
+    online(scan, ready=False)
+    me = staff(scan, "易永洁", "yiyongjie", ME)
+    scan.patch(f"/api/send/agents/{AGENT}", json={"holder_id": me})
+    upload(scan, kind="verify")
+    monitor.run_once()
+    assert [c["to"] for c in sent] == [ME]

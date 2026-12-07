@@ -5,9 +5,11 @@ import {
   editSendAgent,
   fetchSendAccounts,
   fetchSendAgents,
+  fetchStaff,
   fetchTeams,
   removeSendAgent,
   type SendAgent,
+  type Staff,
   type Team,
 } from "./api";
 import ScanDialog, { scanShort } from "./WecomScan";
@@ -54,14 +56,16 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
   const [newTeam, setNewTeam] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [scanning, setScanning] = useState<string | null>(scanFromHash);
+  const [scanning, setScanning] = useState<string | null>(null);
+  const [people, setPeople] = useState<Staff[]>([]);
 
   const load = useCallback(() => {
-    Promise.all([fetchSendAgents(), fetchSendAccounts(), fetchTeams()])
-      .then(([a, acc, t]) => {
+    Promise.all([fetchSendAgents(), fetchSendAccounts(), fetchTeams(), fetchStaff()])
+      .then(([a, acc, t, s]) => {
         setAgents(a);
         setAccounts(acc);
         setTeams(t);
+        setPeople(s.filter((x) => x.active));
       })
       .catch((e: Error) => notify(`加载失败：${e.message}`))
       .finally(() => setLoaded(true));
@@ -73,7 +77,11 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
     return () => clearInterval(timer);
   }, [load]);
 
-  const save = async (a: SendAgent, body: { account_id?: string | null; team_id?: string | null; takes_groups?: boolean }, done: string) => {
+  const save = async (
+    a: SendAgent,
+    body: { account_id?: string | null; team_id?: string | null; takes_groups?: boolean; holder_id?: string | null },
+    done: string,
+  ) => {
     setBusy(a.agent_id);
     try {
       await editSendAgent(a.agent_id, body);
@@ -130,6 +138,9 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
             主号发不了先自动换同组的号；同组都不行，会先问同事要不要改用别组的号，不会自己换。
           </p>
           <p className="sub">
+            发送电脑按登录的企业微信号的名字显示。「手机在谁手上」：这个号要扫码时（被踢下线、弹出扫码验证），泡泡除了发给告警接收人，也单独提醒他，他也能在工作台看这台的二维码、扫码。
+          </p>
+          <p className="sub">
             勾了「所在群归本组」的号（如中台运维专用的号）：它在的群，新会话分给它所属的组。这个组在群里有负责人（如按任务表绑的运维）时先给负责人，他不在线给组里在线、手上最少的人。
             几个组的这种号在同一个群时，每组各分一人一起处理，各用本组的号回复；一人点结束只是他那边结束。
           </p>
@@ -142,6 +153,7 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
               <th>发送电脑</th>
               <th>现在</th>
               <th>登录的企业微信号</th>
+              <th title="这个号要扫码时，泡泡也提醒他；他也能在工作台看这台的二维码">手机在谁手上</th>
               <th>所属组</th>
               <th title="这个号在的群，新会话分给它所属的组">所在群归本组</th>
               <th>版本</th>
@@ -153,7 +165,10 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
               const learned = a.account_source === "learned" && a.account_id;
               return (
                 <tr key={a.agent_id}>
-                  <td className="group-cell">{a.agent_id}</td>
+                  <td className="group-cell">
+                    <b>{agentLabel(a)}</b>
+                    {agentLabel(a) !== a.agent_id && <div className="muted agent-pc">{a.agent_id}</div>}
+                  </td>
                   <td>
                     <StateCell a={a} onScan={() => setScanning(a.agent_id)} />
                   </td>
@@ -181,6 +196,32 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
                         <option key={x.account_id} value={x.account_id}>
                           {x.name ?? x.account_id}
                           {x.name ? `（${x.account_id}）` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select
+                      aria-label={`${agentLabel(a)} 的手机在谁手上`}
+                      value={a.holder_id ?? ""}
+                      disabled={busy === a.agent_id}
+                      onChange={(e) => {
+                        const who = people.find((p) => p.id === e.target.value);
+                        save(
+                          a,
+                          { holder_id: e.target.value || null },
+                          who ? `${agentLabel(a)} 要扫码时也会提醒${who.name}` : `${agentLabel(a)} 要扫码时只提醒告警接收人`,
+                        );
+                      }}
+                    >
+                      <option value="">没设（只提醒告警接收人）</option>
+                      {a.holder_id && !people.some((p) => p.id === a.holder_id) && (
+                        <option value={a.holder_id}>{a.holder_name ?? "已停用的同事"}</option>
+                      )}
+                      {people.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                          {p.team ? `（${p.team.name}）` : ""}
                         </option>
                       ))}
                     </select>
@@ -271,10 +312,7 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
         <ScanDialog
           agentId={scanning}
           notify={notify}
-          onClose={() => {
-            setScanning(null);
-            if (location.hash.startsWith("#team/scan/")) history.replaceState(null, "", "#team");
-          }}
+          onClose={() => setScanning(null)}
         />
       )}
       {agents.length > 0 && (
