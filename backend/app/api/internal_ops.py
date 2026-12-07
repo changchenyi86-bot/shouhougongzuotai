@@ -24,5 +24,5 @@ def sync_status():
 
 
 @router.get('/snapshot')
-def snapshot():
-    return ops.snapshot()
+def snapshot(request: Request):
+    return ops.snapshot(request)
