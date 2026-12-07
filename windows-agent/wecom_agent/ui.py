@@ -51,6 +51,8 @@ RESULTS_CHANGES = 3  # 识字期间搜索结果变了就重认；连着变这么
 AT_POPUP_WAIT = 0.8  # 打 @ 后最多等成员列表弹出多少秒
 AT_FILTER_WAIT = 1.0  # 输入名字后最多等成员列表筛选好多少秒
 AT_CLOSE_WAIT = 0.6  # 选中成员后最多等成员列表收起多少秒
+# 回复末尾的「@」或「@名字」（后面没有空白）：光标停在这后面时企业微信会弹出 @ 成员列表，回车会被它吃掉
+TAIL_AT = re.compile(r"[@＠]([^\s@＠]*)$")
 # @ 成员列表和它外面画阴影的窗口的类名（真机 12-04 客服电脑1：DuiMenuWnd、PerryShadowWnd）。
 # 打 @ 时认到的类名也会记下来一起算
 AT_LIST_CLASSES = frozenset({"DuiMenuWnd", "PerryShadowWnd"})
@@ -2075,6 +2077,7 @@ class WeComDriver:
             self._ensure_front(rect, [(ix, iy)])  # 粘贴前确认输入框上面没有别的程序的窗口
             # 核对 1：回复确实进了输入框（而不是别处）
             kept = len(self._warnings)
+            self._at_done = []
             for attempt in range(2):
                 try:
                     if at:
@@ -2155,6 +2158,7 @@ class WeComDriver:
             if "@ 后核对没通过，按普通文字发出" not in self._notes:
                 self._notes.append("@ 后核对没通过，按普通文字发出")
         self._keys("ctrl+end")
+        self._at_done = real
         if real:
             log.info("已在企业微信里 @：%s", "、".join(real))
         if failed:
@@ -2376,11 +2380,17 @@ class WeComDriver:
         return None
 
     def _close_member_list(self, idle: dict, content: str, ix: int, iy: int) -> None:
-        """回复以 @ 结尾时（12-04 客户的群昵称就叫「@」，回复末尾是「@@」），粘贴完光标停在 @ 后面，
-        企业微信会弹出 @ 成员列表，这时按回车是在列表里选人，消息发不出去。按发送键前等一下看它弹没弹，
-        弹了先按 Esc 收起；收不起来就清空输入框，不发。
+        """回复末尾是「@」或没 @ 上的「@名字」时，光标停在它后面，企业微信会弹出（或留着）@ 成员列表，
+        这时按回车是在列表里选人，消息发不出去。按发送键前等一下看它弹没弹，弹了先按 Esc 收起；
+        收不起来就清空输入框，不发。
+
+        真机 12-04：客户的群昵称就叫「@」，回复末尾是「@@」。
+        真机 12-07：回复末尾是「@PUMPKIN」，成员列表里没认出他（群里显示备注「比心PUMPKIN @微信」），
+        名字按普通文字留在末尾，按了 5 次发送键都被列表吃掉、一条没发出。
+        末尾那个人真 @ 上了（列表已经收起）就不用等。
         """
-        if not content.endswith(("@", "＠")):
+        tail = TAIL_AT.search(content)
+        if tail is None or (tail.group(1) and tail.group(1) in self._at_done):
             return
         # 只认成员列表那几种窗口（新消息提醒等别的小窗口不管，不乱按 Esc）
         deadline = time.monotonic() + AT_POPUP_WAIT
@@ -2398,7 +2408,7 @@ class WeComDriver:
         self._close_popup(hwnds)
         if popup_box(hwnds) is not None:
             self._clear_input(ix, iy)
-            raise UIError("回复以 @ 结尾，企业微信弹出的成员列表收不起来，未发送")
+            raise UIError(f"回复末尾是「{tail.group(0)}」，企业微信弹出的成员列表收不起来，未发送")
         if "按发送键前收起了 @ 成员列表" not in self._notes:
             self._notes.append("按发送键前收起了 @ 成员列表")
 
