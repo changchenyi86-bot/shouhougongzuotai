@@ -47,10 +47,26 @@ export const isColleague = (m: Pick<Message, "from_customer" | "sender_kind">) =
 
 const COLLEAGUE = { label: "同事", title: "同事的个人微信等外部账号，按我方处理：不生成 AI 建议，说的话算作回复" };
 
-/** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信 / 同事）、时间。给了 onTag 时来源标签可以点（管理员标同事用）。 */
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** 消息旁的时间：和泡泡一样带日期、精确到秒，如「12/4 14:46:02」；不是今年的再带上年份 */
+function msgTime(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  const year = d.getFullYear() === now.getFullYear() ? "" : `${d.getFullYear()}/`;
+  return `${year}${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** 鼠标停在时间上时的完整说法：「2026年12月4日周四 14:46:02」 */
+const fullTime = (iso: string) => {
+  const d = new Date(iso);
+  const date = d.toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
+  return `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+
+/** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信 / 同事）、时间（at 是 ISO 时间）。给了 onTag 时来源标签可以点（管理员标同事用）。 */
 export function SenderLine({
-  name, kind, time, colleague, onTag, tagHint, children,
-}: { name: string; kind: SenderKind; time: string; colleague?: boolean; onTag?: () => void; tagHint?: string; children?: ReactNode }) {
+  name, kind, at, colleague, onTag, tagHint, children,
+}: { name: string; kind: SenderKind; at: string; colleague?: boolean; onTag?: () => void; tagHint?: string; children?: ReactNode }) {
   const src = colleague ? COLLEAGUE : SOURCE[kind];
   const cls = `src-tag ${colleague ? "colleague" : kind}`;
   return (
@@ -67,7 +83,7 @@ export function SenderLine({
           </span>
         )}
       </span>
-      <time>{time}</time>
+      <time dateTime={at} title={fullTime(at)}>{msgTime(at)}</time>
       {children}
     </div>
   );
