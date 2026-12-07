@@ -193,6 +193,8 @@ def test_needs_scan_alerts_right_away_with_link_to_qr(scan, monkeypatch):
     assert card["url"] == "https://help-analysis.163yun.com/#team/scan/%E5%AE%A2%E6%9C%8D%E7%94%B5%E8%84%912"
     assert card["link_text"] == "打开工作台扫码"
     assert "base64" not in str(card) and "iVBOR" not in str(card)  # 二维码图本身不进泡泡
+    # 卡片底部不写「持续 5 分钟以上才报」（12-07 用户看了以为要等 5 分钟）
+    assert "马上报" in card["footer"] and "持续" not in card["footer"]
     # 扫完：恢复通知照常，按钮回到告警页
     scan.post("/api/agent/scan", headers=AUTH, json={"agent_id": AGENT, "kind": "none"})
     online(scan, ready=True)
