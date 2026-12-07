@@ -3,11 +3,11 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from app import db, ingest
-from app.channels.dingtalk import events, media
+from app.channels.dingtalk import SELF_SINCE_KEY, events, media
 from app.channels.dingtalk.directory import directory
 from app.channels.dingtalk.dws import client, DwsError
 from app.config import settings
-from app.models import Channel, DingTalkChat, Message, SendStatus, SendTask
+from app.models import Channel, DingTalkChat, Message, SendStatus, SendTask, SyncCursor
 
 log = logging.getLogger(__name__)
 
@@ -100,15 +100,81 @@ def sync_chat(session, cid, since=None):
     if not chat:
         raise ValueError('钉钉群不存在')
     since = since or now() - timedelta(hours=settings.dingtalk_backfill_hours)
-    count = 0
-    for obj in client.list_messages(cid, since):
+    started = now()
+    # 已经收过的不再走一遍入库（回看 24 小时找撤回时，几乎全是收过的）
+    known = set(session.scalars(select(Message.external_id).where(
+        Message.channel == Channel.DINGTALK, Message.group_id == cid, Message.sent_at >= since - timedelta(minutes=5))))
+    count, listed, state = 0, set(), {}
+    for obj in client.list_messages(cid, since, state=state):
         if not any(k in obj for k in ('openConversationId', 'open_conversation_id', 'conversation_id', 'conversationId', 'cid')):
             obj = {**obj, 'conversation_id': cid}
+        mid = events.message_id(obj)
+        if mid is None:
+            state['unidentified'] = True  # 有认不出编号的消息，就说不清哪些还在列表里，这轮不找撤回
+        listed.add(mid)
+        if mid in known:
+            n = events.normalize(obj, 'history')
+            if not (n and n['recalled']):
+                continue
         count += bool(receive(session, obj, 'history'))
+    find_recalls(session, cid, since, listed, state, started)
     chat = session.get(DingTalkChat, cid)
     chat.last_synced_at, chat.last_error = now(), None
     session.commit()
     return count
+
+
+def _aware(value):
+    return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+
+def self_since(session):
+    """当前这个钉钉号是什么时候登上的（换号时记下）。消息编号可能按登录号各不相同，换号前收的消息不拿来和列表比。"""
+    row = session.get(SyncCursor, SELF_SINCE_KEY)
+    try:
+        return datetime.fromisoformat(row.value) if row and row.value else None
+    except ValueError:
+        return None
+
+
+def find_recalls(session, cid, since, listed, state, started):
+    """找出别人在钉钉里撤回了的消息，标上已撤回（和企业微信、飞书一样显示「已撤回」、不再生成 AI 建议）。
+
+    钉钉按全部群监听时收不到撤回事件；拉消息列表时，撤回了的消息被直接拿掉、没有任何标记，
+    按消息编号去取又照样能取到原文（12-07 实测）。所以拿库里这段时间的消息和列表对：库里有、列表里没有的就是撤回了。
+    只判列表确实拉全了的那一段；刚进来的消息列表里可能还没有，留到下一轮；
+    一次对不上一大批（比如换了登录号、消息编号全变了）不像是撤回，不判，只记日志。
+    """
+    missing, total, doubtful = recall_candidates(session, cid, since, listed, state, started)
+    if doubtful:
+        log.warning('钉钉群 %s 有 %d/%d 条消息在列表里找不到，不像是撤回，这次不标', cid, len(missing), total)
+        return []
+    for msg in missing:
+        recall_event(session, msg.external_id)
+    if missing:
+        log.info('钉钉群 %s 发现撤回 %d 条', cid, len(missing))
+    return [m.external_id for m in missing]
+
+
+def recall_candidates(session, cid, since, listed, state, started):
+    """库里有、列表里没有、还没标撤回的消息。返回 (这些消息, 比对范围内库里共几条, 是否对不上太多、不像撤回)。"""
+    if state.get('unidentified'):
+        return [], 0, False
+    if state.get('complete'):
+        until = started - timedelta(seconds=settings.dingtalk_recall_grace_seconds)
+    else:
+        until = state.get('last')  # 没拉全：只判到拿到的最后一条之前
+    if not until:
+        return [], 0, False
+    lower = since + timedelta(seconds=1)  # 列表按秒取，边界上那一秒不判
+    joined = self_since(session)
+    if joined:
+        lower = max(lower, joined)
+    rows = session.scalars(select(Message).where(
+        Message.channel == Channel.DINGTALK, Message.group_id == cid, Message.sent_at > lower, Message.sent_at < until)
+        .order_by(Message.sent_at)).all()
+    missing = [m for m in rows if m.recalled_at is None and m.external_id not in listed]
+    return missing, len(rows), len(missing) > max(5, len(rows) // 2)
 
 
 def discover(session):
@@ -171,14 +237,17 @@ def _sync_groups(deep):
             cid = chat.cid
             if not receive_allowed(cid, chat):
                 continue
-            last = session.scalar(select(func.max(Message.sent_at)).where(Message.channel == Channel.DINGTALK, Message.group_id == cid))
-            last = last.replace(tzinfo=timezone.utc) if last and not last.tzinfo else last
-            joined = chat.joined_at.replace(tzinfo=timezone.utc) if chat.joined_at and not chat.joined_at.tzinfo else chat.joined_at
+            last = _aware(session.scalar(select(func.max(Message.sent_at)).where(Message.channel == Channel.DINGTALK, Message.group_id == cid)))
+            joined = _aware(chat.joined_at)
             if not deep and not ((last and last >= now() - timedelta(hours=2)) or (joined and joined >= now() - timedelta(hours=1))):
                 continue
             since = (last - timedelta(minutes=2)) if last else now() - timedelta(hours=settings.dingtalk_backfill_hours)
             if deep:
-                since = max(since, now() - timedelta(hours=24))
+                # 对账回看整个能撤回的时间段，顺带找撤回
+                since = now() - timedelta(hours=settings.dingtalk_recall_window_hours)
+            elif last:
+                # 每分钟这轮：有人说话的群回看最近一段，撤回的一两分钟内就能标上
+                since = min(since, now() - timedelta(minutes=settings.dingtalk_recall_recent_minutes))
             try:
                 sync_chat(session, cid, since)
                 successes += 1

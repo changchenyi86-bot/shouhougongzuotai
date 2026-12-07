@@ -213,20 +213,33 @@ class Dws:
                                  'external': pick(x, 'isExternal', 'is_external', 'external'), 'open': bool(open_id)}
         return out
 
-    def list_messages(self, cid, since, limit=100):
+    def list_messages(self, cid, since, limit=100, state=None):
+        """从 since 往后拉群消息。传了 state（dict）就在拉完后写上 complete：是不是一直拉到了最新
+        （没有 hasMore 了）；没拉全时 last 是拿到的最后一条的时间，找撤回只能判到这里为止。
+
+        撤回了的消息列表里直接没有，还照样占一页的名额（12-07 实测：要 5 条只给 3 条），所以一页不满不代表到头了，只看 hasMore。
+        """
         current = timestamp(since)
+        complete, last = False, None
         for _ in range(20):
             obj = self.run(['chat', 'message', 'list', '--group', cid, '--time', current.astimezone(BEIJING).strftime('%Y-%m-%d %H:%M:%S'),
                             '--direction', 'newer', '--limit', str(limit), '--format', 'json'])
             rows = items(obj, 'messages')
             rows = sorted((x for x in rows if isinstance(x, dict)), key=lambda x: timestamp(pick(x, 'createTime', 'create_time')) or current)
             yield from rows
-            if not truth(field(obj, 'hasMore', 'has_more')) or not rows:
+            if rows:
+                last = timestamp(pick(rows[-1], 'createTime', 'create_time')) or last
+            if not truth(field(obj, 'hasMore', 'has_more')):
+                complete = True
+                break
+            if not rows:
                 break
             nxt = timestamp(pick(rows[-1], 'createTime', 'create_time'))
             if not nxt or nxt <= current:
                 break
             current = nxt
+        if state is not None:
+            state.update(complete=complete, last=last)
 
     def send_text(self, cid, text, at_ids, key):
         args = ['chat', 'message', 'send', '--conversation-id', cid, '--content', text, '--idempotency-key', key, '--ai-tag=false']

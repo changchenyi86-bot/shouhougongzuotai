@@ -20,9 +20,13 @@ class FakeDws:
     def __init__(self):
         self.groups = [{'cid': 'c1', 'name': '客户群', 'external': True, 'member_count': 4}]
         self.history = {}; self.calls = []; self.fail = None; self.recall_fail = None; self.pending = False
+        self.listed = []; self.complete = True; self.last = None
     def my_groups(self): return self.groups
     def members(self, cid): return {'customer': {'name': '王工', 'corp_id': 'client'}, 'internal': {'name': '同事', 'corp_id': 'ours'}}
-    def list_messages(self, cid, since): return iter(self.history.get(cid, []))
+    def list_messages(self, cid, since, state=None):
+        self.listed.append((cid, since))
+        yield from self.history.get(cid, [])
+        if state is not None: state.update(complete=self.complete, last=self.last)
     def send_text(self, cid, text, ids, key): return self._send('text', cid, text, ids, key)
     def send_file(self, cid, path, key): return self._send('file', cid, path.name, [], key)
     def _send(self, kind, cid, text, ids, key):
@@ -50,7 +54,9 @@ def ding(client, monkeypatch, tmp_path):
     monkeypatch.setattr(listener, '_last_auth_check', None)
     save_self({'open_dingtalk_id': 'self', 'user_name': '小易', 'corp_id': 'ours'})
     with db.SessionLocal() as s:
-        s.add(DingTalkChat(cid='c1', name='客户群', external=True, in_group=True, joined_at=datetime.now(timezone.utc))); s.commit()
+        s.add(DingTalkChat(cid='c1', name='客户群', external=True, in_group=True, joined_at=datetime.now(timezone.utc)))
+        s.get(SyncCursor, 'dingtalk_self_since').value = '2026-01-01T00:00:00+00:00'  # 这个号早就登着
+        s.commit()
     return fake
 
 
@@ -494,7 +500,7 @@ def test_poll_only_active_and_group_errors(ding, monkeypatch):
         s.add(DingTalkChat(cid='old', name='旧群', external=True, in_group=True, joined_at=now - timedelta(days=1)))
         s.add(DingTalkChat(cid='bad', name='故障群', external=True, in_group=True, joined_at=now))
         s.commit()
-    def history(cid, since):
+    def history(cid, since, state=None):
         calls.append(cid)
         if cid == 'bad':
             raise DwsError('钉钉命令失败')
@@ -782,3 +788,118 @@ def test_edit_sent_message(ding, client):
         task.quote_mode, task.recall_status = None, 'recalled'; s.commit()
     r = client.post(f'/api/send-tasks/{tid}/edit', json={'content': '再改'})
     assert r.status_code == 409 and '撤回' in r.json()['detail']
+
+
+def _ago(minutes):
+    return int((datetime.now(timezone.utc).timestamp() - minutes * 60) * 1000)
+
+
+def _recalled(s, mid):
+    return s.scalar(select(Message).where(Message.external_id == mid)).recalled_at is not None
+
+
+def test_recall_found_when_missing_from_list(ding):
+    """钉钉消息列表直接拿掉撤回了的消息：库里有、列表里没有的标已撤回，不再生成建议；刚进来的不判。"""
+    from datetime import timedelta
+    with db.SessionLocal() as s:
+        for mid, minutes, sender in (('keep', 10, 'self'), ('gone', 9, 'customer')):
+            assert sync.receive(s, event(mid, sender=sender, create_time=_ago(minutes)))
+        gone = s.scalar(select(Message).where(Message.external_id == 'gone'))
+        assert s.scalar(select(Suggestion).where(Suggestion.message_id == gone.id))
+        ding.history['c1'] = [event('keep', sender='self', create_time=_ago(10))]
+        sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30))
+        assert not _recalled(s, 'keep') and _recalled(s, 'gone')
+        sug = s.scalar(select(Suggestion).where(Suggestion.message_id == gone.id))
+        s.refresh(sug)
+        assert sug.status == SuggestionStatus.DISMISSED and sug.auto_dismissed  # 撤回了：不再留在待回复
+        # 刚进来的消息列表里可能还没有：这轮不判
+        assert sync.receive(s, event('fresh', sender='internal', create_time=_ago(0.2)))
+        sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30))
+        assert not _recalled(s, 'fresh')
+
+
+def test_recall_only_judged_where_list_complete(ding):
+    from datetime import timedelta
+    with db.SessionLocal() as s:
+        for mid, minutes in (('a', 20), ('b', 15), ('c', 5)):
+            sync.receive(s, event(mid, create_time=_ago(minutes)))
+        since = datetime.now(timezone.utc) - timedelta(minutes=30)
+        # 没拉全（还有下一页没拿到）：只判到拿到的最后一条之前
+        ding.history['c1'] = [event('b', create_time=_ago(15))]
+        ding.complete, ding.last = False, datetime.now(timezone.utc) - timedelta(minutes=15)
+        sync.sync_chat(s, 'c1', since)
+        assert _recalled(s, 'a') and not _recalled(s, 'b') and not _recalled(s, 'c')
+        # 一页都没拿到又没拉全：什么都不判
+        ding.history['c1'], ding.last = [], None
+        sync.sync_chat(s, 'c1', since)
+        assert not _recalled(s, 'c')
+
+
+def test_recall_skips_mass_mismatch_and_before_account_switch(ding):
+    from datetime import timedelta
+    with db.SessionLocal() as s:
+        for i in range(8):
+            sync.receive(s, event(f'm{i}', create_time=_ago(20 - i)))
+        ding.history['c1'] = []
+        sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30))
+        assert not any(_recalled(s, f'm{i}') for i in range(8))  # 一下对不上 8 条：不像撤回，不标
+        # 换了登录号：之前收的消息不拿来比
+        save_self({'open_dingtalk_id': 'new-account', 'user_name': '小易', 'corp_id': 'ours'})
+        sync.receive(s, event('after', create_time=_ago(-0.1)))
+        s.get(SyncCursor, 'dingtalk_self_since').value = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        s.commit()
+        ding.history['c1'] = [event(f'm{i}', create_time=_ago(20 - i)) for i in range(7)]
+        sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30))
+        assert not _recalled(s, 'm7')
+        save_self({'open_dingtalk_id': 'new-account', 'user_name': '小易', 'corp_id': 'ours'})  # 同一个号再存：时间不动
+        assert s.get(SyncCursor, 'dingtalk_self_since').value < datetime.now(timezone.utc).isoformat()
+
+
+def test_poll_and_reconcile_look_back_for_recalls(ding):
+    from datetime import timedelta
+    with db.SessionLocal() as s:
+        sync.receive(s, event('m1', create_time=_ago(1)))
+    sync.poll()
+    _, since = ding.listed[-1]
+    assert abs((datetime.now(timezone.utc) - since).total_seconds() - 30 * 60) < 60  # 有人说话的群每分钟回看 30 分钟
+    sync._sync_groups(True)
+    _, since = ding.listed[-1]
+    assert abs((datetime.now(timezone.utc) - since).total_seconds() - 24 * 3600) < 60  # 对账回看 24 小时
+
+
+def test_dws_list_reports_whether_complete():
+    pages = [{'messages': [{'createTime': 1700000001000}], 'hasMore': True}, {'messages': [], 'hasMore': True}]
+    def runner(cmd, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'result': pages.pop(0)}), stderr='')
+    state = {}
+    assert len(list(Dws(runner).list_messages('c', datetime.fromtimestamp(1700000000, timezone.utc), state=state))) == 1
+    assert state['complete'] is False and state['last'] == datetime.fromtimestamp(1700000001, timezone.utc)
+    pages = [{'messages': [{'createTime': 1700000001000}], 'hasMore': False}]
+    state = {}
+    list(Dws(runner).list_messages('c', datetime.fromtimestamp(1700000000, timezone.utc), state=state))
+    assert state['complete'] is True
+
+
+def test_recall_check_cli_lists_without_marking(ding, capsys):
+    from app.channels.dingtalk import recall_check
+    with db.SessionLocal() as s:
+        sync.receive(s, event('keep', sender='self', create_time=_ago(10)))
+        sync.receive(s, event('gone', create_time=_ago(9)))
+    ding.history['c1'] = [event('keep', sender='self', create_time=_ago(10))]
+    recall_check.main(['--hours', '1'])
+    out = capsys.readouterr().out
+    assert '客户群' in out and '列表里没有的 1 条' in out and '如何处理' in out
+    with db.SessionLocal() as s:
+        assert not _recalled(s, 'gone')
+    recall_check.main(['--hours', '1', '--apply'])
+    with db.SessionLocal() as s:
+        assert _recalled(s, 'gone')
+
+
+def test_recall_not_judged_when_list_has_unidentified_rows(ding):
+    from datetime import timedelta
+    with db.SessionLocal() as s:
+        sync.receive(s, event('gone', create_time=_ago(9)))
+        ding.history['c1'] = [{'createTime': _ago(8), 'content': '没有编号'}]
+        sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30))
+        assert not _recalled(s, 'gone')
