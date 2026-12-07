@@ -490,6 +490,19 @@ def test_pick_loose_when_nothing_matches_exactly():
     assert pick(["张三丰@微信", "张三@微信"], Mention("张三", "wechat")) == (1, "")
 
 
+def test_pick_colleague_shown_with_alias_in_brackets():
+    # 12-07 真机：@平台-小帆 时成员列表里这一行是「平台-小帆(平台-小帆)」，原来认不出
+    from wecom_agent.mention import Mention, pick
+
+    m = Mention("平台-小帆", "internal")
+    assert pick(["平台-小帆(平台-小帆)", "@平台-小帆"], m) == (0, "")
+    assert pick(["张三（Zhang San）@微信"], Mention("张三", "wechat")) == (0, "")
+    # 括号里的不是别名、名字本身不一样的照旧不认
+    assert pick(["平台-小帆2(平台-小帆)"], m)[0] is None
+    # 两个同名（括号里别名不同）分不清
+    assert pick(["张三(a)", "张三(b)"], Mention("张三", "internal"))[0] is None
+
+
 def test_pick_by_alias_from_workbench():
     from wecom_agent.mention import Mention, pick
 
