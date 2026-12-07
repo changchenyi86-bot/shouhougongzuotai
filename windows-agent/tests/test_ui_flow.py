@@ -338,7 +338,13 @@ class FakeChat:
             y = 150 + index * 70
             if message["kind"] == "图片" or not self.visible(message):
                 continue
-            for i, text in enumerate(message["value"].split("\n")):
+            if message["kind"] == "时间":  # 时间分隔线：在聊天区正中
+                line = OcrLine(message["value"], 620, y, 680, y + 18)
+                if box[0] <= line.center[0] <= box[2] and box[1] <= line.center[1] <= box[3]:
+                    rows.append(line)
+                continue
+            # shown：企业微信里显示的样子和存档原话不一样时（如「@名字(名字)」），按显示的识字
+            for i, text in enumerate(message.get("shown", message["value"]).split("\n")):
                 line = OcrLine(text, x0, y + i * 22, x1, y + i * 22 + 18)
                 if box[0] <= line.center[0] <= box[2] and box[1] <= line.center[1] <= box[3]:
                     rows.append(line)
@@ -410,7 +416,7 @@ class FakeChat:
             if self.quote_delay:
                 self.quote_delay -= 1
                 return []
-            lines = [OcrLine(q["value"], 320, 640, 600, 660)]
+            lines = [OcrLine(q.get("shown", q["value"]).replace("\n", ""), 320, 640, 600, 660)]
             text = self.inputs.get(self.current, "")
             if isinstance(text, str) and text.startswith("@"):
                 lines.append(OcrLine(text.split(self.at_space)[0], 320, 680, 400, 700))
@@ -686,6 +692,83 @@ def test_scrolls_down_only_as_far_as_last_time(chat, monkeypatch):
     downs.clear()
     assert recall_messages(chat, [{"kind": "文字", "value": "要撤回的这条"}], "要撤回的这条").ok
     assert len(downs) == 3 * 19 + 5
+
+
+ZHONGLIANG = "@BI-小易-紧急热线0571-22930369 @网易-唐伊杰 老师，帮忙看一下，这个用户后台给她设置了权限，但是登录还是显示无权限，项目列表也点不动，麻烦帮忙看一下怎么回事"
+ZHONGLIANG_SHOWN = ("@BI-小易-紧急热线0571-22930369(BI-小易-紧急热线0571-22930369) @网易-唐伊杰 老师，帮忙看一\n"
+                    "下，这个用户后台给她设置了权限，但是登录还是显示无权限，项目列表也点不动，麻烦帮忙看一下怎么回\n事")
+
+
+def test_quote_message_shown_with_at_alias(chat):
+    # 真机 12-07 中粮信托：企业微信把 @群主 显示成「@名字(名字)」，存档原话里没有括号；第 1 屏就有这条却没认出、翻满 20 屏
+    chat.messages[G2] = [{"kind": "文字", "value": ZHONGLIANG, "shown": ZHONGLIANG_SHOWN, "own": False, "sender": "董沁",
+                          "wide": True}]
+    r = chat.driver.send(G2, "给个远程吧", quote=quote_of(ZHONGLIANG, sender="董沁"))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+
+
+def far_quote(chat, monkeypatch, messages, sent_at="2026-12-07T14:32:10"):
+    """引用一条聊天里认不出来的消息（只看翻到哪一屏停下）。返回 (结果, 往上滚了几格, 日志)。"""
+    import logging
+    from datetime import datetime
+    monkeypatch.setattr(ui, "_now", lambda: datetime(2026, 12, 7, 14, 34))
+    up = []
+    monkeypatch.setattr(chat.driver.gui, "scroll", lambda amount: (up.append(amount) if amount > 0 else None,
+                                                                   chat.scroll(amount)))
+    chat.messages[G2] = messages
+    handler = logging.getLogger("wecom_agent")
+    records = []
+    catcher = logging.Handler()
+    catcher.emit = lambda record: records.append(record.getMessage())
+    handler.addHandler(catcher)
+    old_level = handler.level
+    handler.setLevel(logging.INFO)
+    try:
+        r = chat.driver.send(G2, "给个远程吧", quote=quote_of("这条在聊天里认不出来", sender="董沁", sent_at=sent_at))
+    finally:
+        handler.removeHandler(catcher)
+        handler.setLevel(old_level)
+    return r, len(up), "\n".join(records)
+
+
+def test_stops_at_older_time_separator(chat, monkeypatch):
+    # 要找的消息 14:32:10 发的：往上翻到第 3 屏看到「14:20」分隔线，再往上都是更早的消息，不再翻满 20 屏
+    messages = [{"kind": "时间", "value": "14:32", "dist": 300},  # 和要找的同一分钟：不算
+                {"kind": "时间", "value": "14:20", "dist": 1500}]
+    r, up, log = far_quote(chat, monkeypatch, messages)
+    assert r.ok and r.quote_mode == "text" and "没找到" in r.warning
+    assert up == 2 * 3 and "第 3 屏有时间分隔线「14:20」" in log
+
+
+@pytest.mark.parametrize("label", ["昨天 18:05", "星期五 09:05", "11月20日 15:00"])
+def test_stops_at_earlier_day_separator(chat, monkeypatch, label):
+    r, up, log = far_quote(chat, monkeypatch, [{"kind": "时间", "value": label, "dist": 300}])
+    assert r.quote_mode == "text" and up == 0 and f"「{label}」" in log
+
+
+def test_time_in_customer_bubble_is_not_a_separator(chat, monkeypatch):
+    # 客户在消息里只说了个「14:00」（气泡在左边）：不是分隔线，照常往上翻
+    r, up, log = far_quote(chat, monkeypatch, [{"kind": "文字", "value": "14:00", "own": False, "sender": "李四",
+                                                 "dist": 300}])
+    assert r.quote_mode == "text" and up == 3 * 19 and "时间分隔线" not in log
+
+
+def test_no_sent_at_keeps_paging(chat, monkeypatch):
+    # 旧工作台没给原消息时间：照常翻满
+    r, up, _ = far_quote(chat, monkeypatch, [{"kind": "时间", "value": "14:20", "dist": 300}], sent_at=None)
+    assert r.quote_mode == "text" and up == 3 * 19
+
+
+def test_recall_stops_at_older_separator(chat, monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(ui, "_now", lambda: datetime(2026, 12, 7, 14, 34))
+    up = []
+    monkeypatch.setattr(chat.driver.gui, "scroll", lambda amount: (up.append(amount) if amount > 0 else None,
+                                                                   chat.scroll(amount)))
+    chat.messages["某客户-有数项目群"] = [{"kind": "时间", "value": "14:20", "dist": 300}]
+    chat.driver._locate_image = chat.locate_image
+    result = chat.driver.recall("某客户-有数项目群", "找不到这条", None, None, "2026-12-07T14:33:00")
+    assert not result.ok and result.reason == "not_found" and not up
 
 
 def test_recall_far_message(chat):

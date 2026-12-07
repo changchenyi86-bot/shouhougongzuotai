@@ -335,6 +335,41 @@ def test_recall_matching_text_blocks():
     assert find_text_block([OcrLine("@张三你好", 1, 1, 20, 20)], "@张三 你好")
 
 
+def test_at_alias_folded_for_matching():
+    # 企业微信把 @群主 显示成「@名字(名字)」，存档原话没有括号：不去括号相似度只有 0.7 左右，认不出
+    from wecom_agent.matching import drop_at_alias, find_text_block, message_text, quote_target
+    from wecom_agent.ui import OcrLine
+
+    content = ("@BI-小易-紧急热线0571-22930369 @网易-唐伊杰 老师，帮忙看一下，这个用户后台给她设置了权限，"
+               "但是登录还是显示无权限，项目列表也点不动，麻烦帮忙看一下怎么回事")
+    lines = [OcrLine("@BI-小易-紧急热线0571-22930369(BI-小易-紧急热线0571-22930369) @网易-唐伊杰 老师，帮忙看一", 10, 100, 700, 120),
+             OcrLine("下，这个用户后台给她设置了权限，但是登录还是显示无权限，项目列表也点不动，麻烦帮忙看一下怎么回", 10, 124, 700, 144),
+             OcrLine("事", 10, 148, 30, 168)]
+    target = quote_target(content)
+    assert find_text_block(lines, target) is None
+    assert find_text_block(lines, target, fold=drop_at_alias) == (10, 100, 700, 168)
+    assert drop_at_alias(message_text("@张三(张三) 你好(测试)")) == "@张三你好(测试)"
+    assert drop_at_alias(message_text("你好(测试)")) == "你好(测试)"  # 不是跟在 @名字 后面的括号不动
+
+
+def test_separator_time():
+    from datetime import datetime
+    from wecom_agent.matching import separator_time
+
+    now = datetime(2026, 12, 7, 14, 40)  # 星期一
+    cases = {"14:32": datetime(2026, 12, 7, 14, 32), "昨天 14:32": datetime(2026, 12, 6, 14, 32),
+             "昨天14:32": datetime(2026, 12, 6, 14, 32), "星期五 09:05": datetime(2026, 12, 4, 9, 5),
+             "周五 9:05": datetime(2026, 12, 4, 9, 5), "星期一 10:00": datetime(2026, 11, 30, 10, 0),
+             "11月20日 15:00": datetime(2026, 11, 20, 15, 0), "2025年11月20日 15:00": datetime(2025, 11, 20, 15, 0),
+             "12月25日 10:00": datetime(2025, 12, 25, 10, 0), "下午3:05": datetime(2026, 12, 7, 15, 5),
+             "11/2 15:00": datetime(2026, 11, 2, 15, 0), "11/2115:00": datetime(2026, 11, 21, 15, 0),
+             "１４：３２": datetime(2026, 12, 7, 14, 32)}
+    for text, when in cases.items():
+        assert separator_time(text, now) == when, text
+    for text in ["折线图14:32", "14:32到", "12月32日 10:00", "25:00", "14:3", "", "董沁"]:
+        assert separator_time(text, now) is None, text
+
+
 def test_recall_matching_file_name():
     from wecom_agent.matching import find_file_name
     from wecom_agent.ui import OcrLine
@@ -537,7 +572,8 @@ def test_quote_parsed_downloaded_passed_and_mode_reported(monkeypatch):
     srv = Server(ServerConfig())
     monkeypatch.setattr(srv, "_post", lambda path, data, timeout=None: body)
     task, _ = srv.claim()
-    assert task.quote == Quote("张三", "image", "", "「张三：[图片]」\n- -\n", None, task.quote.attachment, False)
+    assert task.quote == Quote("张三", "image", "", "「张三：[图片]」\n- -\n", None, task.quote.attachment, False,
+                               sent_at="2026-12-03T10:00:00+00:00")
     assert task.quote.attachment.filename == "截图.png"
 
     server, driver = FakeServer(), FakeDriver([SendResult(True, quote_mode="native")])

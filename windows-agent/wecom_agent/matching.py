@@ -4,6 +4,7 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 from dataclasses import dataclass
+from datetime import date, datetime, time as clock, timedelta
 
 # 群名后面的人数，如「某客户项目群(23)」
 _COUNT = r"\((\d{1,5})\)"
@@ -178,12 +179,26 @@ def _visual_rows(lines):
     return [sorted(row, key=lambda ln: ln.x0) for row in rows]
 
 
-def find_text_block(lines, content: str, *, reach_right: float | None = None):
+_AT_ALIAS = re.compile(r"(@[^@()]{1,40}?)\([^()]{1,40}\)")
+
+
+def drop_at_alias(text: str) -> str:
+    """去掉「@名字(别名)」里的括号那段（用在 message_text 处理过的字上）。
+
+    真机 12-07 中粮信托群：企业微信把消息里的 @群主 显示成「@BI-小易-紧急热线…(BI-小易-紧急热线…)」，
+    会话存档原话里没有括号，多出来 25 个字，引用时比对过不了。只用来比对、两边都去：名字本身带括号时两边一样去掉。
+    """
+    return _AT_ALIAS.sub(r"\1", text)
+
+
+def find_text_block(lines, content: str, *, reach_right: float | None = None, fold=None):
     """找相邻识字行组成的消息，返回最下面匹配块的屏幕范围。
 
     reach_right：只认最右边伸到这个横坐标以右的块（自己发的消息靠右，长消息会占满宽度）。
+    fold：比对前两边都再这样处理一下（如 drop_at_alias）。
     """
-    target = message_text(content)
+    fold = fold or (lambda text: text)
+    target = fold(message_text(content))
     if not target:
         return None
     rows = _visual_rows(lines)
@@ -199,7 +214,7 @@ def find_text_block(lines, content: str, *, reach_right: float | None = None):
                     break
             block.append(row)
             items = [item for r in block for item in r]
-            text = message_text("".join(item.text for item in items))
+            text = fold(message_text("".join(item.text for item in items)))
             if (text == target if len(target) <= 3 else SequenceMatcher(None, text, target).ratio() >= 0.8):
                 box = (min(x.x0 for x in items), min(x.y0 for x in items),
                        max(x.x1 for x in items), max(x.y1 for x in items))
@@ -211,6 +226,50 @@ def find_text_block(lines, content: str, *, reach_right: float | None = None):
 
 
 QUOTE_HEAD = 60  # 找要引用的长消息时只比开头这么多字（太长的消息一屏放不下）
+
+_SEPARATOR = re.compile(
+    r"(?:(?P<y>\d{4})年)?"
+    r"(?:(?P<mo>\d{1,2})月(?P<d>\d{1,2})日"
+    r"|(?P<y2>\d{4})[/-](?P<mo2>\d{1,2})[/-](?P<d2>\d{1,2}?)"
+    r"|(?P<mo3>\d{1,2})[/-](?P<d3>\d{1,2}?)"
+    r"|(?P<rel>昨天|前天)"
+    r"|(?:星期|周)(?P<wd>[一二三四五六日天]))?"
+    r"\s*(?P<ap>凌晨|早上|上午|中午|下午|晚上)?\s*"
+    r"(?P<h>[01]\d|2[0-3]|\d):(?P<mi>[0-5]\d)")
+_WEEKDAY = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+
+
+def separator_time(text: str, now: datetime) -> datetime | None:
+    """聊天里时间分隔线（「14:32」「昨天 14:32」「星期五 09:05」「11月20日 15:00」「2025年11月20日 15:00」）
+    表示的本机时间；不是这种整行只有时间的字返回 None。now：现在的本机时间（算「昨天」「星期五」是哪天）。"""
+    raw = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or "")).strip()
+    m = _SEPARATOR.fullmatch(raw)
+    if not m:
+        return None
+    g = m.groupdict()
+    today = now.date()
+    try:
+        if g["rel"]:
+            day = today - timedelta(days=1 if g["rel"] == "昨天" else 2)
+        elif g["wd"]:
+            day = today - timedelta(days=(today.weekday() - _WEEKDAY[g["wd"]]) % 7 or 7)
+        elif g["y2"]:
+            day = date(int(g["y2"]), int(g["mo2"]), int(g["d2"]))
+        elif g["mo"] or g["mo3"]:
+            month, dom = (int(g["mo"]), int(g["d"])) if g["mo"] else (int(g["mo3"]), int(g["d3"]))
+            day = date(int(g["y"]) if g["y"] else today.year, month, dom)
+            if not g["y"] and day > today:  # 没写年份、月日比今天还晚：是去年的
+                day = date(today.year - 1, month, dom)
+        else:
+            day = today
+    except ValueError:  # 不存在的日期（识字认错）
+        return None
+    hour = int(g["h"])
+    if g["ap"] in ("下午", "晚上") and hour < 12 or g["ap"] == "中午" and hour < 11:
+        hour += 12
+    if hour > 23:
+        return None
+    return datetime.combine(day, clock(hour, int(g["mi"])))
 
 
 def quote_target(content: str) -> str:
