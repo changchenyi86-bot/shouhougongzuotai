@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 _SPACES = re.compile(r"[  -​  　]")
 # 成员列表里外部联系人名字后面的来源标签，如「张三@微信」「李四@某某公司」
 _SOURCE_TAG = re.compile(r"^\s*[@＠]\s*(\S.*)$")
+# 名字后面括号里的别名：企业微信对设了别名的同事显示成「名字(别名)」（12-07 真机：「平台-小帆(平台-小帆)」）
+_ALIAS_NOTE = re.compile(r"^\s*[(（][^()（）]*[)）]")
 _DASHES = str.maketrans({c: "-" for c in "‐‑‒–—―−ー一"})
 QUERY_MAX = 12  # 打 @ 后最多再输入多少个字来筛选成员
 
@@ -82,12 +84,12 @@ class Candidate:
 
 
 def candidate(text: str, name: str) -> Candidate | None:
-    """成员列表里识别出的一行是不是这个人（允许后面带来源标签）。不做模糊匹配。"""
+    """成员列表里识别出的一行是不是这个人（允许后面带括号里的别名、来源标签）。不做模糊匹配。"""
     raw = text.strip()
     for exact, a, b in ((True, raw, name.strip()), (False, _norm(raw), _norm(name))):
         if not b or not a.startswith(b):
             continue
-        rest = a[len(b):]
+        rest = _ALIAS_NOTE.sub("", a[len(b):], count=1)
         if not rest.strip():
             return Candidate(raw, None, exact)
         tag = _SOURCE_TAG.match(rest)

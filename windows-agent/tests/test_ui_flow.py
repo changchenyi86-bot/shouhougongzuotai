@@ -1687,6 +1687,14 @@ def test_mention_tolerates_misread_rare_characters(chat, monkeypatch, name, wron
     assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, f"@{name} 您好")]
 
 
+def test_colleague_with_alias_in_brackets_is_mentioned(chat):
+    chat.members = ["平台-小帆(平台-小帆)", "李四"]
+    chat.at_insert = "平台-小帆"
+    r = chat.driver.send(G, "@平台-小帆 帮忙看下", mentions=[at("平台-小帆", "internal")])
+    assert r.ok and r.warning is None, r.warning
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@平台-小帆 帮忙看下")]
+
+
 def test_short_name_misread_is_not_guessed(chat, monkeypatch):
     # 两个字的名字认错一个字就不猜：可能是另一个人
     chat.members = ["李龙@微信"]
