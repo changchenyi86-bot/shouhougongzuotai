@@ -2255,7 +2255,8 @@ p.sub.pad { padding: 10px 2px 0; margin: 0; }
 }
 .reflow-tip button:hover:not(:disabled) { background: var(--hover); }
 .reflow-tip button.primary { background: var(--primary-bg); border-color: transparent; color: var(--on-accent); }
-.reflow-tip button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+/* 彩色按钮悬停要把底色写回来：上面通用的悬停规则优先级更高，会把底换成浅灰、白字就看不见了 */
+.reflow-tip button.primary:hover:not(:disabled) { background: var(--primary-bg); filter: brightness(1.08); }
 .reflow-tip button.plain { border-color: transparent; background: transparent; color: var(--text-2); }
 
 /* ============ 知识库页 ============ */
@@ -2398,9 +2399,11 @@ table.kn-table td.muted { white-space: nowrap; }
 }
 .cand-foot button:hover:not(:disabled) { background: var(--hover); }
 .cand-foot button.primary { background: var(--primary-bg); border-color: transparent; color: var(--on-accent); }
-.cand-foot button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+/* 彩色按钮悬停要把底色写回来：上面通用的悬停规则优先级更高，会把底换成浅灰、白字就看不见了 */
+.cand-foot button.primary:hover:not(:disabled) { background: var(--primary-bg); filter: brightness(1.08); }
 .cand-foot button.plain { border-color: transparent; background: transparent; color: var(--text-2); }
 .cand-foot button.danger { background: var(--danger); border-color: transparent; color: #fff; }
+.cand-foot button.danger:hover:not(:disabled) { background: var(--danger); filter: brightness(1.08); }
 .cand-note { flex: 1; min-width: 180px; max-width: 360px; height: 32px; padding: 0 10px; font-size: 13px; }
 .cand-by { font-size: 12.5px; color: var(--text-3); }
 .cand-sync { font-size: 12.5px; color: var(--warn); }
@@ -2687,6 +2690,7 @@ nav a { text-decoration: none; }
 .cust-card .mini { height: 24px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--panel); font-size: 12px; color: var(--text); cursor: pointer; }
 .cust-card .mini:hover:not(:disabled) { background: var(--hover); }
 .cust-card .mini.primary { background: var(--primary-bg); color: var(--on-accent); border-color: transparent; }
+.cust-card .mini.primary:hover:not(:disabled) { background: var(--primary-bg); filter: brightness(1.08); }
 .cust-card .mini:disabled { opacity: .5; cursor: default; }
 .cust-card .cc-pick { margin-top: 6px; }
 .cust-card .cc-pick-foot { display: flex; gap: 4px; margin-top: 4px; }
