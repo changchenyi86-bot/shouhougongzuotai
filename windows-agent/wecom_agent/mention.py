@@ -6,7 +6,7 @@
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # 企业微信 @ 完一个人后，常在名字后面跟一个特殊空格；比较输入框内容时把这些都当成普通空格
 _SPACES = re.compile(r"[  -​  　]")
@@ -21,6 +21,17 @@ class Mention:
     name: str  # 群里显示的名字（群昵称优先），和企业微信 @ 列表里的一致
     kind: str = ""  # internal 本企业员工 / wechat 微信用户 / wecom 其他企业的企业微信用户
     user_id: str = ""
+    # 同一个人在 @ 列表里可能显示的别的名字：这台电脑登录的号给他设的备注、他的微信名（工作台给的）。
+    # 12-07 「平台-小数」号把 PUMPKIN 备注成「比心PUMPKIN」，列表里按备注显示，只认 PUMPKIN 就认不出
+    aliases: list[str] = field(default_factory=list)
+
+    @property
+    def names(self) -> list[str]:
+        out = [self.name]
+        for alias in self.aliases:
+            if alias and alias.strip() and alias not in out:
+                out.append(alias)
+        return out
 
 
 def split(content: str, mentions: list[Mention]) -> tuple[list[str | Mention], list[Mention]]:
@@ -95,15 +106,89 @@ def _tag_fits(tag: str | None, kind: str) -> bool:
     return True
 
 
+# 识字常把这些认混（12-07 云端复现：「sln」认成「sIn」）：比较时当成同一个
+_LOOKALIKE = str.maketrans({"i": "l", "1": "l", "|": "l", "丨": "l", "0": "o"})
+
+
+def _fold(text: str) -> str:
+    return _norm(text).translate(_LOOKALIKE)
+
+
+def _distance(a: str, b: str) -> int:
+    """两段字差几个字（增、删、换各算一个）。"""
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _allowed(name: str) -> int:
+    """名字认错几个字以内还算他：两个字以内的一个都不能错，再长的大约每 2.5 个字容一个，最多 3 个。"""
+    n = len(name)
+    return 0 if n <= 2 else min(3, max(1, int(n * 0.4)))
+
+
+def _split_tag(text: str) -> tuple[str, str | None]:
+    """成员列表一行拆成名字和来源标签（最后一个 @ 后面的「微信」「某某公司」）。"""
+    raw = text.strip()
+    at = max(raw.rfind("@"), raw.rfind("＠"))
+    if at <= 0:
+        return raw, None
+    return raw[:at].strip(), raw[at + 1:].strip() or None
+
+
+def loose(text: str, name: str) -> str | None:
+    """名字逐字对不上时，这一行像不像他。像就返回怎么认的，不像返回 None。
+
+    - 名字认错了一两个字：生僻字、繁体字识字常认错或漏掉（12-07 云端复现：雒浩东→浩东、偲→德、嶷→疑、
+      魚→鱼、貓→猫），大小写 I/l、数字 0/字母 o 也常认混；
+    - 列表里显示的是备注名，备注里带着他的名字（「比心PUMPKIN」）。
+    """
+    base, tag = _split_tag(text)
+    a, b = _fold(base), _fold(name)
+    if not a or not b or base.startswith(("@", "＠")):
+        return None
+    if a == b:
+        return "识字认混了大小写或形近的字母"
+    # 备注只有外部联系人有，成员列表里他那一行后面带来源标签（「@微信」）；不带标签的行可能是聊天区里的字
+    if tag is not None and len(b) >= 2 and b in a:
+        return "列表里的名字带着他的名字（多半是备注名）"
+    if _allowed(b) and abs(len(a) - len(b)) <= _allowed(b) and _distance(a, b) <= _allowed(b):
+        return "识字认错了个别字"
+    return None
+
+
 def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
-    """在成员列表识别出的各行里找要 @ 的人。返回 (第几行, 说明)；找不到或分不清时第几行为 None。
+    """在成员列表识别出的各行里找要 @ 的人。返回 (第几行, 说明)。
+
+    找到时说明一般为空；是按相近的字认出来的，说明里写怎么认的。找不到或分不清时第几行为 None，说明写原因。
 
     1. 只看名字和要 @ 的人一样的行（可以带来源标签）；逐字相同的优先，没有才看只差全角半角、横线、空格的。
+       名字以外还认工作台给的他的别的名字（这个号给他设的备注、他的微信名）。
     2. 同名的不止一个时，按来源（员工没有标签、微信用户带「@微信」、其他企业带公司名）再筛一次。
     3. 还剩不止一个，就分不清是哪一个，不选。
+    4. 一个逐字对得上的都没有时，再找「像他」的行（识字认错个别字、备注名里带着他的名字，见 loose），
+       来源也要对得上，并且只有一行像才选。列表已经被企业微信按打进去的名字筛过；万一点错了人，
+       企业微信插进输入框的名字和回复对不上，发送前整段核对会退回普通文字，不会 @ 错人。
     """
-    found = [(i, c) for i, t in enumerate(texts) if (c := candidate(t, m.name))]
+    names = m.names
+    found = []
+    for i, t in enumerate(texts):
+        c = next((c for n in names if (c := candidate(t, n))), None)
+        if c:
+            found.append((i, c))
     if not found:
+        close = [(i, how) for i, t in enumerate(texts)
+                 if (how := next((h for n in names if (h := loose(t, n))), None))
+                 and (not m.kind or _tag_fits(_split_tag(t)[1], m.kind))]
+        if len(close) == 1:
+            i, how = close[0]
+            return i, f"按相近的字认的「{texts[i].strip()}」：{how}"
+        if len(close) > 1:
+            return None, f"成员列表里有 {len(close)} 个和「{m.name}」相近的名字，分不清是哪一个"
         return None, f"成员列表里没有找到「{m.name}」"
     exact = [(i, c) for i, c in found if c.exact]
     found = exact or found
