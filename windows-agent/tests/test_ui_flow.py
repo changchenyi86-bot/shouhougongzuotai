@@ -58,6 +58,9 @@ class FakeChat:
         # 接下来几次粘贴被企业微信右边的网页侧边栏拿走（真机 12-07 单聊：侧边栏加载完把键盘拿走了）
         self.sidebar_steals = 0
         self.sidebar_text: list[str] = []
+        # 真机 12-07：引用别人的消息后输入框开头有自动加的「@名字」，点一下输入框光标跑到它前面
+        self.click_caret_home = False
+        self.caret_home = False
         self.picked: list[str] = []  # 在成员列表里点中过谁
         self.messages = {group: [] for group in groups}
         self.recall_menu = None
@@ -150,6 +153,7 @@ class FakeChat:
             self.focus = None if self.search_dead else "search"
         elif (x, y) == RECT.point(CFG.input_x, CFG.input_y):
             self.focus = "input"
+            self.caret_home = self.click_caret_home and bool(self.inputs.get(self.current))
         else:
             for line in self.list_rows:
                 if line.center == (x, y):  # 点中会话列表里的一行：打开那个群
@@ -266,6 +270,8 @@ class FakeChat:
             self.type("@", way="shift2")
         elif keys == ("ctrl", "a"):
             self.selected = True
+        elif keys == ("ctrl", "end"):
+            self.selected = self.caret_home = False
         elif keys == ("ctrl", "v"):
             kind, value = self.clipboard
             if self.sidebar_steals and self.focus == "input":
@@ -277,7 +283,7 @@ class FakeChat:
                 text_now = self.inputs.get(self.current, "")
                 # 粘贴插在光标处（光标总在末尾）；全选时替换掉选中的内容
                 if self.focus == "input" and not self.selected and isinstance(text_now, str):
-                    value = text_now + value
+                    value = value + text_now if self.caret_home else text_now + value
                 self._set(value)
                 if self.focus == "input" and value.endswith("@") and self.at_keys:
                     self.at_query = ""  # 粘贴完光标停在 @ 后面：企业微信也会弹出成员列表（真机 12-04）
@@ -1783,6 +1789,35 @@ def test_quote_native(chat):
     assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
     assert chat.quote_sent == [(G2, AT + "请清理缓存后重试", "报表导出一直转圈")]
     assert chat.recall_clicks == ["引用"] and not chat.quoted
+
+
+def test_quote_reply_not_pasted_before_auto_at(chat):
+    # 真机 12-07 客服电脑2（0.9.6/0.9.7）：引用别人的消息后，粘贴前点了一下输入框，光标跑到自动加的「@名字」前面，
+    # 回复粘在它前面，核对「输入框里有 10 个字，和回复对不上」，连着三次没发出。引用着时不再点输入框
+    chat.messages[G2] = [dict(CUSTOMER), {"kind": "文字", "value": "我们看一下"}]
+    chat.click_caret_home = True
+    r = chat.driver.send(G2, "好的收到了", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "好的收到了", "报表导出一直转圈")]
+
+
+def test_quote_with_mention_typed_after_auto_at(chat):
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.members = ["张三@微信", "李四@微信"]
+    chat.click_caret_home = True
+    from wecom_agent.mention import Mention
+    r = chat.driver.send(G2, "@李四 帮忙看下", mentions=[Mention("李四", "wechat")], quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.picked == ["李四"]
+    assert [(g, t.replace("\u2005", " ")) for g, t, _ in chat.quote_sent] == [(G2, (AT + "@李四 帮忙看下").replace("\u2005", " "))]
+
+
+def test_plain_reply_click_then_caret_to_end(chat):
+    # 没引用时照样先点输入框（单聊侧边栏会拿走键盘），点完按 ctrl+end，光标在哪都粘在末尾
+    chat.click_caret_home = True
+    r = chat.driver.send(G, "好的")
+    assert r.ok, r.error
+    assert chat.sent == [(G, "好的")]
 
 
 def test_quote_does_not_repeat_auto_at(chat):

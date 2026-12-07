@@ -2166,20 +2166,27 @@ class WeComDriver:
     def _fill_plain(self, content: str, ix: int, iy: int) -> None:
         """整段回复粘贴进输入框并核对。
 
-        粘贴前先点一下输入框。粘贴后输入框还是空的（键盘被别处拿走了，真机 12-07 单聊右边的网页侧边栏
-        加载完会拿走键盘），再点一下输入框重新粘贴一次；输入框里有别的东西就不重粘，免得填两遍。
+        没有引用时，粘贴前先点一下输入框、把光标放到末尾。粘贴后输入框还是空的（键盘被别处拿走了，
+        真机 12-07 单聊右边的网页侧边栏加载完会拿走键盘），再点一下输入框重新粘贴一次；
+        输入框里有别的东西就不重粘，免得填两遍。
+
+        引用着消息时不点：输入框上面有引用条、开头有企业微信自动加的「@名字」，点了光标会跑到「@名字」前面，
+        回复粘在它前面，核对对不上（真机 12-07 0.9.6/0.9.7 客服电脑2 引用回复连着三次「输入框里有 10 个字」没发出）。
         """
+        quoting = self._quote_area is not None
         for attempt in range(2):
             self._check_focus()
-            self.gui.click(ix, iy)
-            time.sleep(0.1)
+            if not quoting:
+                self.gui.click(ix, iy)
+                time.sleep(0.1)
+                self._keys("ctrl+end")
             self.clip.set_text(content)
             time.sleep(PASTE_SETTLE)
             if self._paste_and_check(content, 0.4, ix, iy):
                 break
             got = self._read_input(ix, iy)
             log.warning("粘贴后核对没通过（第 %d 次）：%s", attempt + 1, self._paste_miss(got))
-            if attempt == 0 and got == "":
+            if attempt == 0 and got == "" and not quoting:
                 time.sleep(0.3)
                 if "第一次粘贴没进输入框，点输入框后重粘了一次" not in self._notes:
                     self._notes.append("第一次粘贴没进输入框，点输入框后重粘了一次")
@@ -2248,6 +2255,7 @@ class WeComDriver:
         """按顺序填：文字粘贴，要 @ 的人走 _mention。每一步前看键盘还在不在企业微信。"""
         self.gui.click(ix, iy)
         time.sleep(0.1)
+        self._keys("ctrl+end")  # 引用着时输入框开头有自动加的「@名字」，点了光标可能跑到它前面
         after_at = False
         for part in parts:
             self._check_focus()
