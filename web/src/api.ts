@@ -672,7 +672,11 @@ export interface Conversation {
 export type GroupView = "todo" | "unassigned" | "all";
 
 /** 工作台有没有新变化（新消息、AI 建议、会话分配），版本号变了再去刷新列表和聊天记录 */
-export const fetchUpdates = () => call<{ version: string }>("/api/updates");
+/** 后台有没有新变化：version 是全局的（群列表用）；带上正开着的群时另给 group，只有这个群变了才变 */
+export const fetchUpdates = (group?: { channel: Channel; group_id: string } | null) =>
+  call<{ version: string; group?: string }>(
+    group ? `/api/updates?${new URLSearchParams({ channel: group.channel, group_id: group.group_id })}` : "/api/updates",
+  );
 
 /** 新消息提醒的一条：分给我的会话里客户的新消息、新转给我的会话、我手上被别人接走的会话；管理员另有等他分配的会话里的新消息 */
 export interface AlertItem {
@@ -820,10 +824,12 @@ export const fetchMedia = (messageId: string) => post<Message>(`/api/messages/${
 export function fetchConversation(
   channel: Channel,
   groupId: string,
-  opts: { before?: string; after?: string; anchor?: string; limit?: number } = {},
+  /** older：和 anchor 一起用，取它之前的几条（默认 limit 的一半），其余都取它之后的 */
+  opts: { before?: string; after?: string; anchor?: string; limit?: number; older?: number } = {},
 ): Promise<Conversation> {
   const qs = new URLSearchParams({ channel, group_id: groupId, limit: String(opts.limit ?? 50) });
   for (const k of ["before", "after", "anchor"] as const) if (opts[k]) qs.set(k, opts[k]!);
+  if (opts.older !== undefined) qs.set("older", String(opts.older));
   return call(`/api/conversation?${qs}`);
 }
 

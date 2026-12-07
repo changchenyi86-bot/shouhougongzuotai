@@ -71,6 +71,18 @@ def test_anchor_and_same_timestamp(client):
     assert len(seen) == len(set(seen)) == 11
 
 
+def test_anchor_with_no_older(client):
+    """页面刷新已显示的消息：从最早那条往后取，不再多查一半用不上的旧消息。"""
+    ids = [_msg(client, n) for n in range(1, 10)]
+    page = _conv(client, anchor=ids[4], limit=3, older=0)
+    assert _texts(page) == ["第5条", "第6条", "第7条", "第8条"]
+    assert page["has_more_before"] and page["has_more_after"]
+    tail = _conv(client, anchor=ids[6], limit=5, older=0)
+    assert _texts(tail) == ["第7条", "第8条", "第9条"] and not tail["has_more_after"]
+    # 之前取 1 条，其余都取它之后的
+    assert _texts(_conv(client, anchor=ids[4], limit=4, older=1)) == ["第4条", "第5条", "第6条", "第7条", "第8条"]
+
+
 def test_anchor_from_other_group_404(client):
     other = _msg(client, 1, group="wrB")
     r = client.get("/api/conversation", params={"channel": "wecom", "group_id": "wrA", "anchor": other})
@@ -137,6 +149,41 @@ def test_updates_version_changes_on_new_message_and_suggestion(client):
     sug = _conv(client)["items"][0]["suggestion"]
     assert client.post(f"/api/suggestions/{sug['id']}/dismiss", json={}).status_code == 200
     assert client.get("/api/updates").json()["version"] != v1
+
+
+def test_updates_group_version_only_changes_with_that_group(client):
+    _msg(client, 1)
+    params = {"channel": "wecom", "group_id": "wrA"}
+    first = client.get("/api/updates", params=params).json()
+    assert first["group"]
+    assert client.get("/api/updates", params=params).json() == first  # 没有变化时都不变
+
+    _msg(client, 1, group="wrB", name="客户B群")  # 别的群来消息：总版本变，这个群的不变
+    other = client.get("/api/updates", params=params).json()
+    assert other["version"] != first["version"] and other["group"] == first["group"]
+
+    _msg(client, 2)  # 这个群来消息
+    mine = client.get("/api/updates", params=params).json()
+    assert mine["group"] != other["group"]
+
+    sug = _conv(client)["items"][-1]["suggestion"]  # AI 建议被处理
+    assert client.post(f"/api/suggestions/{sug['id']}/dismiss", json={}).status_code == 200
+    handled = client.get("/api/updates", params=params).json()
+    assert handled["group"] != mine["group"]
+
+    from app import db
+    from app.models import Channel, SendStatus, SendTask
+    with db.SessionLocal() as s:  # 工作台发出一条：发件箱有变化
+        task = SendTask(channel=Channel.WECOM, group_id="wrA", group_name="客户A群", content="收到")
+        s.add(task)
+        s.commit()
+        queued = client.get("/api/updates", params=params).json()["group"]
+        assert queued != handled["group"]
+        task.status = SendStatus.SENT
+        task.finished_at = datetime.now(timezone.utc)
+        s.commit()
+    assert client.get("/api/updates", params=params).json()["group"] != queued  # 发出去了也算变化
+    assert "group" not in client.get("/api/updates").json()  # 不带群时照旧只有总版本号
 
 
 def test_updates_requires_login(client):
