@@ -287,6 +287,9 @@ class SendAgent(Base):
     # 这个号所在的群，新会话分给它所属的组（如中台运维专用的「平台-小数」：它在的群都归中台运维组）
     takes_groups: Mapped[bool | None] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    # 这个企业微信号的手机在谁手上：企业微信要扫码时泡泡也提醒他，他也能在工作台看这台的二维码、扫码
+    holder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    holder: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[holder_id])
 
 
 class GroupSendAgent(Base):

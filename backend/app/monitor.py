@@ -164,6 +164,26 @@ def scan_link(agent_id: str) -> str:
     return f"{base}/#team/scan/{quote(agent_id, safe='')}" if base.startswith("https://") else ""
 
 
+SCAN_HINT = "打开工作台看"  # 要扫码这类告警的说明里都有这几个字（恢复时据此判断要不要也告诉这个号的手机持有人）
+
+
+def scan_holders(session: Session) -> dict[str, str]:
+    """各发送电脑的告警项 → 这个号的手机持有人的泡泡账号（要扫码时也提醒他）。没设持有人、持有人没邮箱的不在里面。"""
+    from app import send_queue
+    from app.tickets.ep_submit import company_email
+
+    out = {}
+    for agent in send_queue.known_agents(session):
+        holder = agent.holder
+        email = company_email(holder) if holder is not None and holder.active else None
+        if email:
+            try:
+                out[f"send_agent:{agent.agent_id}"] = popo.normalize(email)
+            except ValueError:
+                continue
+    return out
+
+
 def _scan_item(agent, key: str, name: str) -> Item | None:
     """企业微信要扫码（被踢下线要重新登录、弹出扫码验证）：不等几分钟，下一轮就报，按钮直接打开工作台的二维码。
     卡片里只有链接，二维码本身不发出去。"""
@@ -625,6 +645,7 @@ class Notice:
     kind: str  # problem / repeat / recovery
     state: AlertState
     seconds: float  # 出问题多久了（恢复的是前后一共多久）
+    holder: str | None = None  # 要扫码这类：另外单独提醒这个号的手机持有人（泡泡账号）
 
 
 def compose(notices: list[Notice], after: float, repeat: float, immediate: frozenset[str] = frozenset()) -> tuple[str, str, str]:
@@ -667,9 +688,10 @@ def compose(notices: list[Notice], after: float, repeat: float, immediate: froze
 
 
 def deliver(session: Session, kind: str, title: str, body: str, plain: str, keys: list[str], footer: str,
-            url: str | None = None, link_text: str | None = None) -> AlertEvent:
-    """发给每个接收人，记一条告警记录。至少一个人收到算成功。url / link_text：卡片按钮换成别的链接（不填打开告警页）。"""
-    to = receivers(session)
+            url: str | None = None, link_text: str | None = None, to: list[str] | None = None) -> AlertEvent:
+    """发给每个接收人，记一条告警记录。至少一个人收到算成功。url / link_text：卡片按钮换成别的链接（不填打开告警页）。
+    to：只发给这几个人（要扫码时单独提醒号的手机持有人）；不填发给告警接收人。"""
+    to = receivers(session) if to is None else to
     errors, sent = [], 0
     if not popo.ready():
         errors.append("还没配置泡泡机器人")
@@ -717,6 +739,7 @@ def _run(session: Session) -> list[Notice]:
     notices: list[Notice] = []
     seen = set()
     by_key = {item.key: item for item in items}
+    holders = scan_holders(session)
     for item in items:
         seen.add(item.key)
         row = states.get(item.key)
@@ -745,14 +768,16 @@ def _run(session: Session) -> list[Notice]:
                 continue
             since = _aware(row.since)
             wait = timedelta(minutes=item.after if item.after is not None else after)
+            holder = holders.get(item.key) if item.url else None  # 要扫码：也提醒这个号的手机持有人
             if row.notified_at is None and t - since >= wait:
-                notices.append(Notice("problem", row, (t - since).total_seconds()))
+                notices.append(Notice("problem", row, (t - since).total_seconds(), holder))
             elif row.notified_at is not None and t - _aware(row.notified_at) >= repeat_gap(session, row.notify_count or 1):
-                notices.append(Notice("repeat", row, (t - since).total_seconds()))
+                notices.append(Notice("repeat", row, (t - since).total_seconds(), holder))
             continue
         # ok
         if row.status == "bad" and row.notified_at is not None and item.key not in silent:
-            notices.append(Notice("recovery", row, (t - _aware(row.since)).total_seconds()))
+            holder = holders.get(item.key) if SCAN_HINT in (row.detail or "") else None  # 扫完了：也告诉持有人
+            notices.append(Notice("recovery", row, (t - _aware(row.since)).total_seconds(), holder))
         if row.status != "ok":
             row.status, row.since = "ok", t
         row.detail, row.notified_at, row.notify_count, row.attempt_at = item.detail, None, 0, None
@@ -772,6 +797,7 @@ def _run(session: Session) -> list[Notice]:
                   and by_key[n.state.key].url]
         event = deliver(session, kind, title, body, plain, [n.state.key for n in notices], footer,
                         url=linked[0].url if linked else None, link_text=linked[0].link_text if linked else None)
+        _tell_holders(session, notices, by_key, after, immediate, event.receivers or [])
         for n in notices:
             if n.kind == "recovery":
                 continue
@@ -787,6 +813,22 @@ def _run(session: Session) -> list[Notice]:
             session.delete(states["drill"])
     session.commit()
     return notices
+
+
+def _tell_holders(session: Session, notices: list[Notice], by_key: dict, after: float, immediate: frozenset[str],
+                  already: list[str]) -> None:
+    """要扫码的发送电脑：另发一张只有这台的卡片给这个号的手机持有人（他已经是告警接收人的就不重复发）。"""
+    mine: dict[str, list[Notice]] = {}
+    for n in notices:
+        if n.holder and n.holder not in already:
+            mine.setdefault(n.holder, []).append(n)
+    for email, group in mine.items():
+        kinds = {n.kind for n in group}
+        kind = "problem" if "problem" in kinds else "repeat" if "repeat" in kinds else "recovery"
+        title, body, plain = compose(group, after, repeat_minutes(session), immediate)
+        linked = [by_key[n.state.key] for n in group if n.kind != "recovery" and n.state.key in by_key and by_key[n.state.key].url]
+        deliver(session, kind, title, body, plain, [n.state.key for n in group], plain.rsplit("\n", 1)[-1],
+                url=linked[0].url if linked else None, link_text=linked[0].link_text if linked else None, to=[email])
 
 
 def drill_finished(session: Session, states: dict) -> bool:

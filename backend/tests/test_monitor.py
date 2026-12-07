@@ -75,7 +75,7 @@ def test_send_agent_not_ready_reports_after_debounce_then_repeats_and_recovers(e
     assert [n.kind for n in notices] == ["problem"]
     assert len(sent) == 1 and sent[0]["to"] == ME
     card = sent[0]
-    assert "客服电脑2（平台-小数）" in card["title"] and "出问题" in card["title"]
+    assert "发送电脑 平台-小数" in card["title"] and "出问题" in card["title"]  # 用登录的企业微信号的名字
     assert "企业微信没就绪" in card["body"] and "登录窗口" in card["body"]
     assert card["url"] == "https://help-analysis.163yun.com/#team/alerts" and card["prefix"] == "alert"
     # 没恢复：30 分钟内不再报
