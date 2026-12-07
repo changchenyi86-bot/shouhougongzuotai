@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePageVisible } from "./visible";
+import { keepForReload, restoredAfterReload } from "./newVersion";
 import {
   handledBy,
   CHANNEL_LABEL,
@@ -823,10 +824,12 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   // 人看得到会话页时才定时刷新：会话页是当前页、浏览器标签页显示着（12-07 后台标签页和别的页的刷新把后台挤满了）
   const visible = usePageVisible();
   const live = active && visible;
-  const [view, setView] = useState<GroupView>("todo");
+  // 上线新版自动刷新页面后，接着打开刷新前的群和列表
+  const [restored] = useState(() => restoredAfterReload<{ view: GroupView; target: ChatTarget | null }>("conversations"));
+  const [view, setView] = useState<GroupView>(restored?.view ?? "todo");
   const [groups, setGroups] = useState<Group[]>([]);
   const [search, setSearch] = useState("");
-  const [target, setTarget] = useState<ChatTarget | null>(null);
+  const [target, setTarget] = useState<ChatTarget | null>(restored?.target ?? null);
   const [loadedItems, setItems] = useState<InboxItem[]>([]);
   const [outbox, setOutbox] = useState<SendTask[]>([]);
   const [ends, setEnds] = useState<ConversationEnd[]>([]);
@@ -859,6 +862,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setCardOpenState(open);
     saveCardOpen(open);
   };
+  keepForReload("conversations", { view, target: target && { channel: target.channel, group_id: target.group_id } });
   // 换群时，上一个群还在路上的请求（每 1–10 秒一次的刷新、加载更早/更新的消息）可能晚回来。
   // 每打开一次群记一个序号，请求回来时序号变了就丢掉，免得把别的群的消息、发件状态显示到当前群里
   // （12-04 企业微信陕数群里显示出钉钉中控群的消息，刷新页面才好）

@@ -499,6 +499,25 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
   z-index: 10;
 }
 
+/* 上线了新版网页：顶部居中提示，点了刷新 */
+.new-version {
+  position: fixed;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  background: #17171c;
+  color: #fff;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+  z-index: 20;
+}
+.new-version:hover { background: #2a2a31; }
+.new-version b { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
 /* ============ 会话页 ============ */
 .chat-layout {
   flex: 1;
