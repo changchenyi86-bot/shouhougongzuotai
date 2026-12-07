@@ -124,7 +124,8 @@ class Server:
             t, kind = data["recall"], "recall"
         task = Task(id=t["id"], group_name=t["group_name"], content=t.get("content") or "",
                     attachments=[Attachment(a["id"], a["filename"]) for a in t.get("attachments") or []],
-                    mentions=[Mention(m["name"], m.get("kind") or "", m.get("user_id") or "")
+                    mentions=[Mention(m["name"], m.get("kind") or "", m.get("user_id") or "",
+                                      [a for a in m.get("aliases") or [] if isinstance(a, str) and a.strip()])
                               for m in t.get("mentions") or [] if m.get("name")],
                     kind=kind, sent_at=t.get("sent_at"), deadline=t.get("deadline"),
                     quote=_quote(t.get("quote")), chat_type=t.get("chat_type") or "group") if t else None

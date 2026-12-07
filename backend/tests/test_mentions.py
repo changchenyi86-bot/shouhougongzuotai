@@ -87,7 +87,7 @@ def test_send_with_mentions_and_agent_reports_warning(sending):
     assert item["suggestion"]["final_content"] == "@张三 您好，请清理浏览器缓存后重试。"
 
     task = _claim(sending)
-    assert task["mentions"] == [{"user_id": CUST, "name": "张三", "kind": "wechat"}]
+    assert task["mentions"] == [{"user_id": CUST, "name": "张三", "kind": "wechat", "aliases": []}]
     warning = "「张三」（群里有 2 个叫「张三」的人，分不清是哪一个）没 @ 上，按普通文字发出，对方收不到 @ 提醒"
     r = sending.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
                      json={"agent_id": "pc1", "ok": True, "warning": warning})
@@ -123,6 +123,63 @@ def test_resend_keeps_mentions(sending):
     assert r.status_code == 200 and r.json()["mentions"][0]["name"] == "张三"
     assert _claim(sending)["mentions"][0]["name"] == "张三"
 
+
+class _Directory:
+    def __init__(self, contacts):
+        self.contacts = contacts
+        self.asked = []
+
+    def contact(self, external_userid):
+        self.asked.append(external_userid)
+        if external_userid == "boom":
+            raise RuntimeError("接口出错")
+        return self.contacts.get(external_userid)
+
+
+def test_claim_gives_agent_remark_and_wechat_name(sending, monkeypatch):
+    # 12-07「平台-小数」号（pingtai）把 PUMPKIN 备注成「比心PUMPKIN」，@ 列表按备注显示，发送程序认不出：
+    # 领任务时把这台电脑登录的号给他设的备注、他的微信名一起给发送程序
+    import types
+
+    from app.channels.wecom import archive
+
+    directory = _Directory({CUST: {"external_contact": {"name": "PUMPKIN"}, "follow_user": [
+        {"userid": "PingTai-XiaoFan", "remark": "PUMPKIN"}, {"userid": "PingTai", "remark": "比心PUMPKIN"}]}})
+    monkeypatch.setattr(archive, "get_syncer", lambda: types.SimpleNamespace(directory=directory))
+    assert sending.patch("/api/send/agents/pc1", json={"account_id": "pingtai"}).status_code == 200
+    _msg(sending, 1, name="PUMPKIN")
+    assert _send(sending, "@PUMPKIN @平台-小帆 你们VPN怎么上不去了",
+                 [{"user_id": CUST, "name": "PUMPKIN"}, {"user_id": "xiaofan", "name": "平台-小帆"}]).status_code == 201
+    task = _claim(sending)
+    assert [(m["name"], m["aliases"]) for m in task["mentions"]] == [("PUMPKIN", ["比心PUMPKIN"]), ("平台-小帆", [])]
+    assert directory.asked == [CUST]  # 员工不查
+    # 发出后工作台里看到的 @ 不带这些（只给发送程序）
+    assert "aliases" not in _outbox(sending)[0]["mentions"][0]
+
+
+def test_claim_mentions_without_contact_info(sending, monkeypatch):
+    import types
+
+    from app.channels.wecom import archive
+
+    # 查客户详情出错：照旧只给名字，任务照常领到
+    directory = _Directory({})
+    monkeypatch.setattr(archive, "get_syncer", lambda: types.SimpleNamespace(directory=directory))
+    monkeypatch.setattr(archive, "is_external_user", lambda u: u == "boom" or u.startswith("wm"))
+    _msg(sending, 1)
+    assert _send(sending, "@张三 好的", [{"user_id": "boom", "name": "张三"}]).status_code == 201
+    task = _claim(sending)
+    assert directory.asked == ["boom"]
+    assert task["mentions"][0]["aliases"] == [] and task["content"] == "@张三 好的"
+
+
+def test_other_names_from_contact():
+    contact = {"external_contact": {"name": "天边的云"}, "follow_user": [
+        {"userid": "pingtai", "remark": "小浪底天边的云"}, {"userid": "XiaoYi", "remark": ""}]}
+    assert mentions.other_names(contact, "PingTai") == ["小浪底天边的云", "天边的云"]
+    assert mentions.other_names(contact, "XiaoYi") == ["天边的云"]  # 这个号没设备注
+    assert mentions.other_names(contact, None) == ["天边的云"]
+    assert mentions.other_names(None, "pingtai") == []
 
 def test_without_mentions():
     assert mentions.without_mentions("@张三 @张三丰 您好", ["张三", "张三丰"]) == "您好"

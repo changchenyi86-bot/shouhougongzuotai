@@ -187,6 +187,10 @@ class OcrLine:
 _MENTION_RUN = re.compile(r"[@＠][^\s@＠]+")
 
 
+def _said(lines: list["OcrLine"]) -> str:
+    return "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines) or "没有识别到文字"
+
+
 def _char_width(ch: str) -> int:
     return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
 
@@ -806,8 +810,8 @@ class Ocr:
         return lines
 
 
-def save_screen(tag: str, process_name: str = "WXWork.exe") -> str | None:
-    """失败时留一张截图在 logs/screens，方便排查。只保存在这台电脑上，保留最近 50 张。
+def save_screen(tag: str, process_name: str = "WXWork.exe", box: tuple[int, int, int, int] | None = None) -> str | None:
+    """失败时留一张截图在 logs/screens，方便排查。只保存在这台电脑上，保留最近 50 张。box：只截这一块。
 
     企业微信弹着登录 / 扫码验证窗口时不截：画面上是二维码，等于登录凭据，不能留在磁盘上（12-07 客服电脑1 留下过三张）。
     """
@@ -818,7 +822,7 @@ def save_screen(tag: str, process_name: str = "WXWork.exe") -> str | None:
         folder = LOG_DIR / "screens"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{datetime.now():%Y%m%d-%H%M%S}-{tag}.png"
-        screenshot().save(path)
+        (screenshot(box) if box is not None else screenshot()).save(path)
         for old in sorted(folder.glob("*.png"))[:-50]:
             old.unlink(missing_ok=True)
         return str(path)
@@ -2286,22 +2290,34 @@ class WeComDriver:
         # 只在窗口范围里认不出字）。画面看不出变化、或者那里没认出这个人，再到窗口范围里认一次
         lines: list[OcrLine] = []
         area = None
+        seen: list[str] = []  # 每一遍在哪儿认的、认出了什么：认不出人时都写进日志（12-07 只记了最后一遍，查不出原因）
         found = changed_box(pane_before, self._grab(pane)[0])
         if found:
             area = (pane[0] + found[0], pane[1] + found[1], pane[0] + found[2], pane[1] + found[3])
             lines = self.ocr.read(area, like=like)
+        else:
+            seen.append("按画面变化：打 @ 前后画面看不出变化")
         texts = [line.text for line in lines]
         index, why = mentions.pick(texts, m)
-        if index is None and not any(mentions.candidate(t, m.name) for t in texts):
+        if index is None and not any(mentions.candidate(t, n) for t in texts for n in m.names):
+            if found:
+                seen.append(f"按画面变化（识字范围 {area}）：{_said(lines)}")
+                self._fail_shot(area)
             area = popup_box(hwnds)
             lines = self.ocr.read(area, like=like) if area else []
             texts = [line.text for line in lines]
             index, why = mentions.pick(texts, m)
             if "按窗口范围找的成员列表" not in self._notes:
                 self._notes.append("按窗口范围找的成员列表")
-        log.info("@%s：成员列表（%s，识字范围 %s）里识别到：%s", m.name, cls, area,
-                 "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines) or "没有识别到文字")
+            if area is None:
+                seen.append("按窗口范围：成员列表窗口已经看不见了")
+        log.info("@%s：成员列表（%s，识字范围 %s）里识别到：%s%s", m.name, cls, area, _said(lines),
+                 "".join(f"｜前面{s}" for s in seen))
         self._debug_shot("mention-list")
+        if index is not None and why:
+            log.info("@%s：%s", m.name, why)
+            if "按相近的字认出要 @ 的人" not in self._notes:
+                self._notes.append("按相近的字认出要 @ 的人")
         if index is None:
             self._check_focus()  # 成员列表一闪就没、什么都没认出来：多半是键盘被抢走了
             self._close_popup(hwnds)
@@ -2357,6 +2373,11 @@ class WeComDriver:
         time.sleep(PASTE_SETTLE)
         self._check_focus()
         self._keys("ctrl+v")
+
+    def _fail_shot(self, box: tuple[int, int, int, int] | None) -> None:
+        """@ 时成员列表里认不出人：只截成员列表那一块留在 logs/screens（不截整屏），方便查是显示成了什么。"""
+        if box is not None:
+            save_screen("mention-miss", box=box)
 
     def _debug_shot(self, tag: str) -> None:
         """调试 @ 时（config.ini 里 mention_debug = true）留一张截图。平时不截，不耽误发送。"""
