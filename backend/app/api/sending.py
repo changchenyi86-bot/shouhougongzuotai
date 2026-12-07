@@ -13,12 +13,12 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app import auth, quotes, routing, send_queue, wecom_scan
+from app import auth, mentions, quotes, routing, send_queue, wecom_scan
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
 from app.models import (Attachment, Channel, GroupSendAgent, Message, SendAgent, SendMembership, SendStatus, SendTask,
-                        Staff, Suggestion, Team)
+                        Role, Staff, Suggestion, Team)
 from app.schemas import (
     AgentClaimIn,
     AgentClaimOut,
@@ -75,7 +75,8 @@ def agent_out(session: Session, agent: SendAgent) -> AgentOut:
                     team_name=team.name if team else None, takes_groups=bool(agent.takes_groups),
                     label=send_queue.label(agent),
                     online=send_queue.is_online(agent), ready=send_queue.is_ready(agent), created_at=agent.created_at,
-                    scan=_scan_out(agent), can_scan=wecom_scan.FEATURE in (agent.features or []))
+                    scan=_scan_out(agent), can_scan=wecom_scan.FEATURE in (agent.features or []),
+                    holder_id=agent.holder_id, holder_name=agent.holder.name if agent.holder else None)
 
 
 def _scan_out(agent: SendAgent) -> AgentScanOut | None:
@@ -85,10 +86,17 @@ def _scan_out(agent: SendAgent) -> AgentScanOut | None:
     return AgentScanOut(**found) if found else None
 
 
-def _scan_agent(session: Session, agent_id: str) -> SendAgent:
+def can_scan(staff: Staff, agent: SendAgent | None) -> bool:
+    """二维码等于登录凭据：只有管理员和这个号的手机持有人能看、能让发送电脑刷新 / 点按钮。"""
+    return staff.role == Role.ADMIN or (agent is not None and agent.holder_id is not None and agent.holder_id == staff.id)
+
+
+def _scan_agent(session: Session, agent_id: str, staff: Staff) -> SendAgent:
     agent = session.get(SendAgent, agent_id)
     if not agent:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "发送程序不存在")
+    if not can_scan(staff, agent):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有管理员和这个号的手机持有人能看二维码")
     if not send_queue.is_online(agent):
         raise HTTPException(status.HTTP_409_CONFLICT, "这台发送电脑现在离线，发送程序连上工作台后才能操作")
     if wecom_scan.FEATURE not in (agent.features or []):
@@ -97,10 +105,12 @@ def _scan_agent(session: Session, agent_id: str) -> SendAgent:
 
 
 @router.get("/send/agents/{agent_id}/scan/image")
-def scan_image(agent_id: str, seq: int | None = None, _: Staff = Depends(auth.require_admin),
+def scan_image(agent_id: str, seq: int | None = None, staff: Staff = Depends(current_staff),
                session: Session = Depends(get_session)) -> Response:
-    """发送电脑上企业微信要扫码的画面（PNG）。二维码等于登录凭据：只给管理员看，浏览器不缓存。"""
+    """发送电脑上企业微信要扫码的画面（PNG）。二维码等于登录凭据：只给管理员和这个号的手机持有人看，浏览器不缓存。"""
     agent = session.get(SendAgent, agent_id)
+    if not can_scan(staff, agent):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有管理员和这个号的手机持有人能看二维码")
     scan = wecom_scan.current(agent_id) if agent is not None and send_queue.is_online(agent) else None
     if scan is None or scan.image is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "现在没有要扫码的画面")
@@ -109,20 +119,20 @@ def scan_image(agent_id: str, seq: int | None = None, _: Staff = Depends(auth.re
 
 
 @router.post("/send/agents/{agent_id}/scan/refresh")
-def scan_refresh(agent_id: str, staff: Staff = Depends(auth.require_admin),
+def scan_refresh(agent_id: str, staff: Staff = Depends(current_staff),
                  session: Session = Depends(get_session)) -> dict:
     """让发送电脑马上刷新二维码（企业微信上有「刷新」就点）并重新截图。"""
-    _scan_agent(session, agent_id)
+    _scan_agent(session, agent_id, staff)
     wecom_scan.queue(agent_id, "refresh", by=staff.name)
     return {"queued": True}
 
 
 @router.post("/send/agents/{agent_id}/scan/click")
-def scan_click(agent_id: str, body: ScanClickIn, staff: Staff = Depends(auth.require_admin),
+def scan_click(agent_id: str, body: ScanClickIn, staff: Staff = Depends(current_staff),
                session: Session = Depends(get_session)) -> dict:
     """照着管理员在截图上点的位置，在发送电脑的企业微信登录窗口、弹窗上点一下（比如「重新登录」「确定」）。
     只点截图里的企业微信窗口，聊天主界面发送程序不会点。"""
-    _scan_agent(session, agent_id)
+    _scan_agent(session, agent_id, staff)
     scan = wecom_scan.current(agent_id)
     if scan is None or scan.image is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "现在没有要扫码的画面")
@@ -135,10 +145,10 @@ def scan_click(agent_id: str, body: ScanClickIn, staff: Staff = Depends(auth.req
 
 
 @router.post("/send/agents/{agent_id}/scan/open")
-def scan_open(agent_id: str, staff: Staff = Depends(auth.require_admin),
+def scan_open(agent_id: str, staff: Staff = Depends(current_staff),
               session: Session = Depends(get_session)) -> dict:
     """在发送电脑上打开企业微信（没在运行时），或把缩到托盘、最小化的登录窗口打开。"""
-    _scan_agent(session, agent_id)
+    _scan_agent(session, agent_id, staff)
     wecom_scan.queue(agent_id, "open", by=staff.name)
     return {"queued": True}
 
@@ -164,7 +174,14 @@ def edit_agent(agent_id: str, body: AgentPatch, _: Staff = Depends(auth.require_
         send_queue.set_account(session, agent, body.account_id, "admin" if body.account_id else None)
     if "takes_groups" in body.model_fields_set:
         agent.takes_groups = bool(body.takes_groups)
+    if "holder_id" in body.model_fields_set:
+        if body.holder_id is not None:
+            holder = session.get(Staff, body.holder_id)
+            if holder is None or not holder.active:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "没有这个同事，或已停用")
+        agent.holder_id = body.holder_id
     session.commit()
+    session.refresh(agent)
     return agent_out(session, agent)
 
 
@@ -520,7 +537,7 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
             content=task.content if native or quoted is None else quotes.with_prefix(quoted, task.content),
             created_at=task.created_at,
             attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
-            mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
+            mentions=mentions.for_agent(session, task, body.agent_id),
             quote=agent_quote(session, quoted, task.agent_id) if native else None), retry_after=0), 0
 
     def has_queued() -> bool:

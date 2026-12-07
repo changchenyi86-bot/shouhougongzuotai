@@ -76,7 +76,7 @@ _NEW_COLUMNS = {
                     "account_source": "VARCHAR(16)", "team_id": "UUID", "created_at": "TIMESTAMP WITH TIME ZONE",
                     "unready_since": "TIMESTAMP WITH TIME ZONE", "retry_claimed_at": "TIMESTAMP WITH TIME ZONE",
                     "features": "JSON", "ep_seen_at": "TIMESTAMP WITH TIME ZONE",
-                    "takes_groups": "BOOLEAN DEFAULT FALSE"},
+                    "takes_groups": "BOOLEAN DEFAULT FALSE", "holder_id": "UUID"},
     "tickets": {"rd_contact": "VARCHAR(128)", "ep_id": "INTEGER", "ep_state_code": "INTEGER", "ep_submit_state": "VARCHAR(16)",
                 "ep_submit_at": "TIMESTAMP WITH TIME ZONE", "ep_submit_context": "JSON"},
 }

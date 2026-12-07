@@ -104,6 +104,12 @@ def _unwrap(obj, depth=0):
     return obj
 
 
+def message_id(obj):
+    """消息编号，其他字段不全也取得到；取不到返回 None。"""
+    mid = pick(_unwrap(obj), *MID) if isinstance(obj, dict) else None
+    return str(mid) if mid else None
+
+
 def shape(obj, depth=0):
     """只要键名和层级、不要值，用来在日志里记下没认出来的格式。"""
     if isinstance(obj, dict) and depth < 3:

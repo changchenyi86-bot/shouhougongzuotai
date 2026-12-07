@@ -87,7 +87,8 @@ def is_ready(agent: SendAgent) -> bool:
 
 
 def label(agent: SendAgent) -> str:
-    return f"{agent.agent_id}（{agent.account_name}）" if agent.account_name else agent.agent_id
+    """发送电脑显示的名字：用登录的企业微信号的名字（12-07 用户要求，如「数帆小易」）；还没认出号时用电脑名。"""
+    return agent.account_name or agent.agent_id
 
 
 def account_name(session: Session, account_id: str | None) -> str | None:

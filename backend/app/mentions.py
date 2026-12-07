@@ -4,6 +4,7 @@
 打 @、输入名字、从弹出的成员列表里点中这个人，对方收到的才是真正的 @ 提醒；选不中时按普通文字发出并回报原因。
 """
 
+import logging
 import re
 from collections import Counter
 from datetime import timedelta
@@ -12,9 +13,11 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Channel, Message, SendAgent, SendStatus, SendTask
-from app.schemas import MemberOut, MentionIn
+from app.schemas import AgentMention, MemberOut, MentionIn
 
 MAX_MENTIONS = 20
+
+log = logging.getLogger(__name__)
 
 
 class MentionError(ValueError):
@@ -148,3 +151,42 @@ def without_mentions(content: str, names: list[str]) -> str:
     for name in sorted({n for n in names if n}, key=len, reverse=True):
         content = re.sub(re.escape("@" + name) + r"\s*", "", content)
     return content.strip()
+
+
+def other_names(contact: dict | None, account: str | None) -> list[str]:
+    """客户详情里这个人别的名字：发送号给他设的备注（企业微信对备注过的人在 @ 列表里显示备注），再是微信名。"""
+    if not contact:
+        return []
+    out: list[str] = []
+    if account:
+        for follow in contact.get("follow_user") or []:
+            if (follow.get("userid") or "").casefold() == account.casefold():
+                out.append((follow.get("remark") or "").strip())
+    out.append(((contact.get("external_contact") or {}).get("name") or "").strip())
+    return [n for i, n in enumerate(out) if n and n not in out[:i]]
+
+
+def for_agent(session: Session, task: SendTask, agent_id: str) -> list[AgentMention]:
+    """交给发送程序的要 @ 的人：企业微信外部联系人带上他在这台电脑 @ 列表里可能显示的别的名字。
+
+    12-07「平台-小数」号把 PUMPKIN 备注成「比心PUMPKIN」，@ 列表按备注显示，发送程序只认 PUMPKIN 就认不出。
+    查不到（没配客户联系、接口出错）时照旧只给名字。
+    """
+    out = [AgentMention.model_validate(m) for m in task.mentions or []]
+    if task.channel != Channel.WECOM or not out:
+        return out
+    try:
+        from app.channels.wecom.archive import get_syncer, is_external_user
+
+        syncer = get_syncer()
+        directory = syncer.directory if syncer is not None else None
+        if directory is None:
+            return out
+        agent = session.get(SendAgent, agent_id)
+        account = agent.account_id if agent is not None else None
+        for m in out:
+            if m.user_id and is_external_user(m.user_id):
+                m.aliases = [n for n in other_names(directory.contact(m.user_id), account) if n != m.name][:10]
+    except Exception:  # noqa: BLE001  查不到别的名字不影响发送
+        log.warning("查要 @ 的人的备注失败", exc_info=True)
+    return out

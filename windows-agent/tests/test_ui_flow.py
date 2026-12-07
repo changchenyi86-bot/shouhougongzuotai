@@ -431,7 +431,7 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "describe_windows", lambda pid: "MainWnd@0,0,1280x752")
     monkeypatch.setattr(ui, "window_alive", lambda win: True)
     monkeypatch.setattr(ui, "prepare_window", lambda win, cfg: RECT)
-    monkeypatch.setattr(ui, "save_screen", lambda tag: None)
+    monkeypatch.setattr(ui, "save_screen", lambda tag, **kw: None)
     monkeypatch.setattr(ui, "differs", lambda a, b: a != b)
     monkeypatch.setattr(ui, "same_pixels", lambda a, b: a == b)
     # 假时钟：等待不真的花时间，但“最多等多久”的逻辑照常走
@@ -1488,6 +1488,109 @@ def test_member_list_found_by_screen_change_when_window_box_has_no_text(chat, mo
     assert chat.picked == ["sln"]
     assert chat.sent == [(G, "@sln\u2005你好")]  # 名字后面多打的空格也不重复
 
+
+
+def _misread(chat, monkeypatch, wrong):
+    """成员列表识字时把某些字认错（wrong：真字 → 认成的字），点的位置不变。"""
+    original_ocr = chat.ocr
+
+    def ocr(box, image=None, like=None):
+        lines = original_ocr(box, image, like)
+        if box != chat.at_box:
+            return lines
+        out = []
+        for ln in lines:
+            text = ln.text
+            for a, b in wrong.items():
+                text = text.replace(a, b)
+            out.append(OcrLine(text, ln.x0, ln.y0, ln.x1, ln.y1))
+        return out
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+
+
+@pytest.mark.parametrize("name, wrong", [
+    ("思创科技-雒浩东", {"雒": ""}),  # 12-04 真机三次没 @ 上；云端复现识字漏掉「雒」
+    ("智扬信达-王偲涵", {"偲": "德"}),
+    ("广交数科吴嶷", {"嶷": "疑"}),
+    ("吃魚皮の貓", {"魚": "鱼", "貓": "猫"}),
+    ("sln", {"l": "I"}),
+])
+def test_mention_tolerates_misread_rare_characters(chat, monkeypatch, name, wrong):
+    chat.members = ["李四", f"{name}@微信"]
+    _misread(chat, monkeypatch, wrong)
+    r = chat.driver.send(G, f"@{name} 您好", mentions=[at(name, "wechat")])
+    assert r.ok and r.warning is None, (r.error, r.warning)
+    assert chat.picked == [name]
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, f"@{name} 您好")]
+
+
+def test_short_name_misread_is_not_guessed(chat, monkeypatch):
+    # 两个字的名字认错一个字就不猜：可能是另一个人
+    chat.members = ["李龙@微信"]
+    _misread(chat, monkeypatch, {"龙": "尤"})
+    r = chat.driver.send(G, "@李龙 您好", mentions=[at("李龙", "wechat")])
+    assert r.ok and "没有找到「李龙」" in r.warning
+    assert chat.picked == [] and chat.sent == [(G, "@李龙 您好")]
+
+
+def test_mention_shown_by_remark_picked_with_alias(chat):
+    # 真机 12-07：「平台-小数」号把 PUMPKIN 备注成「比心PUMPKIN」，@ 列表按备注显示；选中后插进输入框的还是 PUMPKIN
+    from wecom_agent.mention import Mention
+
+    chat.members = ["比心PUMPKIN@微信", "李四"]
+    chat.at_insert = "PUMPKIN"
+    r = chat.driver.send(G, "@PUMPKIN 你们VPN怎么上不去了",
+                         mentions=[Mention("PUMPKIN", "wechat", "wm1", ["比心PUMPKIN"])])
+    assert r.ok and r.warning is None, r.warning
+    assert chat.picked == ["比心PUMPKIN"]
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@PUMPKIN 你们VPN怎么上不去了")]
+
+
+def test_mention_shown_by_remark_found_without_alias(chat):
+    # 工作台没给备注（旧版工作台、查不到）：列表里只有一行带着他的名字，也认
+    chat.members = ["比心PUMPKIN@微信", "李四"]
+    chat.at_insert = "PUMPKIN"
+    r = chat.driver.send(G, "@PUMPKIN 你们VPN怎么上不去了", mentions=[at("PUMPKIN", "wechat")])
+    assert r.ok and r.warning is None, r.warning
+    assert chat.picked == ["比心PUMPKIN"]
+
+
+def test_loose_pick_of_someone_else_is_undone_by_final_check(chat):
+    # 列表里没有他、只有一个名字里带着他名字的别人：点了以后输入框里是别人的名字，整段核对对不上，
+    # 退回普通文字发出，不会 @ 错人
+    chat.members = ["李龙飞@微信"]
+    r = chat.driver.send(G, "@李龙 您好", mentions=[at("李龙", "wechat")])
+    assert r.ok and "「李龙」" in r.warning
+    assert chat.sent == [(G, "@李龙 您好")]
+
+
+def test_mention_miss_logs_what_each_pass_saw(chat, monkeypatch, caplog):
+    # 12-07 只记了最后一遍「识字范围 None…没有识别到文字」，看不出第一遍认出了什么
+    import logging
+
+    chat.members = ["王五@微信"]
+    pane = chat.driver._pane_box(RECT)
+    chat.changed = (10, 10, 200, 80)
+    area = (pane[0] + 10, pane[1] + 10, pane[0] + 200, pane[1] + 80)
+    original_ocr = chat.ocr
+    shots = []
+    monkeypatch.setattr(ui, "save_screen", lambda tag, **kw: shots.append((tag, kw.get("box"))))
+
+    def ocr(box, image=None, like=None):
+        if box == chat.at_box:
+            return []
+        if box == area:
+            return [OcrLine("王五@微信", 500, 500, 600, 520), OcrLine("快速会议", 700, 500, 760, 520)]
+        return original_ocr(box, image, like)
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+    with caplog.at_level(logging.INFO, logger="wecom_agent"):
+        r = chat.driver.send(G, "@张三 您好", mentions=[at("张三", "wechat")])
+    assert r.ok and "没有找到「张三」" in r.warning
+    said = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "前面按画面变化" in said and "王五@微信" in said and "快速会议" in said
+    assert shots == [("mention-miss", area)]  # 只截成员列表那一块
 
 
 # ---------- 引用回复 ----------

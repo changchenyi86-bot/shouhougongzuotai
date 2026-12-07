@@ -40,10 +40,13 @@ export default function ScanDialog({
   agentId,
   onClose,
   notify,
+  canView = () => true,
 }: {
   agentId: string;
   onClose: () => void;
   notify: (text: string) => void;
+  /** 能不能看这台的二维码：管理员、这个号的手机持有人 */
+  canView?: (a: SendAgent) => boolean;
 }) {
   const [agent, setAgent] = useState<SendAgent | null>(null);
   const [missing, setMissing] = useState(false);
@@ -73,7 +76,8 @@ export default function ScanDialog({
     };
   }, [load]);
 
-  const scan = agent?.scan ?? null;
+  const allowed = !agent || canView(agent);
+  const scan = allowed ? agent?.scan ?? null : null;
   const done = !!agent?.ready && !scan;
   if (scanBlocking(scan)) wasBlocked.current = true;
 
@@ -123,8 +127,13 @@ export default function ScanDialog({
         </h3>
 
         {missing && <p className="muted">没有这台发送电脑。</p>}
+        {!allowed && (
+          <p className="note">
+            二维码等于这个号的登录凭据，只有管理员{agent?.holder_name ? `和这个号的手机持有人「${agent.holder_name}」` : ""}能看。
+          </p>
+        )}
         {agent && !agent.online && <p className="note">这台发送电脑现在离线，发送程序连上工作台后才看得到画面。</p>}
-        {agent?.online && !agent.can_scan && (
+        {allowed && agent?.online && !agent.can_scan && (
           <p className="note">这台电脑上的发送程序版本太旧（{agent.version ?? "未知"}），不会传扫码画面，请先更新到 0.9.0 以上。</p>
         )}
 
@@ -135,7 +144,7 @@ export default function ScanDialog({
           </div>
         )}
 
-        {agent?.online && agent.can_scan && !scan && !done && (
+        {allowed && agent?.online && agent.can_scan && !scan && !done && (
           <p className="muted">企业微信现在没有要扫码的画面：{agent.detail || "企业微信未就绪"}</p>
         )}
 
@@ -195,7 +204,7 @@ export default function ScanDialog({
         )}
 
         <div className="dialog-actions">
-          {agent?.online && agent.can_scan && (
+          {allowed && agent?.online && agent.can_scan && (
             <>
               {(!scan || scan.kind === "not_running" || scan.kind === "screen") && !done && (
                 <button disabled={!!busy} onClick={() => act("打开企业微信", () => openWecom(agentId), "已让发送电脑打开企业微信")}>

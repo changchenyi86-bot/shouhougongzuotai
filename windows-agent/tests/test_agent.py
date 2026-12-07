@@ -289,7 +289,8 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
         sent.append((path, body))
         if path.endswith("/claim"):
             return {"task": {"id": "t1", "group_name": "群A", "content": "@张三 你好",
-                             "mentions": [{"name": "张三", "kind": "wechat", "user_id": "wmA"}, {"name": ""}]},
+                             "mentions": [{"name": "张三", "kind": "wechat", "user_id": "wmA",
+                                           "aliases": ["比心张三", "", None]}, {"name": ""}]},
                     "retry_after": 0}
         return {}
 
@@ -298,7 +299,7 @@ def test_claim_says_it_can_mention_and_reads_mentions(monkeypatch):
     task, _ = server.claim(5)
     assert sent[0][1]["features"] == ["mentions", "recall", "quote", "single_chat", "scan"]
     assert task.chat_type == "group"
-    assert [(m.name, m.kind, m.user_id) for m in task.mentions] == [("张三", "wechat", "wmA")]
+    assert [(m.name, m.kind, m.user_id, m.aliases) for m in task.mentions] == [("张三", "wechat", "wmA", ["比心张三"])]
     assert task.kind == "send"
     server.report("t1", True, None, "没 @ 上")
     assert sent[-1][1]["warning"] == "没 @ 上" and sent[-1][1]["error"] is None
@@ -455,6 +456,43 @@ def test_pick_prefers_exact_and_tolerates_width_differences():
     assert pick(["国投证券＿朱燕军", "国投证券_朱燕军@微信"], m) == (1, "")
     # 名字只是开头一样的不算
     assert pick(["国投证券_朱燕军2"], m)[0] is None
+
+
+
+def test_pick_loose_when_nothing_matches_exactly():
+    from wecom_agent.mention import Mention, pick
+
+    m = Mention("思创科技-雒浩东", "wechat")
+    # 识字漏了生僻字；输入框里回显的「@…」不算成员
+    i, how = pick(["@思创科技-浩东", "思创科技-浩东@微信", "快速会议"], m)
+    assert i == 1 and "认错了个别字" in how
+    # 来源对不上的不认（要的是微信用户）
+    assert pick(["思创科技-浩东@某某科技"], m)[0] is None
+    # 两行都像：分不清，不选
+    i, why = pick(["思创科技-浩东@微信", "思创科技-雜浩东@微信"], m)
+    assert i is None and "分不清" in why
+    # 大小写、形近字母
+    assert pick(["sIn@微信"], Mention("sln", "wechat"))[0] == 0
+    assert pick(["PUMPKlN@微信"], Mention("PUMPKIN", "wechat"))[0] == 0
+    # 两个字的名字错一个字不认
+    assert pick(["李虎@微信"], Mention("李龙", "wechat"))[0] is None
+    # 逐字对得上的优先，不看相近的
+    assert pick(["张三丰@微信", "张三@微信"], Mention("张三", "wechat")) == (1, "")
+
+
+def test_pick_by_alias_from_workbench():
+    from wecom_agent.mention import Mention, pick
+
+    m = Mention("PUMPKIN", "wechat", "wm1", ["比心PUMPKIN"])
+    assert m.names == ["PUMPKIN", "比心PUMPKIN"]
+    assert pick(["比心PUMPKIN@微信"], m) == (0, "")
+    # 没给备注时，只有一行带着他的名字也认，说明里写清楚
+    i, how = pick(["比心PUMPKIN@微信", "李四"], Mention("PUMPKIN", "wechat"))
+    assert i == 0 and "备注" in how
+    # 不带来源标签的行（可能是聊天区里新来的消息）只是带着他的名字不算
+    assert pick(["PUMPKIN你们看下"], Mention("PUMPKIN"))[0] is None
+    # 名字里带着他名字的不止一行：分不清
+    assert pick(["比心PUMPKIN@微信", "PUMPKIN2号@微信"], Mention("PUMPKIN", "wechat"))[0] is None
 
 
 def test_comparable_ignores_wecom_space_after_mention():

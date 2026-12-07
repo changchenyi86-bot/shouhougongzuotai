@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AUTH_REQUIRED, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type DingTalkState, type FeishuState, type SendState, type Staff } from "./api";
 import ScanDialog, { scanShort } from "./WecomScan";
+import { scanFromHash } from "./SendAgents";
 import Conversations from "./Conversations";
 import EvalPage from "./EvalPage";
 import KnowledgePage from "./KnowledgePage";
@@ -105,14 +106,23 @@ export default function App() {
   const [navExpanded, setNavExpanded] = useState(loadNavExpanded);
   const [toast, setToast] = useState<string | null>(null);
   const [sendState, setSendState] = useState<SendState | null>(null);
-  // 发送电脑上的企业微信要扫码：管理员点顶部的提示直接看二维码
-  const [scanFor, setScanFor] = useState<string | null>(null);
+  // 发送电脑上的企业微信要扫码：管理员、这个号的手机持有人点顶部的提示（或泡泡里的 #team/scan/<电脑> 链接）直接看二维码
+  const [scanFor, setScanFor] = useState<string | null>(scanFromHash);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
 
   const notify = useCallback((text: string) => {
     setToast(text);
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  useEffect(() => {
+    const open = () => {
+      const id = scanFromHash();
+      if (id) setScanFor(id);
+    };
+    window.addEventListener("hashchange", open);
+    return () => window.removeEventListener("hashchange", open);
   }, []);
 
   // 刷新页面时停在原来的页面
@@ -242,7 +252,13 @@ export default function App() {
 
   const admin = me.role === "admin";
   const current: Page = ADMIN_PAGES.includes(page) && !admin ? "会话" : page;
-  const needScan = admin ? (sendState?.agents ?? []).filter((a) => a.online !== false && scanBlocking(a.scan)) : [];
+  // 管理员看到所有要扫码的；同事只看到手机在自己手上的那台
+  const mayScan = (a: { holder_id?: string | null }) => admin || (!!a.holder_id && a.holder_id === me.id);
+  const needScan = (sendState?.agents ?? []).filter((a) => mayScan(a) && a.online !== false && scanBlocking(a.scan));
+  const closeScan = () => {
+    setScanFor(null);
+    if (location.hash.startsWith("#team/scan/")) history.replaceState(null, "", admin ? "#team" : location.pathname + location.search);
+  };
 
   return (
     <div className="layout">
@@ -372,7 +388,7 @@ export default function App() {
         {current === "模型用量" && <UsagePage notify={notify} />}
         {current === "团队设置" && <TeamSettings me={me} notify={notify} />}
       </main>
-      {scanFor && <ScanDialog agentId={scanFor} notify={notify} onClose={() => setScanFor(null)} />}
+      {scanFor && <ScanDialog agentId={scanFor} notify={notify} onClose={closeScan} canView={mayScan} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

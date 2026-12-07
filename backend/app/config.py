@@ -124,6 +124,12 @@ class Settings(BaseSettings):
     dingtalk_poll_seconds: int = 60
     dingtalk_reconcile_minutes: int = 10
     dingtalk_backfill_hours: int = 72
+    # 找撤回：消息列表会直接拿掉撤回了的消息（12-07 实测，没有任何标记），库里有、列表里没有的就是撤回了。
+    # 每分钟回看有人说话的群最近这么多分钟；每轮对账（dingtalk_reconcile_minutes）回看所有群这么多小时（钉钉 24 小时内能撤回）
+    dingtalk_recall_recent_minutes: int = 30
+    dingtalk_recall_window_hours: int = 24
+    # 刚进来不到这么多秒的消息不判（列表可能还没有它）
+    dingtalk_recall_grace_seconds: int = 45
     dingtalk_send_allow_chats: str = ""
     dingtalk_receive_chats: str = ""
     dingtalk_cmd_timeout: int = 30

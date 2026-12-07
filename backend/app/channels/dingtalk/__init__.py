@@ -4,6 +4,8 @@ from app.models import Channel, SyncCursor
 
 # sync_cursors.value 只有 128 位，企微会话存档的游标也在这张表，不改列类型；本账号身份拆成三个短值分开存
 _SELF_KEYS = {'open_dingtalk_id': 'dingtalk_self_id', 'user_name': 'dingtalk_self_name', 'corp_id': 'dingtalk_corp_id'}
+# 换了登录号的时间（ISO 格式）。找撤回只拿这之后收的消息和列表比：消息编号可能按登录号各不相同
+SELF_SINCE_KEY = 'dingtalk_self_since'
 
 
 def self_info(session=None):
@@ -16,8 +18,19 @@ def self_info(session=None):
 
 
 def save_self(info):
+    from datetime import datetime, timezone
     from app import db
     with db.SessionLocal() as session:
+        new_id = str(info.get('open_dingtalk_id') or '')[:128]
+        old = session.get(SyncCursor, _SELF_KEYS['open_dingtalk_id'])
+        # 退出登录会删掉本账号编号（old 为空），再登上就当换了号；查编号失败存过空值的不算换号
+        if new_id and (old is None or (old.value and old.value != new_id)):
+            since = session.get(SyncCursor, SELF_SINCE_KEY)
+            value = datetime.now(timezone.utc).isoformat()
+            if since:
+                since.value = value
+            else:
+                session.add(SyncCursor(key=SELF_SINCE_KEY, value=value))
         for name, key in _SELF_KEYS.items():
             value = str(info.get(name) or '')[:128]
             row = session.get(SyncCursor, key)
