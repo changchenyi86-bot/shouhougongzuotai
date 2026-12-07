@@ -51,6 +51,10 @@ class FakeChat:
         self.at_space = "\u2005"  # 选中成员后企业微信加在名字后面的空格
         self.at_insert = None  # 选中成员后插进输入框的名字（None = 和列表里的名字一样）
         self.at_box = (500, 500, 700, 700)
+        # 真机 12-07：打 @ 时弹出的列表窗口在输入名字后就看不见了，筛好的列表换了一个新窗口显示
+        self.at_list_moves = False
+        self.at_moved = False
+        self.at_ignores_esc = False  # 成员列表按 Esc 也收不起来
         self.picked: list[str] = []  # 在成员列表里点中过谁
         self.messages = {group: [] for group in groups}
         self.recall_menu = None
@@ -176,6 +180,8 @@ class FakeChat:
             self.recall_menu = None
             return
         if key == "esc" and self.at_query is not None:
+            if self.at_ignores_esc:
+                return
             self.at_query = None
             self.selected = False
             return
@@ -227,14 +233,23 @@ class FakeChat:
         for ch in text:
             if self.at_query is not None:
                 self.at_query = None if ch.isspace() else self.at_query + ch
+                self.at_moved = self.at_list_moves and bool(self.at_query)
             text_now += ch
             if ch == "@" and way in self.at_keys:
                 self.at_query = ""
+                self.at_moved = False
         self.inputs[self.current] = text_now
         if "@" in text and self.steal_on_at:
             # 打完 @ 键盘就被别的程序抢走：成员列表一闪就关了
             self.steal_on_at -= 1
             self.thief, self.at_query = "POPO", None
+
+    def at_windows(self):
+        """成员列表开着时企业微信多出来的窗口：列表外面套着画阴影的窗口（合起来的范围是成员列表）。"""
+        if self.at_moved:
+            return {198: ("DuiMenuWnd", self.at_box)}
+        shadow = (self.at_box[0] - 10, self.at_box[3], self.at_box[2] + 10, self.at_box[3] + 10)
+        return {98: ("PerryShadowWnd", shadow), 99: ("DuiMenuWnd", self.at_box)}
 
     def at_lines(self):
         rows = [m for m in self.members if (self.at_query or "") in m]
@@ -422,13 +437,13 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "_foreground", lambda hwnd: fake.refocus())
     monkeypatch.setattr(ui, "type_unicode", fake.type)
     # 真机上成员列表外面套着画阴影的窗口：打 @ 后多出来两个窗口，合起来的范围是成员列表
-    shadow = (fake.at_box[0] - 10, fake.at_box[3], fake.at_box[2] + 10, fake.at_box[3] + 10)
     monkeypatch.setattr(ui, "list_popups",
-                        lambda pid, main: {98: ("PerryShadowWnd", shadow), 99: ("DuiMenuWnd", fake.at_box)}
+                        lambda pid, main: fake.at_windows()
                         if fake.at_query is not None else ({88: ("Menu", (590, 290, 680, 440))}
                                                            if fake.recall_menu is not None else dict(fake.stray)))
     monkeypatch.setattr(ui, "close_window", lambda hwnd: fake.stray.pop(hwnd, None))
-    monkeypatch.setattr(ui, "popup_box", lambda hwnds: fake.at_box if fake.at_query is not None else None)
+    monkeypatch.setattr(ui, "popup_box", lambda hwnds: fake.at_box if fake.at_query is not None
+                        and set(hwnds) & set(fake.at_windows()) else None)
     monkeypatch.setattr(ui, "changed_box", lambda a, b: fake.changed)
     fake.changed = None  # 打 @ 前后聊天区画面变了的范围（相对聊天区）
     monkeypatch.setattr(ui, "find_search_popup", lambda pid: fake.popup if fake.search else None)
@@ -1552,6 +1567,53 @@ def test_reply_ending_with_at_closes_member_list_before_send(chat):
     r = chat.driver.send(G, "发到这个邮箱就行：support@")
     assert r.ok, r.error
     assert chat.sent == [(G, "发到这个邮箱就行：support@")] and chat.picked == []
+
+
+def test_unrecognized_mention_at_end_closes_member_list_before_send(chat):
+    # 真机 12-07 平台-小数：回复末尾「@PUMPKIN」，打 @ 时弹出的列表窗口输入名字后就看不见了（筛好的列表换了新窗口），
+    # 列表里一个字没认出来、也没按 Esc；名字留在末尾，列表一直开着，按了 5 次发送键都被它拿去选人，一条没发出
+    chat.members = ["比心PUMPKIN@微信", "李四"]
+    chat.at_list_moves = True
+    content = "能连上了，但是连上之后不通外网了。这个能帮忙处理下吗？ @PUMPKIN"
+    r = chat.driver.send(G, content, mentions=[at("PUMPKIN", "wechat")])
+    assert r.ok, r.error
+    assert "「PUMPKIN」" in r.warning and "没 @ 上" in r.warning
+    assert chat.sent == [(G, content)] and chat.picked == []
+
+
+def test_member_list_at_end_that_cannot_be_closed_is_not_sent(chat):
+    chat.members = ["比心PUMPKIN@微信"]
+    chat.at_list_moves = True
+    chat.at_ignores_esc = True
+    r = chat.driver.send(G, "这个能帮忙处理下吗？ @PUMPKIN", mentions=[at("PUMPKIN", "wechat")])
+    assert not r.ok and "回复末尾是「@PUMPKIN」" in r.error and "收不起来" in r.error
+    assert chat.sent == [] and chat.picked == []
+
+
+def test_mention_at_end_that_worked_does_not_wait_for_member_list(chat, monkeypatch):
+    # 末尾那个人真 @ 上了：列表已经收起，按发送键前不用再等它弹出（每条省 0.8 秒）
+    chat.members = ["张三@微信"]
+    driver = chat.driver
+    polls, inside = [], []
+    original_popups, original_close = driver._popups, driver._close_member_list
+
+    def popups():
+        if inside:
+            polls.append(1)
+        return original_popups()
+
+    def close(*args):
+        inside.append(1)
+        try:
+            return original_close(*args)
+        finally:
+            inside.clear()
+
+    monkeypatch.setattr(driver, "_popups", popups)
+    monkeypatch.setattr(driver, "_close_member_list", close)
+    r = driver.send(G, "好的，已经处理了 @张三", mentions=[at("张三", "wechat")])
+    assert r.ok and r.warning is None, r.warning
+    assert chat.picked == ["张三"] and polls == []
 
 
 def test_mention_missing_from_text(chat):
