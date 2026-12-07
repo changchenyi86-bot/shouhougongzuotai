@@ -258,9 +258,11 @@ def list_groups(
     if channel:
         stats = stats.where(Message.channel == channel)
     stats = stats.subquery()
-    # 每个群最新的一条消息（取群名、预览）
+    # 每个群最新的一条消息（取群名、预览）。只取要显示的几列：整行会带上原始报文（平均 1.3KB），
+    # 每次两百多个群，12-07 正式环境光这一处每分钟就从数据库搬 22MB 回来变成 Python 对象
     latest = (
-        select(Message, stats.c.total, stats.c.pending)
+        select(Message.channel, Message.group_id, Message.group_name, Message.is_external_group, Message.sent_at,
+               Message.msg_type, Message.content, stats.c.total, stats.c.pending)
         .join(stats, and_(Message.channel == stats.c.channel, Message.group_id == stats.c.group_id,
                           Message.sent_at == stats.c.last_at))
         .order_by(stats.c.last_at.desc(), Message.id)
@@ -268,7 +270,8 @@ def list_groups(
     send_queue.expire_stale(session)
     unlinked = _unlinked_pending(session)
     groups: dict[tuple, GroupOut] = {}
-    for m, total, pending in session.execute(latest):
+    for m in session.execute(latest):
+        total, pending = m.total, m.pending
         key = (m.channel, m.group_id)
         if key in groups:  # 同一时刻多条消息时只取一条
             continue
