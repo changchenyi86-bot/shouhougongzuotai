@@ -300,6 +300,9 @@
 .dt-modal.s-md { max-width: 448px; }
 .dt-modal.s-lg { max-width: 512px; }
 .dt-modal.s-xl { max-width: 576px; }
+.dt-modal.s-2xl { max-width: 672px; }
+.dt-modal.s-3xl { max-width: 768px; }
+.dt-modal.s-4xl { max-width: 896px; }
 .dt-modal.s-5xl { max-width: 1024px; }
 .dt-modal.s-full { max-width: none; height: 100vh; max-height: none; border: 0; border-radius: 0; }
 .dt-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--border); flex: none; }

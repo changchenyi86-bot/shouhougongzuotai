@@ -133,6 +133,17 @@ def test_only_merged_parts(client, fake):
     assert client.delete("/api/portal/duty/leave/5").status_code == 200
     assert client.get("/api/portal/duty-calendar").status_code == 404
     assert client.post("/api/portal/duty/swap/5/approve").status_code == 404
+    # BI 变更管理：看、新建、编辑、更新进度、核实版本；旧系统的提交审批、开始、结束、回滚这些流程接口不转
+    for path in ("ops/changes", "ops/changes/7", "ops/change-schedule"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    assert client.post("/api/portal/ops/changes", json={}).status_code == 200
+    assert client.put("/api/portal/ops/changes/7", json={}).status_code == 200
+    for path in ("ops/changes/7/progress", "ops/changes/7/version-confirmation"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    for path in ("ops/changes/7/submit", "ops/changes/7/rollback", "ops/changes/7/finish"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.delete("/api/portal/ops/changes/7").status_code == 404
+    assert client.get("/api/portal/ops/changes/upgrade-stats").status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404
