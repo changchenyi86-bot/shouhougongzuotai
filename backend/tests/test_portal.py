@@ -16,6 +16,7 @@ class FakePortal:
 
     def __init__(self):
         self.exchanges: list[str] = []
+        self.exchange_hosts: list[str] = []
         self.requests: list[httpx.Request] = []
         self.users = {"lisi@example.com": "approved", "wangwu@example.com": "pending"}
         self.reject_next = False
@@ -24,6 +25,7 @@ class FakePortal:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/auth/workbench/exchange":
+            self.exchange_hosts.append(request.url.host)
             if request.headers.get("X-Workbench-Key") != "wb-key":
                 return httpx.Response(401, json={"data": None, "error": "unauthorized"})
             email = json.loads(request.content)["email"]
@@ -163,3 +165,23 @@ def test_wrong_key(client, fake, monkeypatch):
     monkeypatch.setattr(settings, "portal_exchange_key", "other")
     _set_email(client, "lisi@example.com")
     assert client.get("/api/portal/ops/tasks").status_code == 502
+
+
+def test_exchange_through_separate_service(client, fake, monkeypatch):
+    # 旧系统还没合入换凭证接口时，由旁边单独的小服务换；其它请求照旧发给旧系统
+    monkeypatch.setattr(settings, "portal_exchange_url", "http://exchange.test/api/auth/workbench/exchange")
+    _set_email(client, "lisi@example.com")
+    r = client.get("/api/portal/ops/tasks")
+    assert r.status_code == 200, r.text
+    assert fake.exchange_hosts == ["exchange.test"] and fake.requests[-1].url.host == "portal.test"
+
+
+def test_exchange_refused_by_source_allowlist(client, fake, monkeypatch):
+    # 小服务不认来源地址时回 403 forbidden：是连接配置问题，不能告诉人“账号没审批”
+    real = fake.handler
+    monkeypatch.setattr(portal, "_transport", httpx.MockTransport(
+        lambda req: httpx.Response(403, json={"data": None, "error": "forbidden"})
+        if req.url.path == "/api/auth/workbench/exchange" else real(req)))
+    _set_email(client, "lisi@example.com")
+    r = client.get("/api/portal/ops/tasks")
+    assert r.status_code == 502 and "连接配置" in r.json()["detail"]

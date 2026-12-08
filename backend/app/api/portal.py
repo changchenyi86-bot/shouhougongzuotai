@@ -83,13 +83,13 @@ def _email(staff: Staff) -> str:
 
 def _exchange(email: str) -> str:
     try:
-        r = _http().post("/api/auth/workbench/exchange", json={"email": email},
+        r = _http().post(settings.portal_exchange_url or "/api/auth/workbench/exchange", json={"email": email},
                          headers={"X-Workbench-Key": settings.portal_exchange_key})
     except httpx.HTTPError:
         raise HTTPException(502, "旧系统没有响应，请稍后再试")
     if r.status_code == 404 and "user not found" in r.text:
         raise HTTPException(403, f"旧系统里没有找到你的账号（{email}），请先在旧系统登录一次或联系管理员开通")
-    if r.status_code == 403:
+    if r.status_code == 403 and "not approved" in r.text:
         raise HTTPException(403, "你在旧系统的账号还没审批通过，请联系旧系统管理员")
     if r.status_code != 200:
         raise HTTPException(502, "工作台和旧系统的连接配置不对，请联系管理员")
