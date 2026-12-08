@@ -1681,7 +1681,7 @@ def test_at_typed_with_shift2_when_unicode_does_not_pop_up(chat):
 def test_unexpected_input_falls_back_to_plain_text(chat):
     # 企业微信插进来的不是这个名字：整段按普通文字重新粘贴，所有人都算没 @ 上
     chat.members = ["张三"]
-    chat.at_insert = "张三（销售）"
+    chat.at_insert = "张三丰"
     r = chat.driver.send(G, "@张三 您好", mentions=[at("张三")])
     assert r.ok and "「张三」" in r.warning
     assert chat.sent == [(G, "@张三 您好")]
@@ -1833,11 +1833,13 @@ def test_mention_tolerates_misread_rare_characters(chat, monkeypatch, name, wron
 
 
 def test_colleague_with_alias_in_brackets_is_mentioned(chat):
+    # 12-07 真机：列表里是「平台-小帆(平台-小帆)」，点中后企业微信插进输入框的也是「@平台-小帆(平台-小帆) 」，
+    # 整段核对把它当成「@平台-小帆」，照常发出（群里显示的就是企业微信 @ 这类同事本来的样子）
     chat.members = ["平台-小帆(平台-小帆)", "李四"]
-    chat.at_insert = "平台-小帆"
     r = chat.driver.send(G, "@平台-小帆 帮忙看下", mentions=[at("平台-小帆", "internal")])
     assert r.ok and r.warning is None, r.warning
-    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@平台-小帆 帮忙看下")]
+    assert chat.picked == ["平台-小帆(平台-小帆)"]
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@平台-小帆(平台-小帆) 帮忙看下")]
 
 
 def test_short_name_misread_is_not_guessed(chat, monkeypatch):

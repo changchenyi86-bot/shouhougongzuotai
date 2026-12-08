@@ -674,9 +674,11 @@ def _already_in_group(session: Session, task: SendTask) -> Message | None:
         return None
     from app.channels.wecom.archive import sender_kind
     since = _aware(task.created_at) - LAND_BEFORE
+    names = _mention_names(task)
     for msg in session.scalars(select(Message).where(
             Message.channel == task.channel, Message.group_id == task.group_id, Message.sent_at >= since)):
-        if sender_kind(msg.sender_id) == "internal" and _squash(msg.content) == text:
+        if sender_kind(msg.sender_id) == "internal" and text in (
+                _squash(msg.content), _squash(_drop_alias_notes(msg.content, names))):
             return msg
     return None
 
@@ -975,6 +977,18 @@ def _squash(text: str | None) -> str:
     return re.sub(r"\s+", "", text or "")
 
 
+def _mention_names(task: SendTask) -> list[str]:
+    return [m.get("name") for m in task.mentions or [] if isinstance(m, dict) and m.get("name")]
+
+
+def _drop_alias_notes(text: str | None, names: list[str]) -> str:
+    """群里那条里的「@名字(别名)」当成「@名字」：设了别名的同事，企业微信真 @ 上以后消息里就是这样（12-07 真机）。"""
+    text = text or ""
+    for name in sorted(set(names), key=len, reverse=True):
+        text = re.sub(re.escape("@" + name) + r"[(（][^()（）\n]*[)）]", lambda _m, n=name: "@" + n, text)
+    return text
+
+
 @dataclass
 class Landed:
     messages: list[Message]
@@ -1027,8 +1041,9 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
             parts: list[tuple[str, object]] = [("att", atts.get(uuid.UUID(a))) for a in t.attachment_ids or []]
             if t.content.strip():
                 parts.append(("quote" if t.quote_message_id else "text", _squash(sent_text(session, t))))
+            names = _mention_names(t)
             for kind, value in parts:
-                hit = _pick(pool, kind, value, found)
+                hit = _pick(pool, kind, value, found, names)
                 if hit is None:
                     complete = False
                 else:
@@ -1048,14 +1063,20 @@ def sent_text(session: Session, task: SendTask) -> str:
     return task.content
 
 
-def _pick(pool: list[Message], kind: str, value, taken: list[Message]) -> Message | None:
+def _pick(pool: list[Message], kind: str, value, taken: list[Message], names: list[str] | None = None) -> Message | None:
     free = [m for m in pool if m not in taken]
+
+    def said(m: Message) -> set[str]:
+        # 原话，和把「@名字(别名)」当成「@名字」的读法：回复里自己写着括号时原话就对得上
+        return {_squash(m.content), _squash(_drop_alias_notes(m.content, names or []))}
+
     if kind == "text":
-        return next((m for m in free if m.msg_type == MessageType.TEXT and _squash(m.content) == value), None)
+        return next((m for m in free if m.msg_type == MessageType.TEXT and value in said(m)), None)
     if kind == "quote":
         # 引用回复在会话存档里可能把被引用的话也带在文字里：文字一样，或以回复结尾都算
-        return (next((m for m in free if m.msg_type == MessageType.TEXT and _squash(m.content) == value), None)
-                or next((m for m in free if m.msg_type == MessageType.TEXT and value and _squash(m.content).endswith(value)), None))
+        return (next((m for m in free if m.msg_type == MessageType.TEXT and value in said(m)), None)
+                or next((m for m in free if m.msg_type == MessageType.TEXT and value
+                         and any(s.endswith(value) for s in said(m))), None))
     att: Attachment | None = value  # type: ignore[assignment]
     if att is None:
         return None
