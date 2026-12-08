@@ -68,10 +68,14 @@ def snapshot(request: Request):
     # 快照文件 5MB 多，以前每次切到运营看板都整个重传一遍（要 1–3 秒）。带上版本号：文件没变时浏览器用自己存的那份，
     # 后台只回 304，不再读文件、压缩、传输
     etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
-    headers = {'ETag': etag, 'Cache-Control': 'private, no-cache'}
+    # 公司网关（help-analysis 域名）会把 ETag 去掉（12-08 实测，附件的也没了），浏览器拿不到版本号就不会问 304。
+    # 另放一份在 X-Snapshot-Version 里，网页自己记住，下次带 ?version= 来问：没变回 204，不传正文
+    headers = {'ETag': etag, 'X-Snapshot-Version': etag, 'Cache-Control': 'private, no-cache'}
     # nginx 压缩时会把版本号改成弱版本号 W/"…"，比较时去掉
     if etag in [t.strip().removeprefix('W/') for t in request.headers.get('if-none-match', '').split(',')]:
         return Response(status_code=304, headers=headers)
+    if request.query_params.get('version') == etag:
+        return Response(status_code=204, headers=headers)
     try:
         content = path.read_bytes()
     except OSError:
