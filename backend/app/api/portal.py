@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -43,6 +43,15 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"PUT", "DELETE"}, r"admin/nav-links/\d+"),
     ({"POST"}, r"admin/nav-links/reorder"),
     ({"POST", "DELETE"}, r"admin/nav-links/\d+/preview"),
+    # 值班排班：大家看值班表、登记自己的请假、换班；排班管理员排班、导入、自动排班、定电话值班
+    (_R, r"duty/(range-view|me|phone|phone/list|swap/me)"),
+    ({"PUT"}, r"duty/phone(/batch)?"),
+    ({"POST"}, r"duty/(leave|swap)"),
+    ({"DELETE"}, r"duty/leave/\d+"),
+    ({"POST"}, r"duty/swap/\d+/(accept|reject|cancel)"),
+    (_R, r"admin/duty/(template|swap/pending)"),
+    ({"POST"}, r"admin/duty/(shift|leave|import|auto-schedule)"),
+    ({"DELETE"}, r"admin/duty/(shift|leave)/\d+"),
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}

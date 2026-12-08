@@ -1,0 +1,262 @@
+/* ============ 值班排班（沿用工作台设计变量，简洁和渐变两套风格都能用） ============ */
+/* 技术支持班用主色，运维班用绿色，电话值班用橙色 */
+.dt-page { padding: 0; }
+.dt-page, .dt-day-dialog, .dt-auto-dialog, .dt-swap-dialog { --dt-s: var(--accent-text); --dt-s-bg: var(--accent-soft); --dt-o: var(--ok); --dt-o-bg: var(--ok-soft); }
+
+.dt-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.dt-icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.dt-icon-btn:disabled { opacity: .3; cursor: default; }
+
+/* 弹窗里的按钮默认 38px 高、加粗，这几类小按钮还原 */
+.dt-dialog .dt-icon-btn { height: 28px; font-weight: 400; }
+.dt-dialog button.link { height: auto; margin-top: 0; font-size: 12.5px; font-weight: 400; }
+.dt-dialog .dt-chips .chip button { height: auto; }
+.dt-dialog input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), .dt-dialog select { height: 34px; font-size: 13.5px; }
+
+/* 现在谁值班 */
+.dt-now { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 14px 16px 0; flex: none; }
+.dt-now-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--dt-s); border-radius: var(--radius-sm); background: var(--sunken); }
+.dt-now-item.t-ops { border-left-color: var(--dt-o); }
+.dt-now-item.t-phone { border-left-color: var(--warn); }
+.dt-now-label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-3); }
+.dt-now-item b { font-size: 16px; font-weight: 600; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-now-item b.muted { color: var(--text-3); font-weight: 500; }
+.dt-now-sub { font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 切换、月份、操作 */
+.dt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; border-bottom: 1px solid var(--border); flex: none; }
+.tabs.group-tabs.dt-tabs { margin: 0; flex: none; }
+.tabs.group-tabs.dt-tabs button { flex: none; padding: 0 14px; display: inline-flex; align-items: center; gap: 4px; }
+.dt-month { display: flex; align-items: center; gap: 2px; }
+.dt-month b { min-width: 104px; text-align: center; font-size: 14px; font-weight: 600; }
+.dt-month .link { margin: 0 0 0 6px; font-size: 12.5px; }
+.dt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.dt-actions .tk-btn { height: 32px; }
+
+.dt-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 20px; }
+.dt-phone-line { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 13px; color: var(--text-2); }
+.dt-phone-line svg { color: var(--warn); }
+.dt-phone-line b { color: var(--text); }
+.dt-hint { margin: 10px 0 0; font-size: 12px; color: var(--text-3); }
+
+/* 月历 */
+.dt-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.dt-wk { padding: 0 4px 2px; font-size: 12px; color: var(--text-3); }
+.dt-wk.we { color: var(--text-2); }
+.dt-day {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  min-height: 96px;
+  padding: 6px 7px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .12s, box-shadow .12s;
+}
+.dt-day.we { background: var(--sunken); }
+.dt-day:hover { border-color: var(--accent); }
+.dt-day:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.dt-day.other { opacity: .45; }
+.dt-day.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.dt-date { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.dt-date em { font-style: normal; font-size: 11px; font-weight: 500; padding: 0 5px; border-radius: 4px; background: var(--accent); color: var(--on-accent); }
+.dt-slot { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 1px 4px 1px 2px; border-radius: 5px; font-size: 12.5px; line-height: 1.6; }
+.dt-slot i { flex: none; font-style: normal; font-size: 11px; line-height: 16px; padding: 0 4px; border-radius: 4px; color: var(--dt-s); background: var(--dt-s-bg); }
+.dt-slot.t-ops i { color: var(--dt-o); background: var(--dt-o-bg); }
+.dt-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-slot.none .dt-who { color: var(--text-3); }
+.dt-slot.mine { background: var(--dt-s-bg); font-weight: 600; color: var(--dt-s); }
+.dt-slot.t-ops.mine { background: var(--dt-o-bg); color: var(--dt-o); }
+.dt-clash { flex: none; color: var(--warn); }
+.dt-leaves { margin-top: auto; font-size: 11.5px; color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dt-warn { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--warn); }
+.dt-warn-box { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); }
+.dt-warn-box svg { flex: none; margin-top: 3px; }
+.dt-warn-box p { margin: 0; }
+.dt-warn-box .link { font-size: 12.5px; }
+
+/* 列表：我的班、请假、换班 */
+.dt-list { max-width: 880px; }
+.dt-list ul { margin: 0; padding: 0; list-style: none; }
+.dt-list-note { margin: 0 0 6px; font-size: 12.5px; color: var(--text-3); }
+.dt-list-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.dt-list-tools .dt-list-note { margin: 0; }
+.dt-li { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+.dt-li.click { cursor: pointer; border-radius: var(--radius-sm); }
+.dt-li.click:hover { background: var(--hover); }
+.dt-li-date { flex: none; display: flex; flex-direction: column; width: 104px; line-height: 1.45; }
+.dt-li-date .muted { font-size: 12px; }
+.dt-li-main { flex: 1; min-width: 0; line-height: 1.6; }
+.dt-li-btns { display: flex; gap: 6px; flex: none; }
+.dt-li .tk-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.dt-type { flex: none; font-size: 12px; padding: 1px 8px; border-radius: 5px; color: var(--dt-s); background: var(--dt-s-bg); }
+.dt-type.t-ops { color: var(--dt-o); background: var(--dt-o-bg); }
+.dt-h { display: flex; align-items: center; gap: 6px; margin: 18px 0 4px; font-size: 13.5px; font-weight: 600; }
+.dt-h:first-child { margin-top: 0; }
+.dt-none { margin: 4px 0 0; font-size: 13px; }
+.dt-swap-st { flex: none; font-size: 12px; padding: 1px 8px; border-radius: 5px; background: var(--hover); color: var(--text-2); }
+.dt-swap-st.approved { background: var(--ok-soft); color: var(--ok); }
+.dt-swap-st.rejected { background: var(--danger-soft); color: var(--danger); }
+
+/* 某一天 */
+.dialog.dt-day-dialog { max-width: 560px; }
+.dt-shift { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--dt-s); border-radius: var(--radius-sm); }
+.dt-shift.t-ops { border-left-color: var(--dt-o); }
+.dt-shift-head { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; }
+.dt-shift-type { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.dt-shift-edit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto; gap: 8px; }
+.dt-shift-edit input { height: 34px; padding: 0 10px; font-size: 13.5px; }
+.dt-shift-edit .tk-btn { height: 34px; }
+.dt-shift-who { display: flex; align-items: baseline; gap: 10px; margin: 0; font-size: 14px; }
+.dt-shift-who b { font-weight: 600; }
+.dt-swap-link { align-self: flex-start; font-size: 12.5px; }
+.dt-sec h4 { margin: 4px 0 6px; font-size: 13px; font-weight: 600; }
+.dt-sec .muted { margin: 0; font-size: 13px; }
+.dt-plain { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.8; }
+
+/* 请假、换班、电话值班、导入 */
+.dialog.dt-leave-dialog { max-width: 600px; }
+.dt-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.dt-form .wide { grid-column: 1 / -1; }
+.dialog-actions .dt-del { margin-right: auto; }
+.dialog.dt-swap-dialog { max-width: 480px; }
+.dt-swap-mine { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--dt-s-bg); font-size: 12.5px; }
+.dt-swap-mine b { font-size: 14px; font-weight: 600; color: var(--text); }
+.dt-their { max-height: 210px; overflow-y: auto; }
+.dialog.dt-phone-dialog { max-width: 620px; }
+.dt-year { display: flex; align-items: center; gap: 4px; }
+.dt-year b { min-width: 72px; text-align: center; font-size: 14px; }
+.dt-phone-rows { display: flex; flex-direction: column; gap: 6px; }
+.dt-phone-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; align-items: center; padding: 2px 6px; border-left: 2px solid transparent; border-radius: 4px; }
+.dt-phone-row.now { background: var(--sunken); }
+.dt-phone-row.dirty { border-left-color: var(--accent); }
+.dt-phone-row input { height: 32px; padding: 0 10px; font-size: 13.5px; }
+.dt-phone-row select { height: 32px; }
+.dt-phone-m { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.dt-phone-m em { font-style: normal; font-size: 11px; padding: 0 5px; border-radius: 4px; background: var(--warn-soft); color: var(--warn); }
+.dt-dirty-note { margin-right: auto; align-self: center; font-size: 12.5px; }
+.dialog.dt-import-dialog { max-width: 560px; }
+.dt-steps { display: flex; flex-direction: column; gap: 12px; margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 1.7; }
+.dt-steps li > span { display: block; margin-bottom: 6px; color: var(--text-2); }
+.dt-steps .tk-btn { display: inline-flex; align-items: center; gap: 6px; }
+.dt-drop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 16px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: var(--sunken); cursor: pointer; text-align: center; }
+.dt-drop:hover { border-color: var(--accent); }
+.dt-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.dt-drop b { font-size: 13px; font-weight: 500; color: var(--text); word-break: break-all; }
+.dt-drop span { font-size: 12px; color: var(--text-3); }
+.dt-overwrite { font-size: 13px !important; line-height: 1.6; align-items: flex-start !important; }
+.dt-overwrite input { margin-top: 4px; }
+.dt-fails { max-height: 200px; overflow-y: auto; margin: 0; padding: 8px 10px 8px 26px; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: 12.5px; line-height: 1.7; }
+
+/* 自动排班 */
+.dialog.tk-dialog.dt-auto-dialog { max-width: 1080px; }
+.dt-auto { display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 16px; align-items: start; }
+.dt-auto-rules { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dt-auto-rules section, .dt-auto-preview { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.dt-auto h4 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 13.5px; font-weight: 600; }
+.dt-auto h4 .muted { font-size: 12px; font-weight: 400; }
+.dt-h-tools { display: flex; gap: 10px; margin-left: auto; }
+.dt-h-tools .link { font-size: 12px; font-weight: 400; }
+.dt-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dt-auto .pt-field select { height: 34px; }
+.dt-auto .pt-hint { margin: 0; }
+.dt-auto .pt-hint .link { display: inline-flex; align-items: center; gap: 3px; }
+.dt-auto .tk-check { display: flex; font-size: 13px !important; }
+.dt-order { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px; list-style: none; border-radius: var(--radius-sm); background: var(--sunken); }
+.dt-order li { display: flex; align-items: center; gap: 8px; padding: 2px 4px; font-size: 13px; }
+.dt-order-n { width: 18px; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.dt-order .dt-icon-btn { width: 24px; height: 24px; }
+.dt-order-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-skip { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.dt-skip-add { display: flex; gap: 8px; }
+.dt-skip-add input { flex: 1; min-width: 0; }
+.dt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.dt-chips .chip { gap: 2px; padding: 1px 4px 1px 8px; }
+.dt-chips .chip button { display: inline-flex; padding: 2px; border: 0; background: none; color: var(--text-3); cursor: pointer; border-radius: 4px; }
+.dt-chips .chip button:hover { color: var(--danger); }
+.dt-auto-preview { position: sticky; top: 0; max-height: calc(100vh - 190px); min-height: 240px; }
+.dt-plan { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.dt-plan-row { display: grid; grid-template-columns: 112px 44px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.dt-plan-row.we { background: var(--sunken); }
+.dt-plan-date .muted { font-size: 12px; }
+.dt-plan-act { justify-self: start; font-size: 11.5px; padding: 0 6px; border-radius: 4px; background: var(--hover); color: var(--text-2); }
+.dt-plan-act.assign { background: var(--accent-soft); color: var(--accent-text); }
+.dt-plan-act.clear { background: var(--danger-soft); color: var(--danger); }
+.dt-plan-act.unavailable { background: var(--warn-soft); color: var(--warn); }
+.dt-plan-who { display: flex; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.dt-plan-who b { font-weight: 600; }
+.dt-plan-row.keep_existing .dt-plan-who b { font-weight: 400; color: var(--text-2); }
+.dt-plan-why { font-size: 12px; }
+.dt-stats { font-size: 12.5px; }
+.dt-stats summary { cursor: pointer; color: var(--text-2); }
+.dt-stats ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 12px; margin: 6px 0 0; padding: 0; list-style: none; }
+.dt-stats li { display: flex; justify-content: space-between; gap: 8px; }
+.dt-auto-status { margin-right: auto; align-self: center; font-size: 12.5px; color: var(--text-2); line-height: 1.5; }
+
+@media (max-width: 1100px) {
+  .dt-auto { grid-template-columns: 1fr; }
+  .dt-auto-preview { position: static; max-height: none; }
+  .dt-plan { max-height: 420px; }
+}
+
+@media (max-width: 900px) {
+  .dt-actions { margin-left: 0; }
+  .dt-day { min-height: 84px; }
+}
+
+@media (max-width: 640px) {
+  .dt-now { gap: 6px; padding: 10px 10px 0; }
+  .dt-now-item { padding: 8px 10px; }
+  .dt-now-item b { font-size: 14.5px; }
+  .dt-now-sub { display: none; }
+  .dt-bar { padding: 10px; gap: 8px; }
+  .tabs.group-tabs.dt-tabs { width: 100%; }
+  .tabs.group-tabs.dt-tabs button { flex: 1; padding: 0 4px; }
+  .dt-month { flex: 1; }
+  .dt-actions .tk-btn { height: 30px; padding: 0 10px; font-size: 13px; }
+  .dt-body { padding: 10px 8px 16px; }
+  .dt-cal { gap: 3px; }
+  .dt-wk { padding: 0 2px; text-align: center; }
+  .dt-day { min-height: 70px; padding: 4px 3px; gap: 2px; }
+  .dt-date { font-size: 12px; justify-content: center; }
+  .dt-date em { display: none; }
+  .dt-slot { padding: 0 2px; font-size: 11px; line-height: 1.5; border-left: 2px solid var(--dt-s); border-radius: 2px; }
+  .dt-slot.t-ops { border-left-color: var(--dt-o); }
+  .dt-slot i { display: none; }
+  .dt-clash { width: 10px; height: 10px; }
+  .dt-leaves { display: none; }
+  .dt-li { flex-wrap: wrap; gap: 6px 10px; }
+  .dt-li-date { width: auto; flex-direction: row; gap: 6px; align-items: baseline; }
+  .dt-li-main { flex-basis: 100%; order: 3; }
+  .dt-li.swap .dt-li-main { order: 0; }
+  .dt-li.swap > :last-child { margin-left: auto; }
+  .dt-shift-edit { grid-template-columns: 1fr; }
+  .dt-form { grid-template-columns: 1fr 1fr; }
+  .dt-form > label:first-child { grid-column: 1 / -1; }
+  .dt-phone-row { grid-template-columns: 56px minmax(0, 1fr); }
+  .dt-phone-row input { grid-column: 2; }
+  .dt-two { grid-template-columns: 1fr; }
+  .dt-plan-row { grid-template-columns: 92px 40px minmax(0, 1fr); gap: 6px; }
+  .dt-auto-status { flex-basis: 100%; }
+  .dt-auto-dialog .dialog-actions { flex-wrap: wrap; }
+}

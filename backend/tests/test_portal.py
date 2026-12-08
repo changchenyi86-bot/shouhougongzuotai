@@ -121,6 +121,16 @@ def test_only_merged_parts(client, fake):
     assert client.post("/api/portal/admin/nav-links/3/preview", content=b"x").status_code == 200
     assert client.get("/api/portal/admin/nav-links/3").status_code == 404
     assert client.get("/api/portal/admin/settings").status_code == 404
+    # 值班排班
+    for path in ("duty/range-view", "duty/me", "duty/phone", "duty/phone/list", "duty/swap/me", "admin/duty/template", "admin/duty/swap/pending"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    assert client.put("/api/portal/duty/phone/batch", json={}).status_code == 200
+    for path in ("duty/leave", "duty/swap", "duty/swap/5/accept", "admin/duty/shift", "admin/duty/auto-schedule", "admin/duty/import"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.delete("/api/portal/admin/duty/shift/5").status_code == 200
+    assert client.delete("/api/portal/duty/leave/5").status_code == 200
+    assert client.get("/api/portal/duty-calendar").status_code == 404
+    assert client.post("/api/portal/duty/swap/5/approve").status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404

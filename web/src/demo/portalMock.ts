@@ -1,4 +1,5 @@
 import { MockHttpError } from "./httpError";
+import { handleDuty } from "./dutyMock";
 type Row = Record<string, any>;
 type Me = {
   name: string;
@@ -1870,6 +1871,10 @@ export function handlePortal(path: string, query: URLSearchParams, method: strin
   }
   if (path.startsWith("nav-links") || path.startsWith("admin/nav-links")) {
     return handleNav(path, method, data, me, raw);
+  }
+  if (path.startsWith("duty/") || path.startsWith("admin/duty/")) {
+    const list = people.map(([name, username], i) => ({ id: i + 1, name, org_group: username === "huyaomin" || username === "lintao" ? "运维组" : "技术支持组" }));
+    return handleDuty(path, query, method, data, list, list.find((u) => u.name === me.name) ?? list[0]);
   }
   if (path === "auth/me" || path === "users" || path.startsWith("ops/tasks")) {
     return handleTasks(path, query, method, data, me);
