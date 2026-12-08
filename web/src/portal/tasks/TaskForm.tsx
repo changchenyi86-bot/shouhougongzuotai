@@ -303,10 +303,6 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
                   <small className="pt-sub">售前默认一个月，非售前一年</small>
                 )}
               </label>
-              <label>
-                <span>任务分值</span>
-                <input type="number" min="0" step="0.1" value={f.score} onChange={(e) => set("score", e.target.value)} placeholder="如 0.5" />
-              </label>
 
               <div className="pt-span3 pt-field-row">
                 <span className="pt-label">
@@ -404,7 +400,7 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
 
           <section className="pt-sec">
             <h4>
-              金额与备注<small>选填</small>
+              金额、分值与备注<small>选填</small>
             </h4>
             <div className="tk-form">
               <label>
@@ -415,7 +411,10 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
                 <span>分摊月数</span>
                 <input type="number" min="0" step="1" value={f.months} onChange={(e) => set("months", e.target.value)} />
               </label>
-              <span />
+              <label>
+                <span>任务分值</span>
+                <input type="number" min="0" step="0.1" value={f.score} onChange={(e) => set("score", e.target.value)} placeholder="如 0.5" />
+              </label>
               <label className="wide">
                 <span>备注说明</span>
                 <textarea rows={3} value={f.note} onChange={(e) => set("note", e.target.value)} placeholder="要做什么、注意事项" />
