@@ -293,6 +293,23 @@ def test_archived_copy_is_matched_not_shown_twice(sending):
     assert [o["id"] for o in out] == [tid] and out[0]["landed"] and out[0]["recall_until"]
 
 
+def test_archived_copy_with_colleague_alias_is_matched(sending):
+    # 12-07 真机：@ 设了别名的同事，群里那条是「@平台-小帆(平台-小帆) 帮忙看下」，也认成工作台发出的这条
+    _online(sending)
+    sid = _msg(sending, 1)
+    r = sending.post(f"/api/suggestions/{sid}/adopt", json={
+        "send": True, "content": "@平台-小帆 帮忙看下", "mentions": [{"user_id": "xiaofan", "name": "平台-小帆"}]})
+    assert r.status_code == 200, r.text
+    task = _claim(sending)["task"]
+    assert sending.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                        json={"agent_id": "pc1", "ok": True}).json()["status"] == "sent"
+    _archived(sending, 1, "@平台-小帆(别名) 不是这条")
+    assert _outbox(sending)[0]["landed"] is False
+    mid = _archived(sending, 2, "@平台-小帆(平台-小帆)\u2005帮忙看下")
+    out = _outbox(sending)[0]
+    assert out["landed"] is True and out["message_ids"] == [mid]
+
+
 def test_other_people_or_old_messages_are_not_matched(sending):
     _online(sending)
     _, tid = _sent_reply(sending, content="好的")
