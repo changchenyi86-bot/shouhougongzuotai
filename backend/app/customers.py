@@ -5,8 +5,9 @@
 - 群对应哪家客户：售后系统群绑定 sw_admin.biz_qiyu_chat_bind（chat_id 就是企业微信群 id）为主，
   任务表库 ops_portal_prod.wecom_customer_groups 为辅
 - 签约公司、等级、分组、销售、已购产品：sw_ticket.biz_customer_repurchase
-- 技术支持、运维、维保状态和到期日：以任务表 ops_portal_prod.ops_tasks（客户服务任务）为准；
-  任务表里没有的，技术支持和运维用运维门户 customer_envs 补，维保用售后系统维保总览 sw_admin.v_fpm_customer_line 补
+- 技术支持、运维：只认任务表 ops_portal_prod.ops_tasks 里进行中的客户服务任务，没有就空着
+  （用户 12-08 定：负责人唯一依据是任务表；运维门户 customer_envs 里的人是旧登记，不用）
+- 维保状态和到期日：以任务表为准，任务表里没有的用售后系统维保总览 sw_admin.v_fpm_customer_line 补
 - 商务状态：sw_admin.biz_crm_customer_profile
 - 环境：运维门户 customer_envs 及其下的环境实例、版本；售后系统环境表 biz_cus_env_info；
   集群类型 sw_ticket.sys_customer_cluster
@@ -355,8 +356,9 @@ def _task_aliases(src: dict) -> dict[str, str]:
 
 
 def _merge_people(envs: list[dict], people: dict[str, dict]) -> list[dict]:
-    """技术支持、运维以任务表为准；任务表里这个产品没有人的，用运维门户的补。"""
-    envs = [dict(e) for e in envs]
+    """技术支持、运维只认任务表（进行中的任务）；任务表里这个产品没有人的就空着，不用运维门户的旧登记
+    （12-08 华信咨询：任务表没有有数BI 任务，档案却显示运维门户里的宋奔）。"""
+    envs = [dict(e, tech_support=None, ops_support=None, tech_source=None, ops_source=None) for e in envs]
     by_product = {e["product"]: e for e in envs}
     for product, p in people.items():
         e = by_product.get(product)
