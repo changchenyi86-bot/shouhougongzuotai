@@ -888,6 +888,7 @@ export default function Composer(props: Props) {
   return (
     <div
       className={`composer ${dragging ? "dragging" : ""}`}
+      data-unsaved={files.some((f) => !f.from) ? "1" : undefined} // 自己加的附件还没发：上线新版时不自动刷新页面
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault(); // 拖文件进来不让浏览器直接打开它
