@@ -456,6 +456,9 @@ class Conversation(Base):
     co_assignee_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("staff.id", ondelete="SET NULL"), index=True, comment="另一组一起处理的人")
     co_assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    # 两组一起处理时自己点了结束的那组（BI 运维算 BI 组）。客户再发消息前，后台定时补人不再给这组补
+    # （12-08 姜瑜点结束后每几分钟又被加回来）；客户发新消息时清掉、照常补人
+    left_team_id: Mapped[uuid.UUID | None] = mapped_column(comment="两组一起处理时自己结束了的那组")
     assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[assignee_id])
     co_assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[co_assignee_id])
 

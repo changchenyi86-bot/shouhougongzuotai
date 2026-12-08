@@ -222,13 +222,27 @@ def missing_teams(session: Session, conv: Conversation, recheck: float | None = 
     return [t for t in teams if t.id not in covered]
 
 
-def fill_co(session: Session, conv: Conversation) -> bool:
+def _side_team(session: Session, staff: Staff) -> uuid.UUID | None:
+    """他算哪个组那一边：BI 运维这种「某组的运维」算它服务的那个组（和 missing_teams 的算法一致）。"""
+    team = session.get(Team, staff.team_id) if staff.team_id else None
+    return (team.ops_for_team_id or team.id) if team else None
+
+
+def mark_left(session: Session, conv: Conversation, staff: Staff) -> None:
+    """两组一起处理的会话，他自己点了结束（leave 返回 True 之后调）：记下他那组，
+    客户再发消息前 assign_waiting 不再给这组补人。成员停用、改管理员交出会话时不记，那组照常补人。"""
+    conv.left_team_id = _side_team(session, staff)
+
+
+def fill_co(session: Session, conv: Conversation, skip_left: bool = False) -> bool:
     """几个组的号都在的群：还没人的那个组，给它在线、手上最少的人（这个组在群里的负责人在线就给负责人）。
     排第一的组没人在线、会话还没分出去时，先给后面那组的人。都没人在线先空着，有人上线后 assign_waiting 再分。
-    返回这次有没有分出去。"""
+    skip_left：后台定时补人时不给自己结束了的那组补（见 mark_left）。返回这次有没有分出去。"""
     if conv.co_assignee_id is not None:
         return False
     for team in missing_teams(session, conv):
+        if skip_left and team.id == conv.left_team_id:
+            continue
         owner = team_owner(session, conv.channel, conv.group_id, team)
         staff = _pick_for_owner(session, owner) if owner is not None else _pick_in_team(session, team)
         if staff is None or staff.id in handlers(conv):
@@ -266,8 +280,10 @@ def open_conversation(session: Session, channel: Channel, group_id: str, at: dat
     """客户发来要处理的消息时调用：群里没有进行中的会话就开一个，并按规则分配。"""
     conv = current(session, channel, group_id)
     if conv is not None:
-        # 两组一起处理的群：之前有一组结束了，客户又发消息，那一组再分一个人
-        if fill_co(session, conv):
+        # 两组一起处理的群：之前有一组结束了，客户又发消息，那一组再分一个人（那组当时没人在线的，之后定时补）
+        cleared = conv.left_team_id is not None
+        conv.left_team_id = None
+        if fill_co(session, conv) or cleared:
             session.commit()
         return conv
     conv = Conversation(channel=channel, group_id=group_id, opened_at=at or _now())
@@ -372,7 +388,7 @@ def assign_waiting(session: Session) -> int:
         staff = pick(session, conv.channel, conv.group_id)
         if staff is not None:
             assign(conv, staff)
-        if staff is not None or fill_co(session, conv):  # 两组一起处理的群：第一组没人在线先给另一组
+        if staff is not None or fill_co(session, conv, skip_left=True):  # 两组一起处理的群：第一组没人在线先给另一组
             session.flush()  # 会话不自动 flush：先写进去，下一个挑「手上最少」时才算上刚分的
             moved += 1
     session.commit()
@@ -383,16 +399,17 @@ def assign_waiting(session: Session) -> int:
         SendAgent.takes_groups.is_(True), SendAgent.team_id.is_not(None))) or 0
     if takers < 2:
         return moved
+    # 自己点了结束的那组不算缺人（客户再发消息才补，见 mark_left）
     ids = [c.id for c in session.scalars(select(Conversation).where(
         Conversation.ended_at.is_(None), Conversation.assignee_id.is_not(None), Conversation.co_assignee_id.is_(None)))
-        if missing_teams(session, c, CO_RECHECK)]
+        if any(t.id != c.left_team_id for t in missing_teams(session, c, CO_RECHECK))]
     session.commit()
     if not ids:
         return moved
     for conv in session.scalars(select(Conversation).where(
             Conversation.id.in_(ids), Conversation.ended_at.is_(None), Conversation.co_assignee_id.is_(None))
             .with_for_update().execution_options(populate_existing=True)):
-        if fill_co(session, conv):
+        if fill_co(session, conv, skip_left=True):
             session.flush()
             moved += 1
     session.commit()

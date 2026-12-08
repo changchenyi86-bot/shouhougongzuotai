@@ -452,6 +452,68 @@ def test_both_accounts_in_group_two_teams_handle_it(client, monkeypatch):
     assert r["ended_at"] is not None and not _group(client, "wrMix")["conversation_open"]
 
 
+def test_side_ended_not_refilled_until_customer_writes(client, monkeypatch):
+    """12-08 姜瑜：两组一起处理的群，BI 这边点了结束，后台每分钟补人又把她加回来。
+    自己结束的那组，客户再发消息前不补；客户发了照常补；另一组也结束，会话才真结束。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrMix": {"pingtai", "xiaoyi"}})
+    _, jy_c = _member(client, "姜瑜", "BI 组")
+    _, ops_c = _member(client, "张鸿运", "中台运维组")
+    _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
+    g = _group(client, "wrMix")
+    assert {g["assignee"]["name"], g["co_assignee"]["name"]} == {"姜瑜", "张鸿运"}
+    assert _end_by(jy_c, "wrMix")["handed_to"] == "张鸿运"
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 0
+        assert routing.assign_waiting(s) == 0
+    g = _group(client, "wrMix")
+    assert g["assignee"]["name"] == "张鸿运" and g["co_assignee"] is None  # 没再把姜瑜加回来
+    # 客户又发消息：BI 再分一个人
+    _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
+    assert _group(client, "wrMix")["co_assignee"]["name"] == "姜瑜"
+    # 客户发消息时 BI 没人在线：先空着，有人上线后定时补人照常补上（标记已清掉）
+    assert _end_by(jy_c, "wrMix")["handed_to"] == "张鸿运"
+    jy_c.put("/api/auth/me/status", json={"status": "away"})
+    _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
+    assert _group(client, "wrMix")["co_assignee"] is None
+    jy_c.put("/api/auth/me/status", json={"status": "online"})
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 1
+    assert _group(client, "wrMix")["co_assignee"]["name"] == "姜瑜"
+    # BI 再结束、运维也结束：会话真的结束
+    _end_by(jy_c, "wrMix")
+    assert _end_by(ops_c, "wrMix")["ended_at"] is not None
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 0
+    assert not _group(client, "wrMix")["conversation_open"]
+
+
+def test_side_ended_by_ops_of_team_counts_as_that_team(client, monkeypatch):
+    """BI 运维（BI 组的运维）点了结束：算 BI 这边结束，定时补人也不给 BI 组补。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrMix": {"pingtai", "xiaoyi"}})
+    bi = _teams(client)["BI 组"]
+    r = client.post("/api/teams", json={"name": "BI 运维"})
+    assert r.status_code == 201, r.text
+    from app.models import Team
+    with db.SessionLocal() as s:
+        s.get(Team, __import__("uuid").UUID(r.json()["id"])).ops_for_team_id = __import__("uuid").UUID(bi)
+        s.commit()
+    _, ops_c = _member(client, "张鸿运", "中台运维组")
+    _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
+    assert _group(client, "wrMix")["co_assignee"] is None  # BI 组没人在线
+    _, hu_c = _member(client, "胡耀民", "BI 运维")
+    _, jy_c = _member(client, "姜瑜", "BI 组")
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 1
+    co = _group(client, "wrMix")["co_assignee"]["name"]
+    c = hu_c if co == "胡耀民" else jy_c
+    assert _end_by(c, "wrMix")["handed_to"] == "张鸿运"
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 0
+    assert _group(client, "wrMix")["co_assignee"] is None
+
+
 def test_both_accounts_other_team_offline_filled_later(client, monkeypatch):
     monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
     _ops_setup(client, monkeypatch, {"wrMix": {"pingtai", "xiaoyi"}})

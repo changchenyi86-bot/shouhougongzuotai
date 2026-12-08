@@ -820,7 +820,9 @@ def end_conversation(body: EndIn, staff: Staff = Depends(current_staff),
     if conv is None and not open_sugs and not unsent:
         raise HTTPException(status.HTTP_409_CONFLICT, "这个群现在没有进行中的会话")
     if conv is not None and routing.leave(conv, staff):
-        # 两组一起处理：只是他这边结束，另一组的人接着处理，客户消息不随之结束
+        # 两组一起处理：只是他这边结束，另一组的人接着处理，客户消息不随之结束；
+        # 客户再发消息前不再给他这组补人（不然后台每分钟补人又把他加回来）
+        routing.mark_left(session, conv, staff)
         for sug in session.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id).where(
                 Message.channel == body.channel, Message.group_id == body.group_id,
                 Message.sent_at >= conv.opened_at, Suggestion.duty == "both")):
