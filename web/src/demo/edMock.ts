@@ -293,7 +293,8 @@ function seedHistory() {
         due_at: planned ? at(days - (n % 12 === 0 ? 5 : 0), "18:00") : null,
         original_due_at: null,
         due_history: [],
-        management: {},
+        // 偶尔有一条做完了但客户投诉的（目标看板的「正常交付完成率」不算它）
+        management: planned && n % 40 === 0 ? { customer_complaint: true, complaint_note: "客户反馈处理后报表仍偶发变慢，要求再排查一次" } : {},
         actual_hours: hours,
         block_reason: "",
         blocked_at: null,
@@ -683,6 +684,8 @@ export function edAddGovTask(d: Row, me: EdMe): Row {
 }
 /** 客户的具体环境（版本台账） */
 export const edEnvironmentsOf = (customer: string): Row[] => clone(ENVS.filter((e) => e.customer_name === customer));
+/** 目标看板（dashboardMock）：版本台账里的全部具体环境 */
+export const edEnvironments = (): Row[] => clone(ENVS);
 /** 演示客户：名称 → 编号 */
 export const edCustomers = (): [string, number][] => Object.entries(CUSTOMER_IDS);
 /** 团队分析（teamMock）：客户负责情况 */

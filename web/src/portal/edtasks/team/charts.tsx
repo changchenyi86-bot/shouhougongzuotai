@@ -143,6 +143,97 @@ export function ColumnChart({
   );
 }
 
+/* ---------- 每天一个点的折线：目标看板的期间业务趋势 ---------- */
+
+export type LineSeries = { name: string; color: string; values: number[] };
+
+export function LineChart({
+  labels,
+  series,
+  ariaLabel,
+  height = 224,
+  tip,
+}: {
+  labels: string[];
+  series: LineSeries[];
+  ariaLabel: string;
+  height?: number;
+  tip: (i: number) => { title: string; lines: TipLine[] };
+}) {
+  const [box, width] = useWidth();
+  const [hover, setHover] = useState<number | null>(null);
+  const yt = ticks(Math.max(0, ...series.flatMap((s) => s.values)), true);
+  const yMax = yt[yt.length - 1] || 1;
+  const pad = { ...PAD, left: 40, right: 16 };
+  const innerW = width - pad.left - pad.right,
+    innerH = height - pad.top - pad.bottom;
+  const n = Math.max(1, labels.length);
+  const step = n > 1 ? innerW / (n - 1) : 0;
+  const cx = (i: number) => (n > 1 ? pad.left + i * step : pad.left + innerW / 2);
+  const y = (v: number) => pad.top + innerH - (v / yMax) * innerH;
+  const every = Math.max(1, Math.ceil(n / Math.max(1, Math.min(10, Math.floor(innerW / Math.max(64, labelWidth(labels)))))));
+  const r = n > 60 ? 0 : 3;
+  const pick = (clientX: number) => {
+    const rect = box.current?.getBoundingClientRect();
+    if (!rect || !labels.length) return null;
+    const i = n > 1 ? Math.round((clientX - rect.left - pad.left) / step) : 0;
+    return Math.max(0, Math.min(n - 1, i));
+  };
+  const t = hover !== null ? tip(hover) : null;
+  return (
+    <div>
+      <div
+        ref={box}
+        className="tm-chart"
+        style={{ height }}
+        role="img"
+        aria-label={ariaLabel}
+        onMouseMove={(e) => setHover(pick(e.clientX))}
+        onMouseLeave={() => setHover(null)}
+      >
+        <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+          {yt.map((v) => (
+            <g key={v}>
+              <line className="tm-grid" x1={pad.left} x2={width - pad.right} y1={y(v)} y2={y(v)} />
+              <text className="ops-axis" x={pad.left - 8} y={y(v)} dy="0.32em" textAnchor="end">
+                {num(v)}
+              </text>
+            </g>
+          ))}
+          <line className="tm-axis-line" x1={pad.left} x2={width - pad.right} y1={pad.top + innerH} y2={pad.top + innerH} />
+          {hover !== null && <line className="tm-crosshair" x1={cx(hover)} x2={cx(hover)} y1={pad.top} y2={pad.top + innerH} />}
+          {series.map((s) => (
+            <g key={s.name}>
+              <path d={s.values.map((v, i) => `${i ? "L" : "M"}${cx(i).toFixed(1)},${y(v).toFixed(1)}`).join("")} fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" />
+              {s.values.map((v, i) =>
+                r || hover === i ? <circle key={i} cx={cx(i)} cy={y(v)} r={hover === i ? 4.5 : r} fill={s.color} stroke="var(--panel)" strokeWidth={hover === i ? 2 : 1.5} /> : null,
+              )}
+            </g>
+          ))}
+          {labels.map((l, i) =>
+            i % every === 0 ? (
+              <text key={i} className="ops-axis" x={cx(i)} y={height - 8} textAnchor={i === 0 && n > 1 ? "start" : i === n - 1 && n > 1 ? "end" : "middle"}>
+                {l}
+              </text>
+            ) : null,
+          )}
+        </svg>
+        {t && hover !== null && <Tip left={cx(hover)} width={width} title={t.title} lines={t.lines} />}
+      </div>
+      {series.length > 1 && (
+        <div className="tm-line-legend">
+          {series.map((s) => (
+            <span key={s.name}>
+              <i style={{ background: s.color }} />
+              {s.name}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------- 人员登记工时：每人一根柱（柱状对比）或一条线（趋势对比） ---------- */
 
 export type MemberSeries = { name: string; color: string; values: (number | null)[] };

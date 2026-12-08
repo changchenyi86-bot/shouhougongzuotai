@@ -6,6 +6,7 @@ import { handleGovernance } from "./governanceMock";
 import { handleBoard } from "./boardMock";
 import { handleIncidents } from "./incidentMock";
 import { handleTeamStats } from "./teamMock";
+import { handleDashboard } from "./dashboardMock";
 type Row = Record<string, any>;
 type Me = {
   name: string;
@@ -1893,6 +1894,7 @@ export function handlePortal(path: string, query: URLSearchParams, method: strin
   if (path.startsWith("ops/changes") || path === "ops/change-schedule") {
     return handleChanges(path, query, method, data, { name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user" });
   }
+  if (path.startsWith("ops/ed-dashboard")) return handleDashboard(path, query, method);
   if (path.startsWith("ops/work-task") || path.startsWith("ops/governance") || path.startsWith("ops/team-board") || path.startsWith("ops/ed-incidents") || path.startsWith("ops/ed-retrospectives") || path === "ops/ed-versions/environments" || path === "customer-envs/remark") {
     const id = people.findIndex((p) => p[1] === me.username) + 1;
     const edMe = { id, name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user", org_group: "技术支持组" };

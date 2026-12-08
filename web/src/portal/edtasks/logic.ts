@@ -73,6 +73,9 @@ const MOVED: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^\/ops\/work-tasks\?tab=governance$/, () => "#ed-tasks/governance"],
   [/^\/ops\/work-tasks\?tab=team(?:&analysis=([a-z]+))?$/, (m) => teamHash(parseTeamView(m[1]))],
   [/^\/ops\/(?:work-tasks\?tab=service|service|sla)$/, () => "#ed-tasks/team"],
+  [/^\/ops\/dashboard$/, () => "#ed-dashboard"],
+  // 客户环境信息：带上客户名、产品、环境类型，打开客户资料并选中这家客户
+  [/^\/customers\/envs(\?.*)?$/, (m) => `#customers${m[1] || ""}`],
 ];
 export function edLink(path: string): { href: string; here: boolean } {
   for (const [re, to] of MOVED) {

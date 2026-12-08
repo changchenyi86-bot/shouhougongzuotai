@@ -49,15 +49,30 @@ export default function CustomersPage({ notify }: Props) {
   return <Customers me={me} notify={notify} />;
 }
 
+/** 别的页面（如目标看板）带着客户名、产品打开：#customers?customer_name=…&product_type=…
+ *  按名字找到这家客户选中，右边打开这个产品的资料；列表不按产品、环境类型筛，免得这家客户被筛掉 */
+function linkedCustomer() {
+  if (!location.hash.startsWith("#customers?")) return null;
+  const p = new URLSearchParams(location.hash.slice("#customers?".length));
+  const product = p.get("product_type") || "";
+  return { name: (p.get("customer_name") || "").trim(), product: PRODUCT_TABS.some(([k]) => k === product) ? product : "" };
+}
+
 function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void }) {
   const admin = isCustomerAdmin(me);
+  const [linked] = useState(linkedCustomer);
   const [product, setProduct] = useState("");
   const [quick, setQuick] = useState("");
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(linked?.name ?? "");
   const [more, setMore] = useState(false);
   const [service, setService] = useState("");
   const [license, setLicense] = useState("");
   const [envType, setEnvType] = useState("");
+  // 带着客户名打开的：第一次取到列表时选中这家客户，地址换回 #customers
+  const pickName = useRef(linked?.name ?? "");
+  useEffect(() => {
+    if (linked) history.replaceState(null, "", "#customers");
+  }, [linked]);
   const [items, setItems] = useState<CustomerRow[] | null>(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -86,7 +101,9 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
           setPage(nextPage);
           setError(null);
           // 右边开着的客户跟着刷新（负责人、维保状态可能变了）
-          setSelected((cur) => (cur ? (rows.find((r) => r.customer_id === cur.customer_id) ?? cur) : cur));
+          const linkedRow = pickName.current ? rows.find((r) => r.customer_name === pickName.current) : undefined;
+          pickName.current = "";
+          setSelected((cur) => linkedRow ?? (cur ? (rows.find((r) => r.customer_id === cur.customer_id) ?? cur) : cur));
         })
         .catch((e: Error) => setError(e.message)),
     [key],
@@ -215,7 +232,7 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
             key={selected.customer_id}
             row={selected}
             me={me}
-            initialProduct={product}
+            initialProduct={product || (linked && selected.customer_name === linked.name ? linked.product : "")}
             notify={notify}
             onBack={() => setSelected(null)}
             onChanged={() => load(1)}

@@ -422,6 +422,15 @@ function sourceOf(kind: string, r: Row): Row {
   };
 }
 /** 挑选列表（最多 20 条）：故障只给故障登记里的故障，跟进记录给全部 */
+/** 目标看板（dashboardMock）：ED 故障和跟进记录（带上进度） */
+export function incidentDashboardSources(): { incidents: Row[]; retros: Row[] } {
+  seed();
+  return {
+    incidents: clone(records.filter((r) => r.record_kind === "incident")).map((r) => ({ ...r, resolved: resolvedOf(r) })),
+    retros: retros.map((rt) => ({ ...clone(rt), progress: progress(rt) })),
+  };
+}
+
 export function incidentBoardSources(kind: string, q: string): Row[] {
   seed();
   const s = q.trim();

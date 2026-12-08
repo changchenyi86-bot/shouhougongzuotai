@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析）、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析）、运维目标看板、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -90,6 +90,8 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"PUT"}, r"ops/ed-incidents/\d+"),
     (_R, r"ops/ed-retrospectives(/\d+|/incident/\d+)?"),
     ({"POST"}, r"ops/ed-retrospectives/(summary|\d+/task)"),
+    # 运维目标看板：指标、待跟进清单、趋势和指标明细只读。明细只有事项名、客户、环境类型、负责人、状态和时间，不含授权编号
+    (_R, r"ops/ed-dashboard(/details)?"),
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}

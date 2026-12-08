@@ -208,6 +208,11 @@ def test_only_merged_parts(client, fake):
     assert client.put("/api/portal/ops/ed-retrospectives/7", json={}).status_code == 404
     assert client.get("/api/portal/ops/incidents").status_code == 404
     assert client.get("/api/portal/ops/ed-retrospectives/stats").status_code == 404
+    # 运维目标看板：看板和指标明细只读；旧系统的指标快照、写操作不转
+    for path in ("ops/ed-dashboard", "ops/ed-dashboard/details"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    assert client.post("/api/portal/ops/ed-dashboard", json={}).status_code == 404
+    assert client.get("/api/portal/ops/kpi/trend").status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404
