@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { fetchOpsAnswers, fetchOpsAssignments, fetchOpsSnapshot, fetchOpsSync, startOpsSync } from "../api";
+import { cachedOpsSnapshot, fetchOpsAnswers, fetchOpsAssignments, fetchOpsSnapshot, fetchOpsSync, startOpsSync } from "../api";
 import LineChart, { type Series } from "./LineChart";
 import {
   activityAt,
@@ -763,15 +763,22 @@ function Dashboard({ snapshot, onUpdated }: { snapshot: Snapshot; onUpdated: () 
 }
 
 /** 运营看板 · 智能客服（原 help-analysis 看板搬进来）。只有管理员能看。 */
+const complete = (d: Snapshot | null): d is Snapshot =>
+  !!d && d.metadata?.kind === "verified_snapshot" && Array.isArray(d.entries) && d.entries.length === d.metadata.totalQuestions;
+
 export default function OpsDashboard() {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  // 这次打开工作台看过的看板数据先直接显示（12-07 每次切到看板都要重新下载、解析 6.7MB，等一两秒）
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(() => {
+    const d = cachedOpsSnapshot();
+    return complete(d) ? d : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     fetchOpsSnapshot()
       .then((d) => {
-        if (d.metadata?.kind !== "verified_snapshot" || !Array.isArray(d.entries) || d.entries.length !== d.metadata.totalQuestions) throw new Error("数据不完整");
+        if (!complete(d)) throw new Error("数据不完整");
         if (live) {
           setSnapshot(d);
           setError(null);
