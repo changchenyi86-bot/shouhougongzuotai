@@ -399,7 +399,7 @@ export default function App() {
         )}
         {current === "售后任务" && <TasksPage notify={notify} onChanged={loadTaskBadge} />}
         {current === "客户资料" && <CustomersPage notify={notify} />}
-        {current === "值班排班" && <DutyPage notify={notify} />}
+        {current === "值班排班" && <DutyPage />}
         {current === "内部导航" && <NavPage notify={notify} />}
         {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}

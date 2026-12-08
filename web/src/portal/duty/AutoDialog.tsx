@@ -1,17 +1,17 @@
-// 自动排班：定范围、班次、参与的人和分配方式，旧系统先算出预览，确认后一次保存并通知值班的人
-import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, RefreshCw, TriangleAlert, X } from "lucide-react";
+// 自动排班，照旧系统的全屏弹窗：左边定范围、人员、分配方式和日期规则，右边自动出预览，确认后统一发布并通知值班的人
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, CalendarDays, CalendarRange, Check, Loader2, RefreshCw, Settings2, Users } from "lucide-react";
+import Modal from "./Modal";
 import { usePeople } from "./PersonSelect";
 import {
-  SHIFT_LABEL,
-  SHIFT_TYPES,
   addDays,
   addMonth,
+  daysBetween,
   isWeekend,
   nowBJ,
   previewAuto,
   runAuto,
-  shortDay,
+  weekStartOf,
   weekdayOf,
   type AutoPlanItem,
   type AutoPreview,
@@ -20,48 +20,68 @@ import {
 } from "./api";
 
 const MAX_DAYS = 120;
-const GROUP_OF: Record<ShiftType, string> = { support: "技术支持组", ops: "运维组" };
 const newSeed = () => Date.now() * 1000 + Math.floor(Math.random() * 1000);
-const span = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400_000) + 1;
+const ACTION: Record<AutoPlanItem["action"], string> = {
+  assign: "新安排",
+  keep_existing: "保留已有",
+  clear: "清空安排",
+  skip_excluded: "不排班",
+  unavailable: "待补班",
+};
+const tone = (a: AutoPlanItem["action"]) => (a === "assign" ? "assign" : a === "unavailable" || a === "clear" ? "warn" : "plain");
+const personOf = (i: AutoPlanItem) => (i.action === "keep_existing" ? i.prev_engineer || i.engineer : i.engineer);
 
-export default function AutoDialog({ month, onClose, onDone }: { month: string; onClose: () => void; onDone: (text: string) => void }) {
-  const today = nowBJ().today;
-  const monthStart = `${month}-01`;
-  const monthEnd = addDays(addMonth(monthStart, 1), -1);
-  const [start, setStart] = useState(today > monthStart && today <= monthEnd ? today : monthStart);
-  const [end, setEnd] = useState(monthEnd);
-  const [type, setType] = useState<ShiftType>("support");
+export default function AutoDialog({
+  defaultStart,
+  defaultEnd,
+  onClose,
+  onDone,
+}: {
+  defaultStart: string;
+  defaultEnd: string;
+  onClose: () => void;
+  onDone: (summary: AutoPreview["summary"] | null) => void;
+}) {
   const people = usePeople();
-  const groups = useMemo(
-    () => [...new Set((people ?? []).map((p) => p.org_group?.trim()).filter((g): g is string => Boolean(g)))],
-    [people],
-  );
+  const [start, setStart] = useState(defaultStart);
+  const [end, setEnd] = useState(defaultEnd);
+  const [shiftType, setShiftType] = useState<ShiftType>("ops");
   const [group, setGroup] = useState("");
   const [excluded, setExcluded] = useState<number[]>([]);
-  const [ordered, setOrdered] = useState(false);
-  const [order, setOrder] = useState<number[]>([]);
-  const [cont, setCont] = useState(true);
-  const [fillOnly, setFillOnly] = useState(true);
-  const [weekends, setWeekends] = useState(true);
   const [skipDates, setSkipDates] = useState<string[]>([]);
   const [skipInput, setSkipInput] = useState("");
+  const [weekends, setWeekends] = useState(true);
+  const [fillOnly, setFillOnly] = useState(true);
+  const [ordered, setOrdered] = useState(false);
+  const [cont, setCont] = useState(true);
+  const [order, setOrder] = useState<number[]>([]);
   const [seed, setSeed] = useState(newSeed);
   const [retry, setRetry] = useState(0);
-  const [preview, setPreview] = useState<{ key: string; value: AutoPreview; req: AutoRequest } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [previewErr, setPreviewErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [previewErr, setPreviewErr] = useState("");
+  const [actionErr, setActionErr] = useState("");
+  const [result, setResult] = useState<{ value: AutoPreview; key: string; req: AutoRequest } | null>(null);
+  const [view, setView] = useState<"calendar" | "list">(() => (window.matchMedia?.("(max-width: 639px)").matches ? "list" : "calendar"));
+  const [mobileTab, setMobileTab] = useState<"rules" | "preview">("rules");
+  const [dragging, setDragging] = useState<number | null>(null);
+  const seq = useRef(0);
 
+  const groups = useMemo(
+    () => [...new Set((people ?? []).map((p) => p.org_group?.trim()).filter((g): g is string => Boolean(g)))].sort((a, b) => a.localeCompare(b, "zh-CN")),
+    [people],
+  );
+  const groupSize = (g: string) => (people ?? []).filter((p) => p.org_group?.trim() === g).length;
   useEffect(() => {
-    if (!group && groups.length) setGroup(groups.includes(GROUP_OF[type]) ? GROUP_OF[type] : groups[0]);
-  }, [groups, group, type]);
-
-  const members = useMemo(() => (people ?? []).filter((p) => p.org_group?.trim() === group), [people, group]);
+    if (!group && groups.length) setGroup(groups.includes("运维组") ? "运维组" : groups[0]);
+  }, [groups, group]);
+  const members = useMemo(
+    () => (people ?? []).filter((p) => p.org_group?.trim() === group).sort((a, b) => a.name.localeCompare(b.name, "zh-CN")),
+    [people, group],
+  );
   const participants = members.filter((p) => !excluded.includes(p.id));
   const nameOf = (id: number) => members.find((p) => p.id === id)?.name ?? "";
-
-  // 轮转顺序跟着参与的人走：去掉不参加的，新加的排到最后
+  const pids = participants.map((p) => p.id).join();
   useEffect(() => {
     const ids = participants.map((p) => p.id);
     setOrder((prev) => {
@@ -69,371 +89,599 @@ export default function AutoDialog({ month, onClose, onDone }: { month: string; 
       return next.join() === prev.join() ? prev : next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [participants.map((p) => p.id).join()]);
+  }, [pids]);
 
-  const days = start && end && end >= start ? span(start, end) : 0;
+  const okDates = /^\d{4}-\d{2}-\d{2}$/.test(start) && /^\d{4}-\d{2}-\d{2}$/.test(end);
+  const days = okDates ? daysBetween(start, end) + 1 : 0;
   const validRange = days > 0 && days <= MAX_DAYS;
   const skips = new Set(skipDates.filter((d) => d >= start && d <= end));
   if (!weekends && validRange) for (let d = start; d <= end; d = addDays(d, 1)) if (isWeekend(d)) skips.add(d);
   const req: AutoRequest = {
     start,
     end,
-    shift_type: type,
+    shift_type: shiftType,
     org_group: group,
     fill_empty_only: fillOnly,
-    exclude_user_ids: excluded.filter((id) => members.some((p) => p.id === id)),
+    exclude_user_ids: excluded,
     exclude_dates: [...skips].sort(),
     publish_after: true,
     seed,
     ...(ordered ? { ordered_user_ids: order, continue_rotation: cont } : {}),
   };
-  const key = JSON.stringify(req);
-  const ready = validRange && Boolean(group) && participants.length > 0 && (!ordered || order.length === participants.length);
+  const key = JSON.stringify({ req, people: members.map((p) => [p.id, p.name]) });
+  const canPreview = validRange && Boolean(group) && participants.length > 0 && (!ordered || order.length === participants.length);
 
-  // 规则一改就重新预览（预览不改任何排班）
+  // 规则一改就重新出预览（预览不改任何排班）
+  const reqRef = useRef(req);
+  reqRef.current = req;
   useEffect(() => {
-    setErr(null);
-    if (!ready) {
-      setPreview(null);
-      setPreviewErr(null);
-      setLoading(false);
+    const n = ++seq.current;
+    setResult(null);
+    setPreviewErr("");
+    setActionErr("");
+    if (!canPreview) {
+      setPreviewing(false);
       return;
     }
-    setLoading(true);
-    setPreviewErr(null);
+    setPreviewing(true);
     let stop = false;
-    const snapshot = req;
+    const snapshot = reqRef.current;
     const t = setTimeout(() => {
       previewAuto(snapshot)
         .then((v) => {
-          if (stop) return;
-          if (!v?.preview_token || !Array.isArray(v.plan)) throw new Error("旧系统没算出预览，请重试");
-          setPreview({ key, value: v, req: snapshot });
+          if (stop || n !== seq.current) return;
+          if (!v?.preview_token || !Array.isArray(v.plan)) throw new Error("服务未返回有效预览，请重试");
+          setResult({ value: v, key, req: snapshot });
         })
-        .catch((e: Error) => {
-          if (stop) return;
-          setPreview(null);
-          setPreviewErr(e.message);
-        })
-        .finally(() => !stop && setLoading(false));
-    }, 400);
+        .catch((e: Error) => !stop && n === seq.current && setPreviewErr(e.message || "预览失败，请重试"))
+        .finally(() => !stop && n === seq.current && setPreviewing(false));
+    }, 350);
     return () => {
       stop = true;
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, ready, retry]);
+  }, [canPreview, key, retry]);
 
-  const cur = preview?.key === key ? preview.value : null;
-  const clears = cur?.plan.filter((i) => i.prev_engineer_id && (i.action === "clear" || (i.action === "unavailable" && !fillOnly))).length ?? 0;
-  const changes = Boolean(cur?.plan.some((i) => i.action === "assign" || (i.prev_engineer_id && (i.action === "clear" || (i.action === "unavailable" && !fillOnly)))));
+  const preview = result?.key === key ? result.value : null;
+  const clearCount = preview?.plan.filter((i) => i.prev_engineer_id && (i.action === "clear" || (i.action === "unavailable" && !fillOnly))).length ?? 0;
+  const hasChanges = Boolean(preview?.plan.some((i) => i.action === "assign" || (i.prev_engineer_id && (i.action === "clear" || (i.action === "unavailable" && !fillOnly)))));
 
   const publish = () => {
-    if (!cur || !preview || !changes) return;
-    setBusy(true);
-    setErr(null);
-    runAuto({ ...preview.req, preview_token: cur.preview_token })
-      .then((s) => {
-        const warn = s?.warnings?.length ? `；${s.warnings[s.warnings.length - 1]}` : "";
-        onDone(`自动排班已保存，新安排 ${s?.assigned ?? cur.summary.assigned} 天${warn}`);
-      })
+    if (publishing || previewing || !canPreview || !result || !preview || !hasChanges) return;
+    setPublishing(true);
+    setActionErr("");
+    runAuto({ ...result.req, preview_token: preview.preview_token })
+      .then((s) => onDone(s ?? null))
       .catch((e: Error) => {
-        setErr(e.message);
-        setBusy(false);
-        setRetry((n) => n + 1);
+        setActionErr(e.message || "发布失败，请重新预览后重试");
+        setResult(null);
+        setRetry((x) => x + 1);
+        setPublishing(false);
       });
   };
-
-  const pickType = (t: ShiftType) => {
-    setType(t);
-    if (groups.includes(GROUP_OF[t])) changeGroup(GROUP_OF[t]);
+  const changeShift = (t: ShiftType) => {
+    setShiftType(t);
+    const g = t === "ops" ? "运维组" : "技术支持组";
+    if (groups.includes(g)) changeGroup(g);
   };
   const changeGroup = (g: string) => {
     setGroup(g);
     setExcluded([]);
     setOrder([]);
   };
-  const quick = (n: 0 | 1) => {
-    const first = addMonth(today, n);
-    setStart(n === 0 ? today : first);
-    setEnd(addDays(addMonth(first, 1), -1));
+  const quick = (kind: "week" | "month" | "next") => {
+    const today = nowBJ().today;
+    const first = kind === "week" ? weekStartOf(today) : addMonth(today, kind === "next" ? 1 : 0);
+    setStart(first);
+    setEnd(kind === "week" ? addDays(first, 6) : addDays(addMonth(first, 1), -1));
   };
-  const move = (from: number, to: number) =>
-    setOrder((o) => {
-      if (to < 0 || to >= o.length) return o;
-      const next = [...o];
+  const move = (from: number, to: number) => {
+    if (from < 0 || from >= order.length || to < 0 || to >= order.length || from === to) return;
+    setOrder((prev) => {
+      const next = [...prev];
       const [id] = next.splice(from, 1);
       next.splice(to, 0, id);
       return next;
     });
+  };
+  const firstPerson = (id: number) => {
+    const i = order.indexOf(id);
+    if (i < 0) return;
+    setOrder([...order.slice(i), ...order.slice(0, i)]);
+    setCont(false);
+  };
   const addSkip = () => {
-    if (!skipInput) return;
-    if (skipInput < start || skipInput > end) return setErr("不排班的日期要在排班范围里");
+    if (!skipInput || skipInput < start || skipInput > end) return setActionErr("请选择当前排班范围内的日期");
     setSkipDates((l) => [...new Set([...l, skipInput])].sort());
     setSkipInput("");
   };
+  const inRangeSkips = skipDates.filter((d) => d >= start && d <= end);
 
-  let status = "预览不会改动现有排班";
-  if (!validRange) status = days > MAX_DAYS ? `一次最多排 ${MAX_DAYS} 天，范围缩小一点` : "结束日期不能早于开始日期";
-  else if (!participants.length) status = "至少选一个人参加";
-  else if (loading) status = "正在算预览…";
-  else if (cur)
-    status = changes
-      ? `将新安排 ${cur.summary.assigned} 天${clears ? `，清空 ${clears} 天原来的安排` : ""}${cur.summary.unfilled ? `，${cur.summary.unfilled} 天没人能排` : ""}。确认后保存，并通知值班的人`
-      : "这个范围不用改，没有新安排";
+  const status = publishing
+    ? "正在保存排班并发送通知…"
+    : previewing
+      ? "规则已更新，正在生成预览…"
+      : preview
+        ? hasChanges
+          ? `将新安排 ${preview.summary.assigned} 天${clearCount ? `，清空 ${clearCount} 天原安排` : ""}${preview.summary.unfilled ? `，另有 ${preview.summary.unfilled} 天待补班` : ""} · 确认后保存并通知`
+          : "当前范围无需修改，不会重复发布"
+        : "预览不会修改现有排班";
 
   return (
-    <div className="dialog-mask" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className={`dialog tk-dialog dt-dialog dt-auto-dialog ${busy ? "tk-form-busy" : ""}`} role="dialog" aria-label="自动排班">
-        <h3>自动排班</h3>
-        <div className="dt-auto">
-          <div className="dt-auto-rules">
-            <section>
-              <h4>
-                范围 <span className="muted">{validRange ? `${days} 天` : ""}</span>
-              </h4>
-              <div className="pt-opts">
-                <button type="button" onClick={() => quick(0)}>本月剩下的</button>
-                <button type="button" onClick={() => quick(1)}>下个月</button>
+    <Modal
+      title="自动排班"
+      description="设置日期与参与人员，自动预览分配结果，确认后统一发布。"
+      size="full"
+      busy={publishing}
+      className="dt-auto"
+      onClose={onClose}
+      footer={
+        <>
+          <div className="dt-auto-status" role="status">
+            {status}
+          </div>
+          <button className="tk-btn" disabled={publishing} onClick={onClose}>
+            取消
+          </button>
+          <button className={`tk-btn ${mobileTab === "rules" ? "dt-wide-only" : ""}`} disabled={!canPreview || previewing || publishing} onClick={() => setRetry((x) => x + 1)}>
+            <RefreshCw size={14} />
+            {preview ? "刷新预览" : "生成预览"}
+          </button>
+          {mobileTab === "rules" && (
+            <button className="tk-btn primary dt-narrow-only" disabled={!preview || previewing} onClick={() => setMobileTab("preview")}>
+              查看预览
+            </button>
+          )}
+          <button
+            className={`tk-btn primary ${mobileTab === "rules" ? "dt-wide-only" : ""}`}
+            disabled={!canPreview || previewing || publishing || !preview || !hasChanges}
+            onClick={publish}
+          >
+            {publishing ? "发布中…" : `确认发布${preview && hasChanges ? `（${preview.summary.assigned}天新安排）` : ""}`}
+          </button>
+        </>
+      }
+    >
+      <div className="dt-auto-grid">
+        <div className="dt-auto-tabs dt-narrow-only">
+          {(
+            [
+              ["rules", "设置规则"],
+              ["preview", "查看预览"],
+            ] as const
+          ).map(([v, label]) => (
+            <button key={v} type="button" aria-pressed={mobileTab === v} className={mobileTab === v ? "on" : ""} onClick={() => setMobileTab(v)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {actionErr && (
+          <div role="alert" className="dt-red-box dt-auto-span">
+            {actionErr}
+          </div>
+        )}
+        <fieldset disabled={publishing} className={`dt-auto-rules ${mobileTab === "preview" ? "dt-wide-only" : ""}`}>
+          <section className="dt-auto-sec">
+            <h3>
+              <CalendarRange size={16} className="dt-ic-blue" />
+              排班范围<span>{validRange ? `${days} 天` : ""}</span>
+            </h3>
+            <div className="dt-quick">
+              {(
+                [
+                  ["week", "本周"],
+                  ["month", "本月"],
+                  ["next", "下月"],
+                ] as const
+              ).map(([k, label]) => (
+                <button key={k} type="button" onClick={() => quick(k)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="dt-two">
+              <label className="dt-field">
+                <span>开始日期</span>
+                <input type="date" aria-label="排班开始日期" value={start} onChange={(e) => setStart(e.target.value)} />
+              </label>
+              <label className="dt-field">
+                <span>结束日期</span>
+                <input type="date" aria-label="排班结束日期" value={end} onChange={(e) => setEnd(e.target.value)} />
+              </label>
+            </div>
+            {!validRange && (
+              <p role="alert" className="dt-amber dt-small">
+                {days > MAX_DAYS ? "一次最多预览120天，请缩小日期范围。" : "请选择有效日期，结束日期不能早于开始日期。"}
+              </p>
+            )}
+            <div className="dt-two">
+              <label className="dt-field">
+                <span>班次</span>
+                <select aria-label="班次" value={shiftType} onChange={(e) => changeShift(e.target.value as ShiftType)}>
+                  <option value="ops">运维</option>
+                  <option value="support">支持</option>
+                </select>
+              </label>
+              <label className="dt-field">
+                <span>人员组</span>
+                <select aria-label="人员组" value={group} onChange={(e) => changeGroup(e.target.value)}>
+                  <option value="">{people ? "请选择人员组" : "加载同事…"}</option>
+                  {groups.map((g) => (
+                    <option key={g} value={g}>
+                      {g}（{groupSize(g)}人）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section className="dt-auto-sec">
+            <h3>
+              <Users size={16} className="dt-ic-blue" />
+              参与人员
+              <span>
+                已选 {participants.length}/{members.length} 人
+              </span>
+            </h3>
+            <div className="dt-people">
+              {members.map((p) => {
+                const on = !excluded.includes(p.id);
+                return (
+                  <label key={p.id} className={on ? "on" : ""}>
+                    <input
+                      type="checkbox"
+                      aria-label={`参与排班：${p.name}`}
+                      checked={on}
+                      onChange={(e) => setExcluded((l) => (e.target.checked ? l.filter((id) => id !== p.id) : [...l, p.id]))}
+                    />
+                    {p.name}
+                  </label>
+                );
+              })}
+            </div>
+            {members.length === 0 ? (
+              <p className="dt-amber dt-small">{people ? "该人员组没有可参与的已审批人员。" : "加载中…"}</p>
+            ) : (
+              <div className="dt-people-tools">
+                <button type="button" className="dt-link" onClick={() => setExcluded([])}>
+                  全选
+                </button>
+                <button type="button" className="dt-link quiet" onClick={() => setExcluded(members.map((p) => p.id))}>
+                  清空选择
+                </button>
+                <span>请假记录自动避让</span>
               </div>
-              <div className="dt-two">
-                <label className="pt-field">
-                  开始
-                  <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+            )}
+          </section>
+
+          <section className="dt-auto-sec">
+            <h3>
+              <Settings2 size={16} className="dt-ic-blue" />
+              分配方式
+            </h3>
+            <div className="dt-choice" aria-label="分配方式">
+              <button type="button" aria-pressed={!ordered} className={!ordered ? "on" : ""} onClick={() => setOrdered(false)}>
+                智能均衡<small>推荐</small>
+              </button>
+              <button type="button" aria-pressed={ordered} className={ordered ? "on" : ""} onClick={() => setOrdered(true)}>
+                固定轮转
+              </button>
+            </div>
+            {ordered ? (
+              <>
+                <label className="dt-check top">
+                  <input type="checkbox" checked={cont} onChange={(e) => setCont(e.target.checked)} />
+                  自动衔接上次值班，遇到已有排班继续轮转
                 </label>
-                <label className="pt-field">
-                  结束
-                  <input type="date" value={end} min={start} onChange={(e) => setEnd(e.target.value)} />
-                </label>
-              </div>
-              <div className="dt-two">
-                <div className="pt-field">
-                  班次
-                  <div className="pt-opts">
-                    {SHIFT_TYPES.map((t) => (
-                      <button key={t} type="button" className={type === t ? "on" : ""} onClick={() => pickType(t)}>
-                        {SHIFT_LABEL[t]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <label className="pt-field">
-                  从哪个组里排
-                  <select value={group} onChange={(e) => changeGroup(e.target.value)} disabled={!people}>
-                    {!people && <option>加载同事…</option>}
-                    {groups.map((g) => (
-                      <option key={g} value={g}>
-                        {g}（{(people ?? []).filter((p) => p.org_group?.trim() === g).length} 人）
+                <label className="dt-field">
+                  <span>{cont ? "轮转起点由历史排班确定" : "首位值班人"}</span>
+                  <select aria-label="首位值班人" disabled={cont} value={order[0] || ""} onChange={(e) => firstPerson(Number(e.target.value))}>
+                    {order.map((id) => (
+                      <option key={id} value={id}>
+                        {nameOf(id)}
                       </option>
                     ))}
                   </select>
                 </label>
-              </div>
-            </section>
-
-            <section>
-              <h4>
-                参加的人 <span className="muted">{participants.length}/{members.length}</span>
-                <span className="dt-h-tools">
-                  <button className="link" onClick={() => setExcluded([])}>全选</button>
-                  <button className="link" onClick={() => setExcluded(members.map((p) => p.id))}>都不选</button>
-                </span>
-              </h4>
-              {members.length ? (
-                <div className="pt-opts">
-                  {members.map((p) => {
-                    const on = !excluded.includes(p.id);
-                    return (
-                      <button key={p.id} type="button" className={on ? "on" : ""} aria-pressed={on} onClick={() => setExcluded((l) => (on ? [...l, p.id] : l.filter((id) => id !== p.id)))}>
-                        {p.name}
+                <ol className="dt-order" aria-label="人员轮转顺序">
+                  {order.map((id, i) => (
+                    <li
+                      key={id}
+                      draggable
+                      className={dragging === id ? "drag" : ""}
+                      onDragStart={() => setDragging(id)}
+                      onDragEnd={() => setDragging(null)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => {
+                        move(order.indexOf(dragging ?? 0), i);
+                        setDragging(null);
+                      }}
+                    >
+                      <span className="dt-order-n">{i + 1}</span>
+                      <span className="dt-order-name">{nameOf(id)}</span>
+                      <button type="button" title="上移" aria-label={`上移${nameOf(id)}`} disabled={i === 0} onClick={() => move(i, i - 1)}>
+                        <ArrowUp size={14} />
                       </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="muted pt-none">{people ? "这个组没有人" : "加载中…"}</p>
-              )}
-              <p className="pt-hint">请了假的人那几天会自动跳过。</p>
-            </section>
-
-            <section>
-              <h4>怎么分</h4>
-              <div className="pt-opts">
-                <button type="button" className={!ordered ? "on" : ""} onClick={() => setOrdered(false)}>
-                  均衡分配<small>推荐</small>
-                </button>
-                <button type="button" className={ordered ? "on" : ""} onClick={() => setOrdered(true)}>
-                  按顺序轮
-                </button>
-              </div>
-              {!ordered ? (
-                <p className="pt-hint">
-                  按这个月每人的班数均衡，参考近 4 周和周末的班。
-                  {cur && (
-                    <button className="link" onClick={() => setSeed(newSeed())}>
-                      <RefreshCw size={12} /> 换一版
-                    </button>
-                  )}
-                </p>
-              ) : (
-                <>
-                  <label className="tk-check">
-                    <input type="checkbox" checked={cont} onChange={(e) => setCont(e.target.checked)} />
-                    接着上次轮到的人往下排
-                  </label>
-                  <ol className="dt-order">
-                    {order.map((id, i) => (
-                      <li key={id}>
-                        <span className="dt-order-n">{i + 1}</span>
-                        <span className="dt-order-name">{nameOf(id)}</span>
-                        <button className="dt-icon-btn" title="往前" disabled={i === 0} onClick={() => move(i, i - 1)}>
-                          <ArrowUp size={14} />
-                        </button>
-                        <button className="dt-icon-btn" title="往后" disabled={i === order.length - 1} onClick={() => move(i, i + 1)}>
-                          <ArrowDown size={14} />
-                        </button>
-                      </li>
-                    ))}
-                  </ol>
-                  {!cont && <p className="pt-hint">从第 1 个人开始轮。</p>}
-                </>
-              )}
-            </section>
-
-            <section>
-              <h4>已经排了的班</h4>
-              <div className="pt-opts">
-                <button type="button" className={fillOnly ? "on" : ""} onClick={() => setFillOnly(true)}>
-                  只补空着的
-                </button>
-                <button type="button" className={!fillOnly ? "on" : ""} onClick={() => setFillOnly(false)}>
-                  全部重新排
-                </button>
-              </div>
-              {!fillOnly && <p className="dt-warn">这个范围里原来的{SHIFT_LABEL[type]}班会被替换，排不上的日子会清空。</p>}
-              <label className="tk-check">
-                <input type="checkbox" checked={weekends} onChange={(e) => setWeekends(e.target.checked)} />
-                周六日也排
-              </label>
-              <div className="dt-skip">
-                <span className="pt-label">这几天不排（选填）</span>
-                <div className="dt-skip-add">
-                  <input type="date" value={skipInput} min={start} max={end} onChange={(e) => setSkipInput(e.target.value)} />
-                  <button className="tk-btn" disabled={!skipInput} onClick={addSkip}>
-                    添加
-                  </button>
-                </div>
-                {skipDates.some((d) => d >= start && d <= end) && (
-                  <div className="dt-chips">
-                    {skipDates
-                      .filter((d) => d >= start && d <= end)
-                      .map((d) => (
-                        <span key={d} className="chip">
-                          {shortDay(d)}
-                          <button title="移除" onClick={() => setSkipDates((l) => l.filter((x) => x !== d))}>
-                            <X size={12} />
-                          </button>
-                        </span>
-                      ))}
-                  </div>
-                )}
-              </div>
-            </section>
-          </div>
-
-          <div className="dt-auto-preview">
-            <h4>预览</h4>
-            {previewErr ? (
-              <div className="error pad">
-                <p>算预览出错：{previewErr}</p>
-                <button className="link" onClick={() => setRetry((n) => n + 1)}>重试</button>
-              </div>
-            ) : !cur ? (
-              <p className="empty pad">{ready ? "正在算…" : "左边设好以后，这里会显示每天排谁。"}</p>
+                      <button type="button" title="下移" aria-label={`下移${nameOf(id)}`} disabled={i === order.length - 1} onClick={() => move(i, i + 1)}>
+                        <ArrowDown size={14} />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+                <p className="dt-sub">拖动或上下移动调整顺序；请假人员会自动跳过。关闭自动衔接后，可手动指定首位。</p>
+              </>
             ) : (
-              <Plan preview={cur} fillOnly={fillOnly} />
+              preview && (
+                <button type="button" className="dt-link" onClick={() => setSeed(newSeed())}>
+                  <RefreshCw size={12} />
+                  换一版均衡方案
+                </button>
+              )
             )}
-          </div>
-        </div>
-        {err && <p className="error pt-form-err">{err}</p>}
-        <div className="dialog-actions">
-          <span className="dt-auto-status" role="status">{status}</span>
-          <button className="tk-btn" disabled={busy} onClick={onClose}>
-            取消
-          </button>
-          <button className="tk-btn primary" disabled={busy || loading || !cur || !changes} onClick={publish}>
-            {busy ? "保存中…" : cur && changes ? `确认排班（${cur.summary.assigned} 天）` : "确认排班"}
-          </button>
+          </section>
+
+          <section className="dt-auto-sec">
+            <h3>已有排班与日期规则</h3>
+            <div className="dt-choice small">
+              <button type="button" aria-pressed={fillOnly} className={fillOnly ? "on" : ""} onClick={() => setFillOnly(true)}>
+                仅补空缺
+              </button>
+              <button type="button" aria-pressed={!fillOnly} className={!fillOnly ? "on" : ""} onClick={() => setFillOnly(false)}>
+                重新安排
+              </button>
+            </div>
+            <p className={`dt-small ${fillOnly ? "dt-muted" : "dt-amber"}`}>
+              {fillOnly ? "保留现有安排，只补充未排班日期。" : "将替换本范围的当前班次；不排班及无人可用的日期会清空原安排。"}
+            </p>
+            <label className="dt-check">
+              <input type="checkbox" checked={weekends} onChange={(e) => setWeekends(e.target.checked)} />
+              安排周六日
+            </label>
+            <div className="dt-skip">
+              <span className="dt-muted dt-small">指定不排班日期（选填）</span>
+              <div className="dt-skip-add">
+                <input type="date" aria-label="不排班日期" value={skipInput} min={start} max={end} onChange={(e) => setSkipInput(e.target.value)} />
+                <button type="button" className="tk-btn" disabled={!skipInput} onClick={addSkip}>
+                  添加
+                </button>
+              </div>
+              {inRangeSkips.length > 0 && (
+                <div className="dt-skip-chips">
+                  {inRangeSkips.map((d) => (
+                    <button key={d} type="button" aria-label={`移除不排班日期${d}`} onClick={() => setSkipDates((l) => l.filter((x) => x !== d))}>
+                      {d} ×
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <p className="dt-faint dt-small">当前有 {skips.size} 天不新增安排</p>
+          </section>
+        </fieldset>
+
+        <div className={`dt-auto-right ${mobileTab === "rules" ? "dt-wide-only" : ""}`}>
+          <Preview
+            preview={preview}
+            start={validRange ? start : ""}
+            end={validRange ? end : ""}
+            members={participants}
+            loading={previewing}
+            error={previewErr}
+            view={view}
+            onView={setView}
+            onRetry={() => setRetry((x) => x + 1)}
+          />
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
-const ACTION: Record<AutoPlanItem["action"], string> = {
-  assign: "新排",
-  keep_existing: "不变",
-  clear: "清空",
-  skip_excluded: "不排",
-  unavailable: "没人",
-};
-
-function Plan({ preview, fillOnly }: { preview: AutoPreview; fillOnly: boolean }) {
-  const [allWarn, setAllWarn] = useState(false);
-  const warns = preview.summary.warnings ?? [];
-  const rows = [...preview.plan].sort((a, b) => a.date.localeCompare(b.date));
-  const stats = [...(preview.history_stats ?? [])].sort((a, b) => b.duties - a.duties);
+function Preview({
+  preview,
+  start,
+  end,
+  members,
+  loading,
+  error,
+  view,
+  onView,
+  onRetry,
+}: {
+  preview: AutoPreview | null;
+  start: string;
+  end: string;
+  members: { id: number; name: string }[];
+  loading: boolean;
+  error: string;
+  view: "calendar" | "list";
+  onView: (v: "calendar" | "list") => void;
+  onRetry: () => void;
+}) {
+  const plan = preview?.plan ?? [];
+  const byDate = new Map(plan.map((i) => [i.date, i]));
+  const counts = { assign: 0, keep: 0, excluded: 0, unavailable: 0 };
+  const dist = new Map(members.map((m) => [m.id, { id: m.id, name: m.name, assigned: 0, kept: 0, weekend: 0 }]));
+  const history = new Map((preview?.history_stats ?? []).map((s) => [s.user_id, s]));
+  for (const i of plan) {
+    if (i.action === "assign") counts.assign++;
+    else if (i.action === "keep_existing") counts.keep++;
+    else if (i.action === "unavailable") counts.unavailable++;
+    else counts.excluded++;
+    if (i.action !== "assign" && i.action !== "keep_existing") continue;
+    const id = i.action === "keep_existing" ? i.prev_engineer_id || i.engineer_id : i.engineer_id;
+    if (!id) continue;
+    const row = dist.get(id) ?? { id, name: personOf(i) || "未指定", assigned: 0, kept: 0, weekend: 0 };
+    if (i.action === "assign") row.assigned++;
+    else row.kept++;
+    if (isWeekend(i.date)) row.weekend++;
+    dist.set(id, row);
+  }
+  const days: string[] = [];
+  if (start && end && start <= end) {
+    for (let d = weekStartOf(start); days.length < 126 && d <= end; d = addDays(d, 1)) days.push(d);
+    while (days.length % 7) days.push(addDays(days[days.length - 1], 1));
+  }
+  const stats: [string, number, string][] = [
+    ["新安排", counts.assign, "blue"],
+    ["保留已有", counts.keep, ""],
+    ["不排班 / 清空", counts.excluded, ""],
+    ["待补班", counts.unavailable, counts.unavailable ? "amber" : ""],
+  ];
   return (
-    <>
-      {warns.length > 0 && (
-        <div className="dt-warn dt-warn-box">
-          <TriangleAlert size={14} />
-          <div>
-            {(allWarn ? warns : warns.slice(0, 3)).map((w, i) => (
-              <p key={i}>{w}</p>
-            ))}
-            {warns.length > 3 && (
-              <button className="link" onClick={() => setAllWarn(!allWarn)}>
-                {allWarn ? "收起" : `还有 ${warns.length - 3} 条`}
+    <section className="dt-pv" aria-label="排班预览">
+      <div className="dt-pv-head">
+        <div>
+          <h3>
+            <CalendarDays size={18} className="dt-ic-blue" />
+            排班预览
+          </h3>
+          <p role="status">
+            {loading ? "正在按最新规则更新预览…" : error ? "预览未生成，请重试" : preview ? `${start} 至 ${end} · 预览已就绪，尚未发布` : "选好日期与人员后，自动生成预览"}
+          </p>
+        </div>
+        <div className="dt-pv-tools">
+          {preview && (
+            <span className="dt-pv-ready">
+              <Check size={14} />
+              预览就绪
+            </span>
+          )}
+          <div className="dt-pv-toggle" aria-label="预览展示方式">
+            {(
+              [
+                ["calendar", "日历"],
+                ["list", "列表"],
+              ] as const
+            ).map(([v, label]) => (
+              <button key={v} type="button" aria-pressed={view === v} className={view === v ? "on" : ""} onClick={() => onView(v)}>
+                {label}
               </button>
-            )}
+            ))}
           </div>
         </div>
-      )}
-      <ul className="dt-plan">
-        {rows.map((i) => {
-          const cleared = i.prev_engineer_id && (i.action === "clear" || (i.action === "unavailable" && !fillOnly));
-          return (
-            <li key={`${i.date}-${i.shift_type}`} className={`dt-plan-row ${i.action} ${isWeekend(i.date) ? "we" : ""}`}>
-              <span className="dt-plan-date">
-                {shortDay(i.date)} <span className="muted">周{weekdayOf(i.date)}</span>
-              </span>
-              <span className={`dt-plan-act ${i.action}`}>{ACTION[i.action]}</span>
-              <span className="dt-plan-who">
-                {i.action === "assign" || i.action === "keep_existing" ? <b>{i.engineer || i.prev_engineer}</b> : null}
-                {i.prev_engineer && i.action === "assign" && i.prev_engineer !== i.engineer && <span className="muted">（原来 {i.prev_engineer}）</span>}
-                {cleared && <span className="muted">原来 {i.prev_engineer}</span>}
-                {i.action !== "assign" && i.action !== "keep_existing" && i.reason && <span className="muted dt-plan-why">{i.reason}</span>}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-      {stats.length > 0 && (
-        <details className="dt-stats">
-          <summary>近期每人值班次数</summary>
-          <ul>
-            {stats.map((s) => (
-              <li key={s.user_id}>
-                <span>{s.name}</span>
-                <span className="muted">
-                  {s.duties} 次{s.weekend ? `，周末 ${s.weekend} 次` : ""}
-                </span>
-              </li>
+      </div>
+      <div className="dt-pv-body" aria-busy={loading}>
+        {error && (
+          <div role="alert" className="dt-red-box dt-row-box">
+            <span>{error}</span>
+            <button type="button" className="dt-link red" onClick={onRetry}>
+              <RefreshCw size={13} />
+              重试预览
+            </button>
+          </div>
+        )}
+        <div className="dt-pv-stats">
+          {stats.map(([label, n, color]) => (
+            <div key={label}>
+              <span>{label}</span>
+              <b className={color}>
+                {preview ? n : "—"}
+                <small>天</small>
+              </b>
+            </div>
+          ))}
+        </div>
+        {preview?.summary.rotation_basis && <p className="dt-pv-basis">{preview.summary.rotation_basis}</p>}
+        {!!preview?.summary.warnings?.length && (
+          <div role="status" className="dt-amber-box dt-scroll-box">
+            {counts.unavailable > 0 && <p className="strong">{counts.unavailable} 天暂无可用人员，请先核对缺口。重新安排模式下，相应旧排班将被清空。</p>}
+            {preview.summary.warnings.map((w, i) => (
+              <p key={i}>{w}</p>
             ))}
-          </ul>
-        </details>
-      )}
-    </>
+          </div>
+        )}
+        {view === "calendar" ? (
+          <div className="dt-pv-cal">
+            <div className="dt-pv-wk">
+              {"一二三四五六日".split("").map((w) => (
+                <div key={w}>周{w}</div>
+              ))}
+            </div>
+            <div className="dt-pv-grid">
+              {days.map((d) => {
+                const item = byDate.get(d);
+                const inside = d >= start && d <= end;
+                return (
+                  <div key={d} title={item?.reason} className={`dt-pv-day ${!inside ? "out" : item ? tone(item.action) : "empty"}`}>
+                    <div className="dt-pv-date">{d.endsWith("-01") ? `${Number(d.slice(5, 7))}/1` : d.slice(-2)}</div>
+                    {inside && item && (
+                      <>
+                        <div className="dt-pv-who">{item.action === "assign" || item.action === "keep_existing" ? personOf(item) : ACTION[item.action]}</div>
+                        <div className="dt-pv-act">{ACTION[item.action]}</div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {loading && (
+              <div className="dt-pv-loading">
+                <span>
+                  <Loader2 size={17} className="dt-spin" />
+                  更新排班预览
+                </span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="dt-pv-list" aria-label="每日排班列表">
+            {!preview ? (
+              <p className="dt-empty">{loading ? "正在生成每日安排…" : "暂无预览，请先选择参与人员。"}</p>
+            ) : (
+              plan.map((i) => (
+                <div key={i.date} className="dt-pv-li">
+                  <time>
+                    {i.date}
+                    <span>周{weekdayOf(i.date)}</span>
+                  </time>
+                  <div>
+                    <b>{personOf(i) || "未安排"}</b>
+                    {i.reason && <p>{i.reason}</p>}
+                  </div>
+                  <span className={`dt-pv-tag ${tone(i.action)}`}>{ACTION[i.action]}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+        {!!preview && (
+          <section className="dt-pv-dist" aria-label="人员分配统计">
+            <h4>
+              <Users size={16} />
+              人员分配<span>当前日期范围，含保留排班；“近28天”为历史值班参考</span>
+            </h4>
+            <table>
+              <thead>
+                <tr>
+                  <th>人员</th>
+                  <th>新安排</th>
+                  <th>保留</th>
+                  <th>合计</th>
+                  <th>周末</th>
+                  <th>近28天</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...dist.values()].map((r) => (
+                  <tr key={r.id}>
+                    <th>{r.name}</th>
+                    <td>{r.assigned}</td>
+                    <td>{r.kept}</td>
+                    <td className="sum">{r.assigned + r.kept}</td>
+                    <td>{r.weekend}</td>
+                    <td className="muted" title="排班开始日前近28天的历史值班次数，均衡方案会计入总班次">
+                      {history.get(r.id)?.duties ?? "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+      </div>
+    </section>
   );
 }

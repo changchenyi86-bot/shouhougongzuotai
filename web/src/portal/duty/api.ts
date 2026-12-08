@@ -4,7 +4,8 @@ import { portal, portalGet, portalSend, rolesOf, type PortalUser } from "../api"
 export type ShiftType = "support" | "ops";
 export const SHIFT_TYPES: ShiftType[] = ["support", "ops"];
 export const SHIFT_LABEL: Record<ShiftType, string> = { support: "技术支持", ops: "运维" };
-export const SHIFT_HOURS: Record<ShiftType, string> = { support: "08:30 到次日 08:30", ops: "全天" };
+export const SHIFT_SHORT: Record<ShiftType, string> = { support: "支持", ops: "运维" };
+export const SHIFT_HOURS: Record<ShiftType, string> = { support: "08:30 至次日 08:30", ops: "00:00 至次日 00:00" };
 
 export interface Shift {
   id: number;
@@ -81,26 +82,62 @@ export function addDays(day: string, n: number) {
   return d.toISOString().slice(0, 10);
 }
 export const weekdayOf = (day: string) => "日一二三四五六"[new Date(`${day}T00:00:00Z`).getUTCDay()];
-export const isWeekend = (day: string) => [0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay());
-/** 这个月日历要显示的格子：从月初那周的周一到月末那周的周日 */
-export function monthGrid(month: string) {
-  const first = `${month}-01`;
-  const dow = (new Date(`${first}T00:00:00Z`).getUTCDay() + 6) % 7;
-  const start = addDays(first, -dow);
-  const last = addDays(addMonth(first, 1), -1);
-  const lastDow = (new Date(`${last}T00:00:00Z`).getUTCDay() + 6) % 7;
-  const end = addDays(last, 6 - lastDow);
+/** 周一 = 0 … 周日 = 6 */
+const dowMon = (day: string) => (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
+export const weekStartOf = (day: string) => addDays(day, -dowMon(day));
+export const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400_000);
+const isDay = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+
+// ---------- 值班日历的日期范围（同旧系统：今天、本周、下周、本月、下月，上一段、下一段） ----------
+export type DutyRange = { start: string; end: string };
+export type Preset = "today" | "week" | "nextWeek" | "month" | "nextMonth";
+const monthEnd = (day: string) => addDays(addMonth(day, 1), -1);
+export function presetRange(preset: Preset, today = nowBJ().today): DutyRange {
+  if (preset === "today") return { start: today, end: today };
+  if (preset === "week" || preset === "nextWeek") {
+    const start = addDays(weekStartOf(today), preset === "nextWeek" ? 7 : 0);
+    return { start, end: addDays(start, 6) };
+  }
+  const first = addMonth(today, preset === "nextMonth" ? 1 : 0);
+  return { start: first, end: monthEnd(first) };
+}
+export function rangeError(r: DutyRange) {
+  if (!isDay(r.start) || !isDay(r.end)) return "请选择有效的开始和结束日期";
+  const n = daysBetween(r.start, r.end) + 1;
+  return n < 1 ? "结束日期不能早于开始日期" : n > 366 ? "一次最多查看 366 天，请缩小日期范围" : "";
+}
+/** 整月就按月翻，否则按这段的天数翻 */
+export function moveRange(r: DutyRange, dir: number): DutyRange {
+  if (rangeError(r)) return r;
+  if (r.start.endsWith("-01") && r.end === monthEnd(r.start)) {
+    const first = addMonth(r.start, dir);
+    return { start: first, end: monthEnd(first) };
+  }
+  const n = daysBetween(r.start, r.end) + 1;
+  return { start: addDays(r.start, n * dir), end: addDays(r.end, n * dir) };
+}
+/** 日历要画的天：多天时补齐到整周（周一开始） */
+export function rangeDays(r: DutyRange, padWeeks: boolean) {
+  if (rangeError(r)) return [];
+  const start = padWeeks ? weekStartOf(r.start) : r.start;
+  const end = padWeeks ? addDays(weekStartOf(r.end), 6) : r.end;
   const days: string[] = [];
   for (let d = start; d <= end; d = addDays(d, 1)) days.push(d);
   return days;
 }
+/** 电话值班安排要列的月份：开始那个月、下个月，再加上范围里的每个月 */
+export function phoneMonths(r: DutyRange) {
+  if (rangeError(r)) return [];
+  const set = new Set([r.start.slice(0, 7), addMonth(r.start, 1).slice(0, 7)]);
+  for (let m = `${r.start.slice(0, 7)}-01`; m <= r.end; m = addMonth(m, 1)) set.add(m.slice(0, 7));
+  return [...set].sort();
+}
+export const isWeekend = (day: string) => [0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay());
 export function addMonth(day: string, n: number) {
   const d = new Date(`${day.slice(0, 7)}-01T00:00:00Z`);
   d.setUTCMonth(d.getUTCMonth() + n);
   return d.toISOString().slice(0, 10);
 }
-export const monthLabel = (month: string) => `${month.slice(0, 4)} 年 ${Number(month.slice(5, 7))} 月`;
-export const shortDay = (day: string) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
 
 /** 这个班碰上的请假：技术支持班跨到第二天早上，第二天请假也算 */
 export function leavesOf(s: Pick<Shift, "date" | "shift_type" | "engineer_id">, leaves: Leave[]) {
@@ -136,8 +173,8 @@ export const fetchRange = (start: string, end: string) =>
     leaves: v?.leaves ?? [],
     phone_duty: v?.phone_duty ?? [],
   }));
-/** 我接下来的班（最多 20 个） */
-export const fetchMine = () => plain(portalGet<Shift[] | null>("duty/me")).then((d) => d ?? []);
+/** 我在这段日期里的班 */
+export const fetchMine = (start: string, end: string) => plain(portalGet<Shift[] | null>("duty/me", { start, end })).then((d) => d ?? []);
 export const fetchPhoneList = (fromYear: number, toYear: number) =>
   plain(portalGet<PhoneDuty[] | null>("duty/phone/list", { year_from: fromYear, year_to: toYear })).then((d) => d ?? []);
 export const savePhones = (items: PhoneDuty[]) => plain(portalSend<unknown>("PUT", "duty/phone/batch", { items }));
@@ -150,17 +187,6 @@ export const askSwap = (shift_id: number, target_shift_id: number, target_user_i
     if (/^服务内部错误/.test(e.message)) e.message = "没发出去：这两个班里可能有一个已经在等别的换班请求，先到「换班」里看看";
     throw e;
   });
-/** 正在等回复的换班牵涉到的班：自己发起的记 out，别人找自己的记 in */
-export function pendingShifts(swaps: Swap[], meId: number) {
-  const m = new Map<number, "out" | "in">();
-  for (const s of swaps)
-    if (s.status === "pending") {
-      const dir = s.requester_id === meId ? "out" : "in";
-      m.set(s.shift_id, dir);
-      m.set(s.target_shift_id, dir);
-    }
-  return m;
-}
 export const answerSwap = (id: number, act: "accept" | "reject" | "cancel") => plain(portalSend<unknown>("POST", `duty/swap/${id}/${act}`));
 
 export interface LeaveDraft {
@@ -209,7 +235,7 @@ export interface AutoPlanItem {
 export interface AutoPreview {
   seed: number;
   preview_token: string;
-  summary: { total_days: number; assigned: number; skipped: number; unfilled?: number; warnings?: string[] };
+  summary: { total_days: number; assigned: number; skipped: number; unfilled?: number; warnings?: string[]; rotation_basis?: string };
   plan: AutoPlanItem[];
   history_stats?: { user_id: number; name: string; duties: number; weekend: number }[];
 }
@@ -224,6 +250,7 @@ export interface ImportResult {
   errors?: string[];
   date_from?: string;
   date_to?: string;
+  overwrote?: boolean;
 }
 /** 模板是旧系统现生成的 xlsx，经后台取回来再存成文件 */
 export async function downloadTemplate() {
