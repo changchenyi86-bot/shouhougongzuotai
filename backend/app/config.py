@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     vision_fallback_model: str = ""
     vision_timeout: float = 60
     vision_max_tokens: int = 8000  # deepseek-flash 看密集截图有时先思考 4000 多 token，给少了只有思考没有正文
+    # 思考用完了 vision_max_tokens 还没写出正文时，同一个模型换这么多再试一次（12-01~12-08 这样失败了 97 次）；不大于上面的就不重试
+    vision_retry_max_tokens: int = 16000
     media_wait_seconds: float = 25
     media_text_max_chars: int = 2000
     media_prompt_max_chars: int = 1500  # 每张图的识别文字带进提示词的最大长度（密集截图 600 字会把报错截掉）

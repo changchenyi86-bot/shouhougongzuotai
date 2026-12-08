@@ -234,6 +234,45 @@ def test_timeout_and_empty_response(monkeypatch):
         assert att.extract_status == 'failed' and '超时' in att.extract_error
 
 
+def test_thinking_out_of_tokens_retries_with_more(monkeypatch):
+    """思考用完了 token 还没写出正文（12-01~12-08 失败 97 次）：同一个模型放宽 token 再试一次，再轮到备用模型。"""
+    monkeypatch.setattr(settings, 'vision_fallback_model', 'fallback')
+    calls = []
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append((body['model'], body['max_tokens']))
+        if body['max_tokens'] <= settings.vision_max_tokens:
+            return httpx.Response(200, json={'choices': [{'message': {'content': ''}, 'finish_reason': 'length'}]})
+        return success(request, body['model'])
+    mock_vision(monkeypatch, handler)
+    with db.SessionLocal() as session:
+        att = save(session, image_bytes())
+        media.extract(session, att)
+        assert calls == [('primary', 8000), ('primary', 16000)]
+        assert att.extract_status == 'done' and att.extract_model == 'primary'
+
+    # 放宽后还是想不完：只重试一次，再换备用模型（备用模型同样只多试一次）
+    calls.clear()
+    mock_vision(monkeypatch, lambda request: (calls.append((json.loads(request.content)['model'],
+                                                            json.loads(request.content)['max_tokens'])),
+                                              httpx.Response(200, json={'choices': [{'message': {'content': ''},
+                                                                                     'finish_reason': 'length'}]}))[1])
+    with db.SessionLocal() as session:
+        att = save(session, image_bytes((30, 10)))
+        media.extract(session, att)
+        assert calls == [('primary', 8000), ('primary', 16000), ('fallback', 8000), ('fallback', 16000)]
+        assert att.extract_status == 'failed' and '16000' in att.extract_error
+
+    # 关掉重试（不大于 vision_max_tokens）：和原来一样只试一次
+    calls.clear()
+    monkeypatch.setattr(settings, 'vision_fallback_model', '')
+    monkeypatch.setattr(settings, 'vision_retry_max_tokens', 8000)
+    with db.SessionLocal() as session:
+        att = save(session, image_bytes((40, 10)))
+        media.extract(session, att)
+        assert calls == [('primary', 8000)] and att.extract_status == 'failed'
+
+
 def test_wait_for_background_result(monkeypatch):
     with db.SessionLocal() as session:
         att = save(session, '测试文字'.encode(), 'a.txt')

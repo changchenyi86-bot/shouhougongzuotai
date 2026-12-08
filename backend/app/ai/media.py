@@ -141,7 +141,14 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
     deadline = time.monotonic() + timeout if timeout is not None else None
     url = image_data_url(data, max_side)
     errors = []
-    for name in [model] + ([settings.vision_fallback_model] if settings.vision_fallback_model else []):
+    # (模型, 最多多少 token)。思考用完了还没写出正文的，同一个模型放宽 token 再试一次，再轮到备用模型
+    attempts = [(name, settings.vision_max_tokens)
+                for name in [model] + ([settings.vision_fallback_model] if settings.vision_fallback_model else [])]
+    retried: set[str] = set()
+    i = 0
+    while i < len(attempts):
+        name, limit = attempts[i]
+        i += 1
         remaining = deadline - time.monotonic() if deadline is not None else settings.vision_timeout
         if remaining <= 0:
             errors.append('识图等待超时')
@@ -150,7 +157,7 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
         try:
             response = httpx.post(base.rstrip('/') + '/chat/completions',
                                   headers={'Authorization': f'Bearer {key}'},
-                                  json={'model': name, 'max_tokens': settings.vision_max_tokens,
+                                  json={'model': name, 'max_tokens': limit,
                                         'messages': [{'role': 'user', 'content': [
                                             {'type': 'text', 'text': prompt},
                                             {'type': 'image_url', 'image_url': {'url': url}}]}]},
@@ -162,7 +169,10 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
             content = choice['message'].get('content')
             if not isinstance(content, str) or not content.strip():
                 if choice.get('finish_reason') == 'length':
-                    raise ValueError(f'模型思考用完了 {settings.vision_max_tokens} 个 token 还没写出结果，可调大 VISION_MAX_TOKENS')
+                    if name not in retried and settings.vision_retry_max_tokens > limit:
+                        retried.add(name)
+                        attempts.insert(i, (name, settings.vision_retry_max_tokens))
+                    raise ValueError(f'模型思考用完了 {limit} 个 token 还没写出结果，可调大 VISION_MAX_TOKENS')
                 raise ValueError('识图接口返回空内容')
             return content.strip(), body.get('model') or name
         except Exception as exc:
