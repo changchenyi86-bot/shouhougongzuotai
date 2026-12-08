@@ -174,8 +174,9 @@ export function handleDuty(path: string, query: URLSearchParams, method: string,
     });
   }
   if (path === "duty/me" && isGet) {
-    const from = addDays(todayBJ(), -1);
-    return ok(clone(shifts.filter((s) => s.engineer_id === me.id && s.date >= from).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 20)));
+    const from = query.get("start") ?? addDays(todayBJ(), -1);
+    const to = query.get("end") ?? "9999-12-31";
+    return ok(clone(shifts.filter((s) => s.engineer_id === me.id && s.date >= from && s.date <= to).sort((a, b) => a.date.localeCompare(b.date))));
   }
   if (path === "duty/phone/list" && isGet) {
     const from = query.get("year_from") ?? "";
