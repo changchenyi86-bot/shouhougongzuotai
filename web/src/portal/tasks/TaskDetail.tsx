@@ -1,5 +1,5 @@
 // 一条售后任务的详情：基本信息、说明、处理记录；按旧系统的权限给出认领、转派、完成、阻塞、改、删
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { fetchPeople, fmtDate, fmtDateTime, type PortalPerson, type PortalUser } from "../api";
 import {
   CATEGORY_LABEL,
@@ -55,7 +55,7 @@ export default function TaskDetail({ task: t, logs, me, today, onBack, onChanged
   const ended = serviceEnded(t, today);
 
   return (
-    <div className="tk-d">
+    <div className="tk-d pt-task-d">
       <div className="tk-d-head">
         <button className="link back" onClick={onBack}>
           ‹ 返回
@@ -67,8 +67,8 @@ export default function TaskDetail({ task: t, logs, me, today, onBack, onChanged
         <div className="tk-d-meta">
           <StatusChip t={t} today={today} />
           <span className={`pt-tag ${t.category}`}>{CATEGORY_LABEL[t.category] ?? t.category}</span>
-          {products.length > 0 && <span>{products.join("、")}</span>}
-          {t.task_role && <span>{splitList(t.task_role).join("、")}</span>}
+          {products.length > 0 && <span className="pt-meta-main">{products.join("、")}</span>}
+          {t.task_role && <span className="pt-meta-main">{splitList(t.task_role).join("、")}</span>}
           <Due t={t} today={today} />
         </div>
       </div>
@@ -143,31 +143,18 @@ export default function TaskDetail({ task: t, logs, me, today, onBack, onChanged
           </p>
         )}
         {t.category === "customer_service" && !ended && t.status === "in_progress" && (
-          <p className="tk-hint muted">客户服务任务不用点完成，到预期结束日自然结束；负责人会显示在这家客户的环境资料里。</p>
+          <p className="pt-note">客户服务任务不用点完成，到预期结束日自然结束；负责人会显示在这家客户的环境资料里。</p>
         )}
-        <dl className="tk-info">
-          <dt>客户</dt>
-          <dd>{t.customer_name || "—"}</dd>
-          <dt>客户阶段</dt>
-          <dd>{t.customer_stage || "—"}</dd>
-          <dt>负责人</dt>
-          <dd>{who || <span className="muted">待认领</span>}</dd>
-          <dt>分值</dt>
-          <dd>{t.score || 0} 分</dd>
-          <dt>预期结束</dt>
-          <dd>{fmtDate(t.due_at) || "—"}</dd>
-          <dt>实际金额</dt>
-          <dd>{t.actual_amount ? `${t.actual_amount.toLocaleString()} 元` : "—"}</dd>
-          <dt>分摊月数</dt>
-          <dd>{t.shared_months ? `${t.shared_months} 个月` : "—"}</dd>
-          <dt>发布人</dt>
-          <dd>{t.created_by || "—"}</dd>
-          {t.completed_at && (
-            <>
-              <dt>完成时间</dt>
-              <dd>{fmtDateTime(t.completed_at)}</dd>
-            </>
-          )}
+        <dl className="pt-facts">
+          <Fact label="客户">{t.customer_name}</Fact>
+          <Fact label="客户阶段">{t.customer_stage}</Fact>
+          <Fact label="负责人">{who || <span className="pt-fact-empty">待认领</span>}</Fact>
+          <Fact label="预期结束">{fmtDate(t.due_at)}</Fact>
+          <Fact label="实际金额">{t.actual_amount ? `${t.actual_amount.toLocaleString()} 元` : ""}</Fact>
+          <Fact label="分摊月数">{t.shared_months ? `${t.shared_months} 个月` : ""}</Fact>
+          <Fact label="分值">{`${t.score || 0} 分`}</Fact>
+          <Fact label="发布人">{t.created_by}</Fact>
+          {t.completed_at && <Fact label="完成时间">{fmtDateTime(t.completed_at)}</Fact>}
         </dl>
         {projects.length > 0 && (
           <div className="tk-sec">
@@ -202,7 +189,9 @@ export default function TaskDetail({ task: t, logs, me, today, onBack, onChanged
             ))}
             <li className="sys">
               <time>{fmtShort(t.created_at)}</time>
-              <span>{t.created_by || "有人"} 发布了任务{t.assignee && logs.length === 0 ? `，指定 ${t.assignee} 负责` : ""}</span>
+              <span>
+                <b>{t.created_by || "有人"}</b> 发布了任务{t.assignee && logs.length === 0 ? `，指定 ${t.assignee} 负责` : ""}
+              </span>
             </li>
           </ol>
         </div>
@@ -235,24 +224,36 @@ function fmtShort(iso: string) {
   return s.startsWith(String(new Date().getFullYear())) ? s.slice(5) : s.slice(0, 10);
 }
 
+/** 详情里的一项：名称在上、值在下，没有值写「—」 */
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>{children || <span className="pt-fact-empty">—</span>}</dd>
+    </div>
+  );
+}
+
 function LogLine({ l }: { l: TaskLog }) {
   const text =
     l.action === "claim"
-      ? `${l.operator} 认领了任务`
+      ? "认领了任务"
       : l.action === "transfer"
-        ? `${l.operator} 转派给 ${l.note}`
+        ? `转派给 ${l.note}`
         : l.action === "complete"
-          ? `${l.operator} 标记完成${l.note ? `：${l.note}` : ""}`
+          ? `标记完成${l.note ? `：${l.note}` : ""}`
           : l.action === "block"
-            ? `${l.operator} 标记阻塞${l.note ? `：${l.note}` : ""}`
+            ? `标记阻塞${l.note ? `：${l.note}` : ""}`
             : l.action === "unblock"
-              ? `${l.operator} 解除阻塞`
-              : `${l.operator} ${l.action}${l.note ? `：${l.note}` : ""}`;
+              ? "解除阻塞"
+              : `${l.action}${l.note ? `：${l.note}` : ""}`;
   const cls = l.action === "block" ? "bad" : l.action === "complete" ? "pt-done" : "";
   return (
     <li className={cls}>
       <time>{fmtShort(l.created_at)}</time>
-      <span>{text}</span>
+      <span>
+        <b>{l.operator}</b> {text}
+      </span>
     </li>
   );
 }

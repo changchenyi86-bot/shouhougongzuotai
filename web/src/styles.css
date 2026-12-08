@@ -29,6 +29,9 @@
   --warn-soft: #fdf3e4;
   --danger: #d63c3c;
   --danger-soft: #fdeeee;
+  /* 第二种类别色：和主色并列区分两类东西（如售后任务的客户服务、增值服务） */
+  --teal: #0b766c;
+  --teal-soft: #e4f4f1;
 
   --radius: 10px;
   --radius-sm: 7px;
