@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app import db
 from app.config import settings
+from app.ops_support.assignments import products as task_products
 from app.models import (Channel, CustomerGroupLink, CustomerNote, CustomerProfile, GroupName, Message,
                         ServiceRecord, SyncCursor)
 
@@ -293,22 +294,24 @@ def _task_data(src: dict, aliases: dict[str, str] | None = None) -> dict[str, di
         task_name = _text(t.get("customer_name"))
         if not task_name:
             continue
-        product = product_label(t.get("product_type"))
-        line = PRODUCT_LINE.get(product)
         due = _date(t.get("due_at"))
         running = _text(t.get("status")) == "in_progress"
         presale = _text(t.get("customer_stage")) == "售前"
         role = {"技术支持": "tech", "运维": "ops"}.get(_text(t.get("task_role")))
         who = _text(t.get("assignee"))
+        # 一条任务写了几个产品（「有数BI,指标平台」）的，每个产品都算
+        labels = list(dict.fromkeys(product_label(p) for p in task_products(t.get("product_type")))) or ["其他"]
         for name in {task_name, aliases.get(task_name, task_name)}:
             d = out.setdefault(name, {"people": {}, "lines": {}})
-            if running:
-                people = d["people"].setdefault(product, {"tech": [], "ops": []})
-                if role and who and who not in people[role]:
-                    people[role].append(who)
-            if line:
-                acc = d["lines"].setdefault(line, {"running": [], "presale": [], "done": []})
-                acc["presale" if running and presale else "running" if running else "done"].append(due)
+            for product in labels:
+                line = PRODUCT_LINE.get(product)
+                if running:
+                    people = d["people"].setdefault(product, {"tech": [], "ops": []})
+                    if role and who and who not in people[role]:
+                        people[role].append(who)
+                if line:
+                    acc = d["lines"].setdefault(line, {"running": [], "presale": [], "done": []})
+                    acc["presale" if running and presale else "running" if running else "done"].append(due)
     for d in out.values():
         lines = {}
         for line, acc in d["lines"].items():

@@ -348,10 +348,13 @@ def test_task_alias_not_merged_when_both_are_customers():
                      {"chat_id": "wrA", "customer_name": "丙方"}, {"chat_id": "wrB", "customer_name": "丙方"}],
            "service_tasks": [_task("华信咨询", "数开平台", "运维", "李凌威"), _task("浙通服", "有数BI", "技术支持", "姜瑜"),
                              _task("丁方银行", "有数BI", "技术支持", "姜瑜"), _task("丙方", "有数BI", "技术支持", "宋奔")]}
+    src["service_tasks"].append(_task("华信咨询", "有数BI,指标平台", "技术支持", "宋奔"))  # 一条写了两个产品
     # 丁方银行：售后系统简称在任务表里没有任务，照旧合并；丙方对到甲方、乙方两个简称，拿不准不合并
     assert customers._task_aliases(src) == {"丁方银行": "某金科-丁方银行"}
     data = customers._task_data(src, customers._task_aliases(src))
-    assert data["华信咨询"]["people"] == {"数据中台": {"tech": [], "ops": ["李凌威"]}}
+    assert data["华信咨询"]["people"] == {"数据中台": {"tech": [], "ops": ["李凌威"]},
+                                         "有数BI": {"tech": ["宋奔"], "ops": []}, "指标平台": {"tech": ["宋奔"], "ops": []}}
+    assert data["华信咨询"]["lines"]["BI"]["status"] == "在保"
     assert data["浙通服"]["people"] == {"有数BI": {"tech": ["姜瑜"], "ops": []}}
 
 
