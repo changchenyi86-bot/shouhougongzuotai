@@ -173,9 +173,12 @@ def summary(days: int = Query(7, ge=1, le=60), day: date | None = Query(None, de
     per_day: dict[tuple[date, bool], _Acc] = defaultdict(acc)
 
     shown = [today - timedelta(days=days - 1 - i) for i in range(days)]
-    for d in shown:  # 每天按线上/评测、模型汇总（费用按模型单价算）
-        for r in _sums(session, *_day_range(d), TokenUsage.is_eval, TokenUsage.model):
-            per_day[(d, bool(r.is_eval))].add(r)
+    # 每天按线上/评测、模型汇总（费用按模型单价算）：一条查询按北京时间的天分桶，不再一天查一遍
+    # （MySQL 上每遍都要范围扫一次用量表，7 遍比 PostgreSQL 慢一倍多）
+    ends = [_day_range(d)[1] for d in shown]
+    bucket = case(*[(TokenUsage.created_at < end, i) for i, end in enumerate(ends)], else_=len(shown) - 1).label("bucket")
+    for r in _sums(session, _day_range(shown[0])[0], ends[-1], bucket, TokenUsage.is_eval, TokenUsage.model):
+        per_day[(shown[int(r.bucket)], bool(r.is_eval))].add(r)
     # 选中那一天再按用途、模型、群细分
     for r in _sums(session, *_day_range(day), TokenUsage.is_eval, TokenUsage.purpose, TokenUsage.model,
                    TokenUsage.group_name):

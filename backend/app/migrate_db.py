@@ -219,6 +219,17 @@ def migrate(source_url, target_url, truncate=False, verify_only=False):
                                 elif dst.dialect.name == 'mysql':
                                     dst.execute(text(f"ALTER TABLE `{name}` AUTO_INCREMENT = {int(maximum) + 1}"))
                             dst.commit()
+                            # 一次性灌进大量行后 MySQL 的索引统计还是空表时的样子，查询会选错索引（12-08 演练：
+                            # 查某人在群里发过言没有，按 channel 扫了几千行）；灌完重算一遍。PostgreSQL 同理补 ANALYZE。
+                            t0 = time.monotonic()
+                            if dst.dialect.name == 'mysql':
+                                names = ', '.join(f"`{t.name}`" for t in tables)
+                                dst.execute(text(f'ANALYZE TABLE {names}')).all()
+                            elif dst.dialect.name == 'postgresql':
+                                for table in tables:
+                                    dst.execute(text(f'ANALYZE {dst.dialect.identifier_preparer.quote(table.name)}'))
+                            dst.commit()
+                            print(f"analyze: {time.monotonic()-t0:.2f}s")
                         finally:
                             if dst.dialect.name == 'mysql':
                                 dst.execute(text('SET FOREIGN_KEY_CHECKS=1'))

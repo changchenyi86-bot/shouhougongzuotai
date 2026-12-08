@@ -179,6 +179,9 @@ _INDEXES = [
     ("suggestions", "ix_suggestions_created_at", "created_at"),
     ("suggestions", "ix_suggestions_duty_at", "duty_at"),
     ("tickets", "ix_tickets_updated_at", "updated_at"),
+    # 「这个号在群里说过话没有、最后什么时候说的」（选发送号、核对群成员）：MySQL 只有单列索引时会选错，
+    # 按 channel 扫几千行（12-08 演练 58 毫秒，PostgreSQL 不到 1 毫秒）
+    ("messages", "ix_messages_group_sender", "channel, group_id, sender_id, sent_at"),
 ]
 
 
@@ -221,7 +224,8 @@ def _add_missing_columns(bind=None) -> None:
             indexes += [(table, name, column, False) for table, name, column in _INDEXES]
             for table, name, column, unique in indexes:
                 if name not in {i["name"] for i in inspect(conn).get_indexes(table)}:
-                    conn.execute(text(f"CREATE {'UNIQUE ' if unique else ''}INDEX `{name}` ON `{table}` (`{column}`)"))
+                    columns_sql = ", ".join(f"`{c.strip()}`" for c in column.split(","))
+                    conn.execute(text(f"CREATE {'UNIQUE ' if unique else ''}INDEX `{name}` ON `{table}` ({columns_sql})"))
             for table, columns in _DROP_NOT_NULL.items():
                 existing = {c['name']: c for c in inspect(conn).get_columns(table)}
                 for name in columns:
