@@ -36,7 +36,7 @@ backend/
     api/sending.py   自动发送：发送程序心跳 / 领取 / 回报，工作台重发 / 取消 / 改为手动
     auth.py、api/staff.py  登录（配了公司单点登录后只用网易账号，sso.py、api/sso.py）、成员、角色（管理员 / 技术支持）、分组（BI 组 / 中台组）
     routing.py       会话分流（群负责人 → 同组在线、手上会话最少的人 → 都不在线还给负责人）和可见范围
-    reach.py         企业微信群里有没有接入的发送号（看会话存档消息的收件人名单）；没有的群不显示、不分配
+    reach.py         企业微信群里有没有接入的发送号（会话存档消息的收件人名单 + 企业微信群成员名单）；没有的群不显示、不分配
     customers.py、api/customers.py  客户档案：从售后系统、运维门户只读同步客户资料和服务记录，群对应客户，团队补充，带给 AI
     channels/        各 IM 渠道适配器（wecom 已实现：会话内容存档；dingtalk / feishu 待实现）
   tests/

@@ -323,7 +323,8 @@ def test_invalid_group_id_is_not_retried_every_10_minutes(monkeypatch):
     monkeypatch.setattr(dirmod.time, "time", lambda: clock[0])
     c = httpx.Client(transport=httpx.MockTransport(h))
     d = GroupDirectory(CORP, "archive-secret", "contact-secret", client=c, contact_client=c)
-    assert d.lookup("e2e-test-room-01") == GroupInfo(None, None)
+    assert d.lookup("e2e-test-room-01") == GroupInfo(None, None, missing=True)
+    assert d.roster("e2e-test-room-01") is None  # 接口明确查不到这个群，不是没查成
     asked = len(calls)
     clock[0] += 3600  # 1 小时后不重查
     d.lookup("e2e-test-room-01")
@@ -332,11 +333,22 @@ def test_invalid_group_id_is_not_retried_every_10_minutes(monkeypatch):
     d.lookup("e2e-test-room-01")
     assert len(calls) > asked
 
+    # 客户自己（个人微信）建的群：客户群接口说不是外部群、内部群接口说只支持内部群，也一样（12-08 「未命名」群）
+    codes.update({"/cgi-bin/externalcontact/groupchat/get": 90501, "/cgi-bin/msgaudit/groupchat/get": 301059})
+    calls.clear()
+    d = GroupDirectory(CORP, "archive-secret", "contact-secret", client=c, contact_client=c)
+    assert d.roster("wr-customer-made") is None
+    asked = len(calls)
+    clock[0] += 3600
+    d.lookup("wr-customer-made")
+    assert len(calls) == asked
+
     # 只是一时查不到（比如 IP 不在可信名单里）的，仍按 10 分钟重试
     codes["/cgi-bin/externalcontact/groupchat/get"] = 60020
     calls.clear()
     d = GroupDirectory(CORP, "archive-secret", "contact-secret", client=c, contact_client=c)
     d.lookup("wrX")
+    assert d.roster("wrX") == set()  # 没查成：空名单，不是「查不到这个群」
     asked = len(calls)
     clock[0] += 601
     d.lookup("wrX")

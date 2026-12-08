@@ -13,8 +13,10 @@ API = "https://qyapi.weixin.qq.com/cgi-bin"
 MEMBER_RECHECK = 600  # 发消息的人不在缓存的成员名单里（刚进群）时，同一个群最多每 10 分钟重查一次
 # 发送前要查的号不在缓存的名单里时，名单超过这么多秒就重查：号可能是刚拉进群的（12-03 新群被误判成不在群里）
 MEMBER_REFRESH = 60
-# 两个接口都说群 id 无效（如联调假数据、已解散的群）：重试也查不到，按查询成功一样缓存 1 天，免得每 10 分钟报一次错
-INVALID_ID_ERRCODES = {"externalcontact/groupchat/get": {40050}, "msgaudit/groupchat/get": {301039}}
+# 两个接口都说群 id 无效（如联调假数据、已解散的群）：重试也查不到，按查询成功一样缓存 1 天，免得每 10 分钟报一次错。
+# 客户自己（个人微信）建的群也一样：客户群接口说「不是外部群」（90501），内部群接口说「只支持内部群」（301059），
+# 群名、成员名单都拿不到（12-08 只有平台-小帆在的两个「未命名」群）
+INVALID_ID_ERRCODES = {"externalcontact/groupchat/get": {40050, 90501}, "msgaudit/groupchat/get": {301039, 301059}}
 
 
 @dataclass
@@ -24,6 +26,8 @@ class GroupInfo:
     # 成员 userid → 群里显示的名字（群昵称优先）。只有外部客户群查得到，内部群接口不给名字
     members: dict[str, str] = field(default_factory=dict)
     member_ids: set[str] = field(default_factory=set)
+    # 两个接口都明确说查不到这个群（客户自己建的群、群主不在客户联系范围里等）：成员名单这里拿不到，不是没查成
+    missing: bool = False
 
 
 class _TokenCache:
@@ -79,7 +83,7 @@ class GroupDirectory:
         # 查询成功缓存 1 天（群名、成员可能变）；失败只缓存 10 分钟，之后重试，期间沿用上次查到的。
         # 两个接口都明确说群 id 无效的，重试没用，也缓存 1 天
         ttl = 86400 if info or len(invalid) == 2 else 600
-        info = info or (cached[0] if cached else GroupInfo(None, None))
+        info = info or (cached[0] if cached else GroupInfo(None, None, missing=len(invalid) == 2))
         self._cache[room_id] = (info, now + ttl, now)
         return info
 
@@ -110,6 +114,11 @@ class GroupDirectory:
         只为显示的地方用（12-07 打开群时现查名单，每次多等 0.3–1 秒）。"""
         cached = self._cache.get(room_id)
         return set(cached[0].member_ids) if cached and cached[0].member_ids else set()
+
+    def roster(self, room_id: str, max_age: float | None = None) -> set[str] | None:
+        """群成员 id；接口明确查不到这个群时返回 None，没查成（网络、权限等出错）返回空集合。"""
+        info = self.lookup(room_id, max_age=max_age)
+        return None if info.missing and not info.member_ids else set(info.member_ids)
 
     def member_ids(self, room_id: str, fresh: bool = False, max_age: float | None = None) -> set[str]:
         """fresh：要查的人不在缓存的名单里时用，名单超过 1 分钟就重查一次。max_age：调用方自己定多久重查。"""

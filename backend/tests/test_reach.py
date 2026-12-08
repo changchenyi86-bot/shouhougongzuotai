@@ -192,3 +192,74 @@ def test_offline_agent_still_counts(agents):
         s.get(SendAgent, "客服电脑2").last_seen = datetime.now(timezone.utc) - timedelta(days=30)
         s.commit()
     assert "wrMid" in _groups(agents)
+
+
+class FakeDirectory:
+    """企业微信群成员名单：群 → 成员 id；None 表示接口查不到这个群；没列的群返回空（没查成）。"""
+
+    def __init__(self, rosters):
+        self.rosters, self.calls = rosters, []
+
+    def roster(self, group_id, max_age=None):
+        self.calls.append(group_id)
+        value = self.rosters.get(group_id, set())
+        return None if value is None else set(value)
+
+
+@pytest.fixture
+def directory(monkeypatch):
+    d = FakeDirectory({})
+    monkeypatch.setattr(reach, "_directory", lambda: d)
+    return d
+
+
+def test_account_added_after_last_message_still_shown(agents, directory):
+    """比心、印闪：最后一条消息时小易还没进群（收件人名单里没有），后来拉进群、之后没人说话（12-08 用户截图小易在）。"""
+    jy, _ = _member(agents, "姜瑜", "BI 组")
+    directory.rosters.update({"wrBixin": {"XiaoYi", "YiYongJie", OTHER}, "wrFeiniao": {"YiYongJie", OTHER},
+                              "wrNoName": None})
+    _seed_old("wrBixin", ["YiYongJie"], assignee=jy)
+    _seed_old("wrFeiniao", ["YiYongJie"], assignee=jy)
+    _seed_old("wrNoName", [FAN, "WangSong"], assignee=jy)  # 客户自己建的群：接口查不到，只能看收件人名单
+    with db.SessionLocal() as s:
+        assert reach.release_once(s) == 2
+    assert _conv("wrBixin").ended_at is None
+    assert _conv("wrFeiniao").ended_by == reach.ENDED_BY and _conv("wrNoName").ended_by == reach.ENDED_BY
+    groups = _groups(agents)
+    assert "wrBixin" in groups and "wrFeiniao" not in groups and "wrNoName" not in groups
+    # 客户在比心群里再问：照常开会话、分人
+    _msg(agents, "wrBixin", ["YiYongJie", OTHER])
+    assert len(_suggestions("wrBixin")) == 2
+
+
+def test_list_never_asks_wecom_and_refresh_fills_in(agents, directory):
+    directory.rosters["wrFeiniao"] = {"YiYongJie", OTHER}
+    with db.SessionLocal() as s:
+        save_message(s, MessageIn(channel=Channel.WECOM, external_id="fn-1", group_id="wrFeiniao", sender_id=CUSTOMER,
+                                  content="在吗", sent_at=T0, raw={"from": CUSTOMER, "tolist": ["YiYongJie"]}))
+    # 页面请求不现查企业微信：还没查过成员名单的，先照旧显示
+    assert "wrFeiniao" in _groups(agents) and directory.calls == []
+    with db.SessionLocal() as s:
+        assert reach.refresh(s) == 1  # 后台一轮查好
+    assert "wrFeiniao" not in _groups(agents) and directory.calls == ["wrFeiniao"]
+    with db.SessionLocal() as s:
+        assert reach.refresh(s) == 0  # 不到 DIR_RECHECK 不重查
+
+
+def test_pulled_into_group_shows_without_new_message(agents, directory, monkeypatch):
+    directory.rosters["wrSupor"] = {"YiYongJie", OTHER}
+    _msg(agents, "wrSupor", ["YiYongJie", OTHER])
+    assert "wrSupor" not in _groups(agents) and _conv("wrSupor") is None
+    # 把小易拉进群，群里没人说话：后台重查成员名单后就出现
+    directory.rosters["wrSupor"] = {"YiYongJie", "XiaoYi", OTHER}
+    monkeypatch.setattr(reach, "DIR_RECHECK", 0)
+    with db.SessionLocal() as s:
+        reach.refresh(s)
+    assert "wrSupor" in _groups(agents)
+
+
+def test_roster_lookup_failed_keeps_old_behavior(agents, directory):
+    """成员名单没查成（网络出错等，返回空）：照旧显示、分配。"""
+    _member(agents, "姜瑜", "BI 组")
+    _msg(agents, "wrErr", ["YiYongJie", OTHER])
+    assert _groups(agents)["wrErr"]["assignee"]["name"] == "姜瑜"
