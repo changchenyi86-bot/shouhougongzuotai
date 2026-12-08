@@ -1,6 +1,7 @@
 // 演示模式：平台缺陷、公共信息（旧系统的团队看板）的虚构数据。登记、编辑、追加案例、已读、通知照旧系统的规则简化着算。
 import { MockHttpError } from "./httpError";
 import { edBoardSources, type EdMe } from "./edMock";
+import { incidentBoardSource, incidentBoardSources } from "./incidentMock";
 
 type Row = Record<string, any>;
 const ok = (data: unknown) => ({ data, error: null });
@@ -202,13 +203,9 @@ function source(kind: string, id: number): Row {
     const r = records.find((x) => x.id === id && x.kind === "defect") ?? fail(404, "关联记录不存在，请刷新");
     return { suggested_category: "solution", suggested_status: "evolving", kind, id, title: r.title, customer: "", environment: "", version: r.versions[0] || "", document_url: r.document_url, url: `/ops/work-tasks?tab=defects&entry_id=${id}` };
   }
-  const hit = edBoardSources(kind, "", Infinity).find((s) => s.id === id) ?? INCIDENTS.find((s) => s.id === id && kind === "incident");
+  const hit = edBoardSources(kind, "", Infinity).find((s) => s.id === id) ?? incidentBoardSource(kind, id);
   return hit ?? fail(404, "关联记录不存在，请刷新");
 }
-const INCIDENTS: Row[] = [
-  { kind: "incident", id: 31, title: "调度服务宕机 40 分钟", customer: "示例山川零售", environment: "生产环境", version: "V10.2.0", document_url: "", url: "/ops/work-tasks?tab=incidents&incident_id=31" },
-  { kind: "incident", id: 29, title: "HBase 读写大面积超时", customer: "示例星河制造", environment: "测试环境", version: "V10.4.0", document_url: "", url: "/ops/work-tasks?tab=incidents&incident_id=29" },
-];
 
 function seed() {
   if (records.length) return;
@@ -338,7 +335,7 @@ export function handleBoard(path: string, q: URLSearchParams, method: string, d:
     const s = (q.get("q") || "").trim();
     if (kind === "defect")
       return ok({ items: records.filter((r) => r.kind === "defect" && (!s || r.title.includes(s))).map((r) => source("defect", r.id)) });
-    if (kind === "incident") return ok({ items: clone(INCIDENTS.filter((x) => !s || x.title.includes(s) || x.customer.includes(s))) });
+    if (kind === "incident" || kind === "review") return ok({ items: incidentBoardSources(kind, s) });
     return ok({ items: edBoardSources(kind, s) });
   }
   if (path === "ops/team-board/source" && get) return ok(clone(source(q.get("kind") || "", Number(q.get("id")))));

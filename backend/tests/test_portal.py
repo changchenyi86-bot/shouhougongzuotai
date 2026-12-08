@@ -172,6 +172,19 @@ def test_only_merged_parts(client, fake):
     assert client.put("/api/portal/ops/team-board", json={}).status_code == 404
     assert client.get("/api/portal/ops/team-board/12/cases").status_code == 404
     assert client.post("/api/portal/ops/team-board/12/archive", json={}).status_code == 404
+    # 故障与投诉、跟进与方案：只走 ED 范围的接口；没有删除、确认响应、验证、转任务，通用的 ops/incidents 也不转
+    for path in ("ops/ed-incidents", "ops/ed-incidents/metrics", "ops/ed-incidents/3", "ops/ed-retrospectives", "ops/ed-retrospectives/7", "ops/ed-retrospectives/incident/3"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/ed-incidents", "ops/ed-retrospectives/summary", "ops/ed-retrospectives/7/task"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.put("/api/portal/ops/ed-incidents/3", json={}).status_code == 200
+    assert client.delete("/api/portal/ops/ed-incidents/3").status_code == 404
+    assert client.delete("/api/portal/ops/ed-retrospectives/7").status_code == 404
+    for path in ("ops/ed-incidents/3/acknowledge", "ops/ed-retrospectives", "ops/ed-retrospectives/7/verify", "ops/ed-retrospectives/7/governance", "ops/ed-retrospectives/7/to-task"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.put("/api/portal/ops/ed-retrospectives/7", json={}).status_code == 404
+    assert client.get("/api/portal/ops/incidents").status_code == 404
+    assert client.get("/api/portal/ops/ed-retrospectives/stats").status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404

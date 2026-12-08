@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息）、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉）、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -72,6 +72,13 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"POST"}, r"ops/team-board"),
     ({"PUT"}, r"ops/team-board/\d+"),
     ({"POST"}, r"ops/team-board/\d+/(cases|read|notify)"),
+    # 故障与投诉（ED 范围的接口，旧系统服务端固定只看 ED）：故障、投诉的列表、统计、详情、登记、编辑；
+    # 跟进与方案：列表、详情、按故障取总结、保存总结（可顺带建跟进任务）、关联已有任务。没有删除、确认响应、验证、转任务
+    (_R, r"ops/ed-incidents(/metrics|/\d+)?"),
+    ({"POST"}, r"ops/ed-incidents"),
+    ({"PUT"}, r"ops/ed-incidents/\d+"),
+    (_R, r"ops/ed-retrospectives(/\d+|/incident/\d+)?"),
+    ({"POST"}, r"ops/ed-retrospectives/(summary|\d+/task)"),
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}

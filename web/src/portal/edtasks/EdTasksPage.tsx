@@ -1,5 +1,5 @@
 // ED运维任务（含「我的待办」）：版面、按钮、筛选、列表、弹窗都照旧系统「ED运维任务」页签，同事不用改习惯；颜色和字体走工作台
-// 旧系统同一页上的平台缺陷、公共信息也搬过来了（board/）；团队分析、治理、故障与投诉还没搬，先在旧系统打开
+// 旧系统同一页上的平台缺陷、公共信息（board/）、故障与投诉（incidents/）也搬过来了；团队分析、治理还没搬，先在旧系统打开
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -79,24 +79,35 @@ import "../duty/duty.css";
 import "../changes/changes.css";
 import "./edtasks.css";
 import "./board/board.css";
+import IncidentsPanel from "./incidents/IncidentsPanel";
+import type { Section } from "./incidents/api";
 
 /** 旧系统这一页的页签，顺序照旧系统；还没搬进工作台的点了在旧系统打开 */
-type HubTab = "tasks" | "defects" | "information";
+type HubTab = "tasks" | "defects" | "information" | "incidents";
 const HUB_TABS: { label: string; tab: string; icon: typeof Bug; here: boolean }[] = [
   { label: "ED运维任务", tab: "tasks", icon: ClipboardList, here: true },
   { label: "运维团队分析", tab: "team", icon: BarChart3, here: false },
   { label: "运维治理", tab: "governance", icon: ShieldCheck, here: false },
-  { label: "故障与投诉", tab: "incidents", icon: Activity, here: false },
+  { label: "故障与投诉", tab: "incidents", icon: Activity, here: true },
   { label: "平台缺陷", tab: "defects", icon: Bug, here: true },
   { label: "公共信息", tab: "information", icon: BookOpen, here: true },
 ];
-/** 地址：#ed-tasks、#ed-tasks/task/5（打开任务 5）、#ed-tasks/defects、#ed-tasks/defects/12（打开第 12 条）、#ed-tasks/information/3 */
-function readHash(): { tab: HubTab; id: number } {
-  const m = location.hash.match(/^#ed-tasks\/(task|defects|information)(?:\/(\d+))?$/);
-  if (!m) return { tab: "tasks", id: 0 };
-  return { tab: m[1] === "task" ? "tasks" : (m[1] as HubTab), id: Number(m[2] || 0) };
+/**
+ * 地址：#ed-tasks、#ed-tasks/task/5（打开任务 5）、#ed-tasks/defects、#ed-tasks/defects/12（打开第 12 条）、#ed-tasks/information/3、
+ * 故障与投诉三个子页 #ed-tasks/incidents/7、#ed-tasks/complaints、#ed-tasks/retro/4（打开跟进记录 4）
+ */
+type View = { tab: HubTab; id: number; section: Section };
+function readHash(): View {
+  const m = location.hash.match(/^#ed-tasks\/(task|defects|information|incidents|complaints|retro)(?:\/(\d+))?$/);
+  const id = Number(m?.[2] || 0);
+  if (!m || m[1] === "task") return { tab: "tasks", id, section: "incidents" };
+  if (m[1] === "incidents" || m[1] === "complaints" || m[1] === "retro") return { tab: "incidents", id, section: m[1] };
+  return { tab: m[1] as HubTab, id, section: "incidents" };
 }
-const hashOf = (tab: HubTab, id: number) => (tab === "tasks" ? (id ? `#ed-tasks/task/${id}` : "#ed-tasks") : `#ed-tasks/${tab}${id ? `/${id}` : ""}`);
+const hashOf = ({ tab, id, section }: View) => {
+  if (tab === "tasks") return id ? `#ed-tasks/task/${id}` : "#ed-tasks";
+  return `#ed-tasks/${tab === "incidents" ? section : tab}${id ? `/${id}` : ""}`;
+};
 /** 带着来源记录去平台缺陷 / 公共信息打开登记表 */
 type Share = { tab: "defects" | "information"; kind: string; id: number };
 const tabOfKind = (kind: BoardKind): HubTab => (kind === "defect" ? "defects" : "information");
@@ -118,10 +129,12 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
-  const go = useCallback((tab: HubTab, id = 0) => {
-    setView({ tab, id });
-    history.replaceState(null, "", hashOf(tab, id));
+  const go = useCallback((tab: HubTab, id = 0, section: Section = "incidents") => {
+    const next = { tab, id, section };
+    setView(next);
+    history.replaceState(null, "", hashOf(next));
   }, []);
+  const goIncidents = useCallback((section: Section, id = 0) => go("incidents", id, section), [go]);
   const openRecord = useCallback((kind: BoardKind, id: number) => go(tabOfKind(kind), id), [go]);
   const startShare = useCallback(
     (next: Share) => {
@@ -130,6 +143,7 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
     },
     [go],
   );
+  const shareFrom = useCallback((tab: "defects" | "information", kind: string, id: number) => startShare({ tab, kind, id }), [startShare]);
   const shareToInfo = useCallback((id: number) => startShare({ tab: "information", kind: "defect", id }), [startShare]);
   const closeTask = useCallback(() => go("tasks"), [go]);
   const shareDone = useCallback(() => setShare(null), []);
@@ -158,7 +172,9 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
           ),
         )}
       </div>
-      {view.tab === "tasks" ? (
+      {view.tab === "incidents" ? (
+        <IncidentsPanel me={me} notify={notify} section={view.section} openId={view.id} onGo={goIncidents} onShare={shareFrom} />
+      ) : view.tab === "tasks" ? (
         <TasksPanel
           me={me}
           notify={notify}

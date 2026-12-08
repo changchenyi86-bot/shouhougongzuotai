@@ -497,3 +497,35 @@ export function edBoardSources(kind: string, q: string, limit = 20): Row[] {
     }));
   return [];
 }
+
+/* 故障与投诉的「跟进与方案」用：跟进任务记在任务的 management.improvement_sources 里（同旧系统） */
+const retroOf = (t: Row, retroId: number) => (t.management?.improvement_sources || []).some((s: Row) => s.retrospective_id === retroId);
+/** 关联到某条跟进记录的任务 */
+export function edRetroTasks(retroId: number): Row[] {
+  seed();
+  return clone(tasks.filter((t) => retroOf(t, retroId)));
+}
+/** 跟进记录「保存并创建跟进任务」：照旧系统建一条「复盘改进：标题」任务；done 为演示里已完成的跟进 */
+export function edAddRetroTask(rt: Row, me: EdMe, environment: string, done = false): Row {
+  seed();
+  const t = newTask(
+    { title: `复盘改进：${rt.title}`, description: rt.improvement, task_type: "incident_handling", priority: rt.severity, customer_name: rt.customer_name, assignee: rt.follow_up_owner, environment, due_at: rt.due_date },
+    me,
+    "ops",
+  );
+  t.management = { improvement_sources: [{ retrospective_id: rt.id }], improvement_measure: rt.improvement };
+  if (done) Object.assign(t, { status: "completed", completed_at: at(-1, "17:20"), outcome_note: "已按文档调整并观察三天，未再出现。" });
+  tasks.push(t);
+  log(t.id, "create", me.name, "");
+  return clone(t);
+}
+/** 「已经有任务？直接关联」：同客户、同环境的 ED 任务 */
+export function edLinkRetroTask(taskId: number, rt: Row, environment: string) {
+  seed();
+  const t = tasks.find((x) => x.id === taskId);
+  if (!t || t.product_type !== "ED平台" || t.customer_name !== rt.customer_name) fail(400, "请选择同客户的ED运维任务");
+  if (environment && t!.environment !== environment) fail(400, "任务环境与复盘执行环境不一致");
+  const sources = t!.management?.improvement_sources || [];
+  if (!retroOf(t!, rt.id)) t!.management = { ...(t!.management || {}), improvement_sources: [...sources, { retrospective_id: rt.id }] };
+  touch(t!);
+}

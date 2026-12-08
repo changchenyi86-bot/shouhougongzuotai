@@ -59,6 +59,9 @@ export function improvementSourceURL(s: ImprovementSource) {
 const MOVED: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^\/ops\/work-tasks\?task_id=(\d+)$/, (m) => `#ed-tasks/task/${m[1]}`],
   [/^\/ops\/work-tasks\?tab=(defects|information)&entry_id=(\d+)/, (m) => `#ed-tasks/${m[1]}/${m[2]}`],
+  [/^\/ops\/work-tasks\?tab=incidents&incident_id=(\d+)$/, (m) => `#ed-tasks/incidents/${m[1]}`],
+  [/^\/ops\/work-tasks\?tab=incidents&record=retro&retro_id=(\d+)$/, (m) => `#ed-tasks/retro/${m[1]}`],
+  [/^\/ops\/work-tasks\?tab=incidents(?:&record=(complaints|retro))?$/, (m) => `#ed-tasks/${m[1] || "incidents"}`],
 ];
 export function edLink(path: string): { href: string; here: boolean } {
   for (const [re, to] of MOVED) {
