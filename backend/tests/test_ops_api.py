@@ -66,6 +66,11 @@ def test_snapshot_answers_and_status(client, ops_dir, monkeypatch):
     again = client.get('/api/ops/support/snapshot', headers={'If-None-Match': etag})
     assert again.status_code == 304 and again.content == b''
     assert client.get('/api/ops/support/snapshot', headers={'If-None-Match': 'W/' + etag}).status_code == 304  # 经 nginx 压缩
+    # 公司网关去掉 ETag：网页从 X-Snapshot-Version 记版本号，带 ?version= 来问，没变回 204、不传正文
+    assert response.headers['x-snapshot-version'] == etag
+    same = client.get('/api/ops/support/snapshot', params={'version': etag})
+    assert same.status_code == 204 and same.content == b'' and same.headers['x-snapshot-version'] == etag
+    assert client.get('/api/ops/support/snapshot', params={'version': '"old"'}).json() == snapshot
     assert client.get('/api/ops/support/answers/2026-11-30').json() == {'real-1': {'text':'答'}}
     assert client.get('/api/ops/support/answers/2026-02-30').status_code == 400
     assert client.get('/api/ops/support/answers/20261130').status_code == 400
@@ -79,6 +84,7 @@ def test_snapshot_answers_and_status(client, ops_dir, monkeypatch):
     assert client.get('/api/ops/support/answers/2026-11-30').status_code == 404
     changed = client.get('/api/ops/support/snapshot', headers={'If-None-Match': etag})  # 文件更新了：给新的
     assert changed.status_code == 200 and changed.json() == snapshot and changed.headers['etag'] != etag
+    assert client.get('/api/ops/support/snapshot', params={'version': etag}).status_code == 200
 
 
 def test_manual_busy_and_rate_limit(client, ops_dir, monkeypatch, tmp_path):

@@ -1508,19 +1508,19 @@ export const clearPrice = (model: string) =>
   call<void>(`/api/usage/prices/${encodeURIComponent(model)}`, { method: "DELETE" });
 
 // ---- 运营看板（只有管理员能看）：智能客服数据由后台每 10 分钟从源表只读同步 ----
-// 快照有 6.7MB：解析好的留在页面里，切回看板先直接显示；后台再问一次，版本号（ETag）没变就不再读、不再解析
-let opsSnapshot: { etag: string; data: Snapshot } | null = null;
+// 快照有 6.7MB：解析好的留在页面里，切回看板先直接显示；再带上次的版本号问一次，没变（204）就不再下载、解析。
+// 版本号读 X-Snapshot-Version：公司网关会把 ETag 去掉（12-08 实测），浏览器自己的 304 用不上
+let opsSnapshot: { version: string; data: Snapshot } | null = null;
 export const cachedOpsSnapshot = (): Snapshot | null => opsSnapshot?.data ?? null;
 export async function fetchOpsSnapshot(): Promise<Snapshot> {
-  const res = await fetch("/api/ops/support/snapshot");
+  const known = opsSnapshot;
+  const query = known ? `?${new URLSearchParams({ version: known.version })}` : "";
+  const res = await fetch(`/api/ops/support/snapshot${query}`, { cache: "no-store" });
+  if (res.status === 204 && known) return known.data;
   if (!res.ok) throw await failure(res);
-  const etag = res.headers.get("etag");
-  if (etag && opsSnapshot?.etag === etag) {
-    void res.body?.cancel();
-    return opsSnapshot.data;
-  }
+  const version = res.headers.get("x-snapshot-version");
   const data = (await res.json()) as Snapshot;
-  opsSnapshot = etag ? { etag, data } : null;
+  opsSnapshot = version ? { version, data } : null;
   return data;
 }
 export const fetchOpsAnswers = (date: string) => call<Record<string, { text: string; truncated: boolean }>>(`/api/ops/support/answers/${date}`);
