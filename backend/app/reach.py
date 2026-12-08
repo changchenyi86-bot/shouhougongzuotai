@@ -3,16 +3,22 @@
 会话存档收的是企业里所有开了存档的员工所在群的消息，可工作台只能用接入的发送号（发送电脑上登录的企业微信，
 现在是数帆小易、平台-小数）往群里发。这些号一个都不在的群（如只有还没接入的平台-小帆在的群）工作台回不了：
 消息照常入库，但不开会话、不分给人、不生成 AI 建议，会话列表和发起会话的选群里也不显示。
-以后把那个号接成发送号、或者把已接入的号拉进群，群里再来消息时（新接的号：马上）就照常显示、按规则分。
+以后把那个号接成发送号、或者把已接入的号拉进群，群就照常显示、按规则分。
 
-怎么判断：会话存档里每条群消息的 tolist 是收到这条的群成员，加上发的人 from，就是发这条时群里的人
-（12-08 正式库核对：两个号都在的测试1群等，tolist 里两个号都有）。看群里最新一条带 tolist 的消息，
-接入的号一个都不在就算没接入。判断不了的都照旧（显示、分配）：飞书、钉钉（机器人只收得到自己在的群）、单聊、
-最近几条消息都没有 tolist、还没有发送电脑、或有发送电脑还没认出登录的是哪个号。
+怎么判断，两样都说「不在」才算没接入：
+1. 会话存档里群消息的 tolist 是收到这条的群成员，加上发的人 from，就是发这条时群里的人。看最新一条带 tolist 的。
+2. 企业微信的群成员名单（客户群、内部群接口）。号是最近一条消息之后才拉进群、之后没人说过话的（12-08 比心、印闪
+   都是这样：最后一条消息时小易还没进群，用户截图小易在），靠这个认出来。这个名单最多 DIR_RECHECK 秒重查一次，
+   号被拉进群后最晚这么久出现。接口明确查不到的群（客户自己建的群，如 12-08 只有平台-小帆在的「未命名」群）只看 1。
+   没查成（网络出错等）、还没查过的：照旧显示、分配。群列表这种页面请求不现查企业微信，只用后台查好的结果
+   （refresh 每分钟查一轮还没查或该重查的群），入库、分配这些后台的事可以现查。
+判断不了的都照旧（显示、分配）：飞书、钉钉（机器人只收得到自己在的群）、单聊、最近几条消息都没有 tolist、
+还没有发送电脑、或有发送电脑还没认出登录的是哪个号。
 """
 
 import logging
 import threading
+import time
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, func, or_, select
@@ -29,9 +35,15 @@ ENDED_BY = "系统"
 NOTE = "群里没有接入工作台的企业微信号（数帆小易、平台-小数等），工作台回不了，会话自动结束"
 RELEASE_KEY = "reach_release_v1"
 
+DIR_RECHECK = 600  # 收件人名单里没有接入的号的群：企业微信群成员名单最多这么多秒重查一次
+MISSING_RECHECK = 86400  # 接口查不到的群（客户自己建的群）重查也一样，一天查一次就够
+
 _lock = threading.Lock()
 # 群 → (看过的最新一条消息的时间, 那条消息时群里我方员工的企业微信 id；最近几条都没有 tolist 时为 None)
 _seen: dict[str, tuple[datetime, frozenset[str] | None]] = {}
+# 群 → (查的时间 time.monotonic(), 企业微信群成员名单)。名单：接口明确查不到这个群时为 None，没查成时为空集合
+_roster: dict[str, tuple[float, frozenset[str] | None]] = {}
+_warmed = False
 
 
 def _aware(dt: datetime) -> datetime:
@@ -119,8 +131,57 @@ def _staff_in(session: Session, latest: dict[str, datetime]) -> dict[str, frozen
         return {gid: (_seen.get(gid) or (None, None))[1] for gid in latest}
 
 
-def unreachable_keys(session: Session, latest: dict[GroupKey, datetime]) -> set[GroupKey]:
-    """这些群（群 → 最新一条消息的时间）里，接入的发送号一个都不在的。群列表用：一次判断一批。"""
+def _directory():
+    from app.channels.wecom.archive import get_syncer
+    syncer = get_syncer()
+    return syncer.directory if syncer else None
+
+
+def _due(cached: tuple[float, frozenset[str] | None] | None) -> bool:
+    """该（重）查企业微信群成员名单了：没查过，或超过 DIR_RECHECK（接口查不到的群 MISSING_RECHECK）。"""
+    if cached is None:
+        return True
+    return time.monotonic() - cached[0] >= (MISSING_RECHECK if cached[1] is None else DIR_RECHECK)
+
+
+def _roster_of(group_id: str, network: bool) -> tuple[bool, frozenset[str] | None]:
+    """企业微信群成员名单：(查没查过, 名单)。network=False 只用查好的（多旧都用）；True 时到期（_due）就重查。"""
+    with _lock:
+        cached = _roster.get(group_id)
+    if cached is not None and (not network or not _due(cached)):
+        return True, cached[1]
+    if not network:
+        return False, None
+    directory = _directory()
+    if directory is None:
+        roster: frozenset[str] | None = None  # 没配会话存档（本机开发、测试）：没有名单可查，只看收件人名单
+    else:
+        try:
+            got = directory.roster(group_id, max_age=DIR_RECHECK)
+        except Exception:  # noqa: BLE001  查不成就当没查过，照旧显示
+            log.warning("查企业微信群 %s 的成员名单失败", group_id, exc_info=True)
+            return False, None
+        roster = None if got is None else frozenset(got)
+    with _lock:
+        _roster[group_id] = (time.monotonic(), roster)
+    return True, roster
+
+
+def _verdict(group_id: str, staff: frozenset[str] | None, accs: frozenset[str], network: bool) -> bool:
+    """接入的号一个都不在：收件人名单里没有，企业微信群成员名单里也没有（或接口查不到这个群）。"""
+    if staff is None or staff & accs:
+        return False
+    checked, roster = _roster_of(group_id, network)
+    if not checked:
+        return False  # 还没查过、没查成：照旧
+    if roster is None:
+        return True  # 接口查不到这个群：只能看收件人名单
+    return bool(roster) and not roster & accs  # 空名单是没查成
+
+
+def unreachable_keys(session: Session, latest: dict[GroupKey, datetime], network: bool = False) -> set[GroupKey]:
+    """这些群（群 → 最新一条消息的时间）里，接入的发送号一个都不在的。群列表用：一次判断一批，
+    默认不现查企业微信（network=False），只用后台查好的群成员名单。"""
     wanted = {g: _aware(at) for (c, g), at in latest.items() if at is not None and _applies(c, g)}
     if not wanted:
         return set()
@@ -128,16 +189,37 @@ def unreachable_keys(session: Session, latest: dict[GroupKey, datetime]) -> set[
     if accs is None:
         return set()
     staff = _staff_in(session, wanted)
-    return {(Channel.WECOM, g) for g, ids in staff.items() if ids is not None and not ids & accs}
+    return {(Channel.WECOM, g) for g, ids in staff.items() if _verdict(g, ids, accs, network)}
 
 
-def unreachable(session: Session, channel: Channel, group_id: str) -> bool:
-    """这个群里接入的发送号一个都不在（工作台回不了）。判断不了时返回 False。"""
+def unreachable(session: Session, channel: Channel, group_id: str, network: bool = True) -> bool:
+    """这个群里接入的发送号一个都不在（工作台回不了）。判断不了时返回 False。
+    入库、分配这些后台的事用：收件人名单里没有接入的号时，可以现查企业微信群成员名单（network=True）。"""
     if not _applies(channel, group_id):
         return False
     at = session.scalar(select(func.max(Message.sent_at)).where(
         Message.channel == Channel.WECOM, Message.group_id == group_id))
-    return bool(at) and (channel, group_id) in unreachable_keys(session, {(channel, group_id): at})
+    return bool(at) and (channel, group_id) in unreachable_keys(session, {(channel, group_id): at}, network)
+
+
+def refresh(session: Session) -> int:
+    """后台每分钟一轮：收件人名单里没有接入的号的群，查（或按 DIR_RECHECK 重查）企业微信群成员名单，
+    群列表就能直接用查好的结果。第一轮先把所有企业微信群最新一条消息的收件人名单读进来。返回这轮查了几个群。"""
+    global _warmed
+    accs = accounts(session)
+    if accs is None:
+        return 0
+    if not _warmed:
+        latest = dict(session.execute(select(Message.group_id, func.max(Message.sent_at))
+                                      .where(Message.channel == Channel.WECOM).group_by(Message.group_id)).all())
+        _staff_in(session, {g: _aware(at) for g, at in latest.items() if _applies(Channel.WECOM, g)})
+        _warmed = True
+    with _lock:
+        candidates = [g for g, (_, staff) in _seen.items() if staff is not None and not staff & accs]
+        due = [g for g in candidates if _due(_roster.get(g))]
+    for g in due:
+        _roster_of(g, network=True)
+    return len(due)
 
 
 def release(session: Session, conv: Conversation, now: datetime | None = None) -> int:
@@ -190,7 +272,7 @@ def release_once(session: Session) -> int:
     latest = dict(session.execute(select(Message.group_id, func.max(Message.sent_at)).where(
         Message.channel == Channel.WECOM, Message.group_id.in_([c.group_id for c in convs]))
         .group_by(Message.group_id)).all()) if convs else {}
-    hidden = unreachable_keys(session, {(Channel.WECOM, g): at for g, at in latest.items()})
+    hidden = unreachable_keys(session, {(Channel.WECOM, g): at for g, at in latest.items()}, network=True)
     ended = 0
     for conv in convs:
         if (conv.channel, conv.group_id) in hidden:
@@ -206,5 +288,8 @@ def release_once(session: Session) -> int:
 
 def forget() -> None:
     """测试用：清掉缓存。"""
+    global _warmed
     with _lock:
         _seen.clear()
+        _roster.clear()
+        _warmed = False

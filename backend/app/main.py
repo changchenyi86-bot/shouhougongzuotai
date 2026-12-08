@@ -188,6 +188,12 @@ def _fill_owners_once() -> int:
 
 def _assign_waiting_once() -> int:
     with db.SessionLocal() as session:
+        # 先查好收件人名单里没有接入的号的群的企业微信成员名单：群列表直接用，不在页面请求里现查
+        try:
+            reach.refresh(session)
+        except Exception:  # noqa: BLE001  查不成照旧显示，不耽误分配
+            session.rollback()
+            log.exception("查没接入的号的群的成员名单出错")
         return routing.assign_waiting(session)
 
 
