@@ -9,7 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
 from app.config import settings
-from app.db import Base
+from app.db import Base, UTCDateTime
 
 
 class Channel(str, enum.Enum):
@@ -42,13 +42,13 @@ class Attachment(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     source: Mapped[str] = mapped_column(String(16), comment="upload：工作台上传；channel：从渠道下载")
     created_by: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
     extracted_text: Mapped[str | None] = mapped_column(Text)
     extract_status: Mapped[str | None] = mapped_column(String(16))
     extract_error: Mapped[str | None] = mapped_column(Text)
     extract_model: Mapped[str | None] = mapped_column(String(128))
-    extracted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    extracted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
     @property
     def is_image(self) -> bool:
@@ -78,15 +78,15 @@ class Message(Base):
     )
     content: Mapped[str] = mapped_column(Text, comment="归一后的文本内容")
 
-    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, comment="渠道侧发送时间")
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    sent_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True, comment="渠道侧发送时间")
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
     raw: Mapped[dict | None] = mapped_column(JSON, comment="渠道原始报文，便于排查与回溯")
     attachment_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("attachments.id", ondelete="SET NULL"), comment="图片、文件等的本地副本"
     )
     media_error: Mapped[str | None] = mapped_column(Text, comment="图片、文件下载失败的原因")
-    recalled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="发的人在群里撤回了这条（会话存档里的撤回记录）")
+    recalled_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="发的人在群里撤回了这条（会话存档里的撤回记录）")
     attachment: Mapped[Attachment | None] = relationship(lazy="selectin")
 
 
@@ -128,7 +128,7 @@ class Suggestion(Base):
 
     duty: Mapped[str | None] = mapped_column(String(16))
     duty_reason: Mapped[str | None] = mapped_column(Text)
-    duty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    duty_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     sides_done: Mapped[list | None] = mapped_column(JSON)
     covers: Mapped[list | None] = mapped_column(JSON)
     merged_into: Mapped[uuid.UUID | None] = mapped_column()
@@ -175,17 +175,17 @@ class Suggestion(Base):
     send_status: Mapped[SendStatus | None] = mapped_column(Enum(SendStatus, native_enum=False, length=16), index=True)
     send_error: Mapped[str | None] = mapped_column(Text)
     send_agent: Mapped[str | None] = mapped_column(String(160))
-    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     note: Mapped[str | None] = mapped_column(Text, comment="处理备注（早期转人工时填的）")
     # AI 没答上：进「待补知识」，用来补知识、提高命中率。记第一次的原因和触发的人
     missed: Mapped[str | None] = mapped_column(String(16), comment="rewritten / own / transfer / escalated")
     missed_by: Mapped[str | None] = mapped_column(String(64))
-    missed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    missed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), index=True)
     handled_by: Mapped[str | None] = mapped_column(String(64))
-    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handled_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
     candidate: Mapped["KnowledgeCandidate | None"] = relationship(lazy="selectin", viewonly=True, uselist=False)
 
@@ -216,31 +216,31 @@ class SendTask(Base):
     tried_agents: Mapped[list | None] = mapped_column(JSON)
     handoff: Mapped[str | None] = mapped_column(Text)
     auto_retries: Mapped[int | None] = mapped_column(Integer, default=0, comment="确定没发出后自动重试了几次")
-    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="自动重试：到这个时间才交给发送程序")
+    retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="自动重试：到这个时间才交给发送程序")
     error: Mapped[str | None] = mapped_column(Text)
     warning: Mapped[str | None] = mapped_column(Text, comment="发出去了、但有没做到的（如有人没 @ 上）")
     timed_out: Mapped[bool] = mapped_column(Boolean, default=False, comment="发送中超时、结果未知")
     replaced_by: Mapped[uuid.UUID | None] = mapped_column(comment="失败后重新发送时，接替它的新任务")
     created_by: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
-    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     # 撤回：发出后发错了，由发出它的发送程序在企业微信里撤回。queued 等发送程序来领 / recalling 撤回中 /
     # recalled 已撤回 / partial 撤回了一部分（如文字撤了、图片没找到）/ failed 没撤回
     recall_status: Mapped[str | None] = mapped_column(String(16), index=True)
     recall_by: Mapped[str | None] = mapped_column(String(64))
     recall_error: Mapped[str | None] = mapped_column(Text)
-    recall_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="企业微信最晚能撤回到什么时候（估的）")
-    recall_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    recall_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    recall_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recall_deadline: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="企业微信最晚能撤回到什么时候（估的）")
+    recall_requested_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    recall_claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    recall_finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     # 引用回复：回复的是群里哪条消息。quote_mode 是实际怎么发出的：native 渠道里的真引用 /
     # text 真引用做不到，在回复开头写明引用了谁的哪句话
     quote_message_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL"), comment="引用回复的是哪条群消息")
     quote_mode: Mapped[str | None] = mapped_column(String(16))
     # 发出后直接改了群里那条消息（钉钉「重新编辑」）：最后一次谁、什么时候改的
-    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    edited_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     edited_by: Mapped[str | None] = mapped_column(String(64))
 
 
@@ -251,9 +251,9 @@ class FeishuChat(Base):
     name: Mapped[str | None] = mapped_column(String(256))
     external: Mapped[bool] = mapped_column(Boolean, default=False)
     bot_in: Mapped[bool] = mapped_column(Boolean, default=False)
-    joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    joined_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    left_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     last_error: Mapped[str | None] = mapped_column(Text)
 
 
@@ -264,9 +264,9 @@ class DingTalkChat(Base):
     external: Mapped[bool] = mapped_column(Boolean, default=False)
     member_count: Mapped[int | None] = mapped_column(Integer)
     in_group: Mapped[bool] = mapped_column(Boolean, default=False)
-    joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    joined_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    left_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     last_error: Mapped[str | None] = mapped_column(Text)
 
 
@@ -276,21 +276,21 @@ class SendAgent(Base):
     __tablename__ = "send_agents"
 
     agent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    last_seen: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     wecom_ready: Mapped[bool] = mapped_column(Boolean, default=False, comment="企业微信已登录且窗口可用")
     detail: Mapped[str | None] = mapped_column(Text)
     version: Mapped[str | None] = mapped_column(String(32))
     features: Mapped[list | None] = mapped_column(JSON, comment="发送程序会做的事（领任务时报上来的），如 mentions、recall")
-    unready_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    retry_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    ep_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    unready_since: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    retry_claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    ep_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     account_id: Mapped[str | None] = mapped_column(String(128))
     account_name: Mapped[str | None] = mapped_column(String(128))
     account_source: Mapped[str | None] = mapped_column(String(16))
     team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
     # 这个号所在的群，新会话分给它所属的组（如中台运维专用的「平台-小数」：它在的群都归中台运维组）
     takes_groups: Mapped[bool | None] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=_utcnow)
     # 这个企业微信号的手机在谁手上：企业微信要扫码时泡泡也提醒他，他也能在工作台看这台的二维码、扫码
     holder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
     holder: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[holder_id])
@@ -303,7 +303,7 @@ class GroupSendAgent(Base):
     team_key: Mapped[str] = mapped_column(String(36), primary_key=True, default="")
     agent_id: Mapped[str] = mapped_column(String(64))
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class SendMembership(Base):
@@ -314,7 +314,7 @@ class SendMembership(Base):
     member: Mapped[bool] = mapped_column(Boolean)
     source: Mapped[str] = mapped_column(String(16))
     account_id: Mapped[str | None] = mapped_column(String(128))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class GroupName(Base):
@@ -327,7 +327,7 @@ class GroupName(Base):
     group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(256))
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class Role(str, enum.Enum):
@@ -379,8 +379,8 @@ class Staff(Base):
     status: Mapped[StaffStatus] = mapped_column(
         Enum(StaffStatus, native_enum=False, length=16), default=StaffStatus.ONLINE, comment="自己切换的在线状态"
     )
-    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="最近一次打开工作台")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    last_seen: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="最近一次打开工作台")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     team: Mapped[Team | None] = relationship(lazy="selectin", foreign_keys=[team_id])
     sso_account: Mapped["SsoAccount | None"] = relationship(lazy="selectin", viewonly=True)
 
@@ -397,8 +397,8 @@ class SsoAccount(Base):
     staff_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"), unique=True)
     fullname: Mapped[str | None] = mapped_column(String(64), comment="公司登记的姓名")
     email: Mapped[str | None] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="最近一次用公司账号登录（含没绑定被挡回去的）")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="最近一次用公司账号登录（含没绑定被挡回去的）")
 
 
 class SsoState(Base):
@@ -408,8 +408,8 @@ class SsoState(Base):
 
     state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     nonce: Mapped[str] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
 
 
 class LoginToken(Base):
@@ -419,8 +419,8 @@ class LoginToken(Base):
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
 
 
 class Conversation(Base):
@@ -436,18 +436,18 @@ class Conversation(Base):
         Index("ix_conversations_group", "channel", "group_id", "ended_at"),
         # 一个群同时只有一个进行中的会话
         Index("uq_conversations_open", "channel", "group_id", unique=True,
-              postgresql_where=text("ended_at IS NULL"), sqlite_where=text("ended_at IS NULL")),
+              postgresql_where=text("ended_at IS NULL"), sqlite_where=text("ended_at IS NULL")).ddl_if(dialect=("postgresql", "sqlite")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16))
     group_id: Mapped[str] = mapped_column(String(128))
-    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     assignee_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("staff.id", ondelete="SET NULL"), index=True, comment="分给谁处理；为空表示等管理员分配"
     )
-    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="为空表示进行中")
+    assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="为空表示进行中")
     ended_by: Mapped[str | None] = mapped_column(String(64), comment="谁结束的")
     closed_count: Mapped[int] = mapped_column(default=0, comment="随会话结束的未回复客户消息数")
     started_by: Mapped[str | None] = mapped_column(String(64), comment="技术支持主动发起的：谁发起的；客户先发的为空")
@@ -455,7 +455,7 @@ class Conversation(Base):
     # 一人结束只是他那边结束，另一人还在就不算会话结束；客户再发消息，结束了的那组再分一个人
     co_assignee_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("staff.id", ondelete="SET NULL"), index=True, comment="另一组一起处理的人")
-    co_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    co_assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[assignee_id])
     co_assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[co_assignee_id])
 
@@ -473,7 +473,7 @@ class ConversationTakeover(Base):
     by_name: Mapped[str] = mapped_column(String(64))
     from_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"), index=True)
     from_name: Mapped[str] = mapped_column(String(64))
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
 
 
 class ConversationJoin(Base):
@@ -492,7 +492,7 @@ class ConversationJoin(Base):
     side: Mapped[str] = mapped_column(String(16))
     from_name: Mapped[str | None] = mapped_column(String(64))
     reason: Mapped[str | None] = mapped_column(Text)
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class GroupOwner(Base):
@@ -504,7 +504,7 @@ class GroupOwner(Base):
     group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
     owner: Mapped["Staff"] = relationship(lazy="selectin")
 
 
@@ -521,7 +521,7 @@ class GroupTeamOwner(Base):
     team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
     owner: Mapped["Staff"] = relationship(lazy="selectin")
 
 
@@ -537,7 +537,7 @@ class GroupLineOwner(Base):
     line: Mapped[str] = mapped_column(String(8), primary_key=True, comment="bi 有数和知数 / ed 数据中台")
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
     owner: Mapped["Staff"] = relationship(lazy="selectin")
 
 
@@ -550,7 +550,7 @@ class GroupProduct(Base):
     group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     products: Mapped[list] = mapped_column(JSON, comment="如 [\"ed\"]、[\"bi\", \"zs\"]")
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class SyncCursor(Base):
@@ -560,7 +560,7 @@ class SyncCursor(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(String(128))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 
@@ -579,7 +579,7 @@ class SuggestionChat(Base):
     note: Mapped[str | None] = mapped_column(Text, comment="AI 给技术支持的一句说明（不发给客户）")
     operator: Mapped[str | None] = mapped_column(String(64))
     model: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class CandidateStatus(str, enum.Enum):
@@ -627,16 +627,16 @@ class KnowledgeCandidate(Base):
     # 经手的人
     author: Mapped[str | None] = mapped_column(String(64), comment="回复客户的人")
     confirmed_by: Mapped[str | None] = mapped_column(String(64), comment="确认加入候选知识的人")
-    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     reviewer: Mapped[str | None] = mapped_column(String(64))
-    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     review_note: Mapped[str | None] = mapped_column(Text)
     updated_by: Mapped[str | None] = mapped_column(String(64), comment="最后改问答内容的人")
     # 写入售后数字人（BI 纠错卡）；知数暂不支持写入，只在工作台用
     card_id: Mapped[str | None] = mapped_column(String(128))
     synced_version: Mapped[str | None] = mapped_column(String(64), comment="已写入的卡库版本")
     synced_status: Mapped[str | None] = mapped_column(String(16), comment="写入时卡片的状态：confirmed / retired")
-    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     # 分级审核（app/ai/auto_review.py）：大部分自动收录，拿不准的才请同事看
     auto_state: Mapped[str | None] = mapped_column(
         String(16),
@@ -644,10 +644,10 @@ class KnowledgeCandidate(Base):
     auto_flags: Mapped[list | None] = mapped_column(JSON, comment="转人工的原因代码，见 auto_review.FLAG_LABELS")
     auto_note: Mapped[str | None] = mapped_column(Text, comment="自动审核的依据：AI 的理由、客户后续反应、下架原因")
     auto_related: Mapped[dict | None] = mapped_column(JSON, comment="冲突或重复的已有知识 {kind, id, title, answer}")
-    auto_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="观察到什么时候")
+    auto_due_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="观察到什么时候")
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class Embedding(TypeDecorator):
@@ -665,7 +665,7 @@ class Embedding(TypeDecorator):
             from pgvector.sqlalchemy import Vector
 
             return dialect.type_descriptor(Vector(self.dim))
-        return dialect.type_descriptor(JSON())
+        return dialect.type_descriptor(JSON(none_as_null=True) if dialect.name == "mysql" else JSON())
 
     def process_bind_param(self, value, dialect):
         return None if value is None else [float(x) for x in value]
@@ -695,7 +695,7 @@ class QaEntry(Base):
     author: Mapped[str | None] = mapped_column(String(64))
     embedding: Mapped[list | None] = mapped_column(Embedding(settings.embedding_dim))
     model: Mapped[str | None] = mapped_column(String(64), comment="生成向量的模型，换模型后要重建")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 # ---- 回复建议评测：一批固定的题，后台直接跑生成建议的流程再打分，不发到任何群 ----
@@ -725,15 +725,15 @@ class EvalCase(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, comment="重新导入时文件里没有了的题停用")
     source: Mapped[str] = mapped_column(String(16), default="import", server_default="import")
     source_ref: Mapped[str | None] = mapped_column(String(80), index=True)
-    added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    added_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=_utcnow)
     added_version: Mapped[int | None] = mapped_column()
-    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retired_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     retired_version: Mapped[int | None] = mapped_column()
     retire_reason: Mapped[str | None] = mapped_column(String(16))
     # 题目向量只在补题查重时用；平时读题不取，免得评测页每次拉几百条向量
     embedding: Mapped[list | None] = mapped_column(Embedding(settings.embedding_dim), deferred=True)
     embedding_model: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class EvalSetVersion(Base):
@@ -742,7 +742,7 @@ class EvalSetVersion(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     set_name: Mapped[str] = mapped_column(String(32), index=True)
     version: Mapped[int] = mapped_column()
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     by: Mapped[str] = mapped_column(String(64))
     added: Mapped[int] = mapped_column()
     retired: Mapped[int] = mapped_column()
@@ -759,7 +759,7 @@ class EvalIntake(Base):
     outcome: Mapped[str] = mapped_column(String(16))
     case_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("eval_cases.id", ondelete="SET NULL"))
     note: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class EvalRun(Base):
@@ -775,8 +775,8 @@ class EvalRun(Base):
     status: Mapped[str] = mapped_column(String(16), default="running", comment="running / stopping / stopped / done")
     total: Mapped[int] = mapped_column(default=0)
     started_by: Mapped[str | None] = mapped_column(String(64))
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     model: Mapped[str | None] = mapped_column(String(64), comment="生成建议用的模型")
     note: Mapped[str | None] = mapped_column(Text, comment="这一轮改了什么，方便以后对比")
 
@@ -804,7 +804,7 @@ class EvalResult(Base):
     verdict_reason: Mapped[str | None] = mapped_column(Text)
     passed: Mapped[bool | None] = mapped_column(Boolean)
     seconds: Mapped[float | None] = mapped_column()
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 # ---- 客户档案：从售后系统、运维门户只读同步来的客户资料，加上团队自己写的补充 ----
@@ -830,7 +830,7 @@ class CustomerProfile(Base):
     environments: Mapped[list | None] = mapped_column(
         JSON, comment="环境：[{product, tech_support, ops_support, instances: [{env, version, confirmed_at}]}]")
     cluster_type: Mapped[str | None] = mapped_column(String(40), comment="集群类型，如 NDH全家桶、对接CDH/CDP")
-    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class WecomContact(Base):
@@ -842,7 +842,7 @@ class WecomContact(Base):
     corp_name: Mapped[str | None] = mapped_column(String(255))
     corp_full_name: Mapped[str | None] = mapped_column(String(255))
     follow: Mapped[dict | None] = mapped_column(JSON)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class CustomerGroupLink(Base):
@@ -856,7 +856,7 @@ class CustomerGroupLink(Base):
     source: Mapped[str] = mapped_column(String(16), comment="bind 售后系统群绑定 / tasks 任务表群对照 / manual 人工选")
     candidates: Mapped[list | None] = mapped_column(JSON, comment="对不准时的几个候选客户，等人选")
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class CustomerNote(Base):
@@ -873,8 +873,8 @@ class CustomerNote(Base):
     content: Mapped[str] = mapped_column(Text)
     author: Mapped[str] = mapped_column(String(64))
     author_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class ServiceRecord(Base):
@@ -891,7 +891,7 @@ class ServiceRecord(Base):
     solution: Mapped[str | None] = mapped_column(Text)
     resolved: Mapped[int | None] = mapped_column(comment="0 待跟进 / 1 已解决 / 2 部分解决 / 空 未评定")
     staff_name: Mapped[str | None] = mapped_column(String(64))
-    source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class TokenUsage(Base):
@@ -900,7 +900,7 @@ class TokenUsage(Base):
     __tablename__ = "token_usage"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
     purpose: Mapped[str] = mapped_column(String(32), comment="用途，见 app.ai.usage.PURPOSES")
     model: Mapped[str] = mapped_column(String(128))
     input_tokens: Mapped[int] = mapped_column(default=0)
@@ -926,7 +926,7 @@ class ModelPrice(Base):
     output_price: Mapped[float] = mapped_column(default=0)
     cached_price: Mapped[float | None] = mapped_column(comment="命中缓存的输入单价；空表示按输入单价算")
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class SenderAlias(Base):
@@ -943,7 +943,7 @@ class SenderAlias(Base):
     name: Mapped[str] = mapped_column(String(128))
     masked: Mapped[str | None] = mapped_column(String(128), comment="渠道给的名字（打码名）")
     set_by: Mapped[str | None] = mapped_column(String(64))
-    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    set_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class ColleagueAccount(Base):
@@ -958,7 +958,7 @@ class ColleagueAccount(Base):
     sender_id: Mapped[str] = mapped_column(String(128), primary_key=True, comment="渠道侧发送人 ID（如 wm 开头的微信用户）")
     name: Mapped[str] = mapped_column(String(128), default="", comment="群里显示的名字，加入名单时记下")
     added_by: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     is_colleague: Mapped[bool] = mapped_column(Boolean, default=True, comment="False：管理员认定是客户，不自动认作同事")
     source: Mapped[str] = mapped_column(String(16), default="manual", comment="manual 人工 / auto 自动识别")
     reason: Mapped[str | None] = mapped_column(String(128), comment="自动识别的依据，如「名字里有「网易」」")
@@ -993,38 +993,38 @@ class Ticket(Base):
     team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
     creator_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
     created_by: Mapped[str] = mapped_column(String(32))
-    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    first_response_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    resolve_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    first_response_due: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    resolve_due: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    paused_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     paused_seconds: Mapped[int] = mapped_column(default=0)
     first_breached: Mapped[bool] = mapped_column(Boolean, default=False)
     resolve_breached: Mapped[bool] = mapped_column(Boolean, default=False)
     ep_id: Mapped[int | None] = mapped_column(Integer)
     ep_state_code: Mapped[int | None] = mapped_column(Integer)
     ep_submit_state: Mapped[str | None] = mapped_column(String(16))
-    ep_submit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ep_submit_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     ep_submit_context: Mapped[dict | None] = mapped_column(JSON)
     ep_number: Mapped[str | None] = mapped_column(String(32))
     ep_status: Mapped[str | None] = mapped_column(String(16))
-    ep_filed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ep_filed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     ep_filed_by: Mapped[str | None] = mapped_column(String(32))
     rd_contact: Mapped[str | None] = mapped_column(String(128))  # 研发接口人的泡泡账号（公司邮箱），泡泡卡片发给他
     solution: Mapped[str | None] = mapped_column(Text)
     replied_customer: Mapped[bool] = mapped_column(Boolean, default=False)
     candidate_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("knowledge_candidates.id", ondelete="SET NULL"))
-    status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    solved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    status_changed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    solved_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class TicketEvent(Base):
     __tablename__ = "ticket_events"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     actor: Mapped[str] = mapped_column(String(32))
     actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
     kind: Mapped[str] = mapped_column(String(32))
@@ -1037,7 +1037,7 @@ class TicketCollaborator(Base):
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)
     staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
     added_by: Mapped[str] = mapped_column(String(32))
-    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    added_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class TicketLink(Base):
@@ -1050,14 +1050,14 @@ class TicketLink(Base):
     source_message_ids: Mapped[list] = mapped_column(JSON, default=list)
     suggestion_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("suggestions.id", ondelete="SET NULL"))
     linked_by: Mapped[str] = mapped_column(String(32))
-    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    linked_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class TicketRead(Base):
     __tablename__ = "ticket_reads"
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)
     staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
-    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class EpJob(Base):
@@ -1074,9 +1074,9 @@ class EpJob(Base):
     purpose: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(16), index=True, default="queued")
     agent_id: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     response_status: Mapped[int | None] = mapped_column(Integer)
     response_type: Mapped[str | None] = mapped_column(String(128))
     response_body: Mapped[str | None] = mapped_column(Text)
@@ -1096,11 +1096,11 @@ class AlertState(Base):
     status: Mapped[str] = mapped_column(String(8), default="ok", comment="ok 正常 / bad 有问题 / off 没启用")
     shown: Mapped[str | None] = mapped_column(String(8), comment="页面上显示的：ok / bad / off / idle（暂时看不出来）")
     detail: Mapped[str | None] = mapped_column(Text)
-    since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="现在这个状态从什么时候开始")
-    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="这次出问题最近一次发出泡泡的时间")
+    since: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="现在这个状态从什么时候开始")
+    checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    notified_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="这次出问题最近一次发出泡泡的时间")
     notify_count: Mapped[int] = mapped_column(Integer, default=0, comment="这次出问题已经通知了几次")
-    attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="泡泡发送失败时上次尝试的时间")
+    attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="泡泡发送失败时上次尝试的时间")
 
 
 class AlertSetting(Base):
@@ -1111,7 +1111,7 @@ class AlertSetting(Base):
     key: Mapped[str] = mapped_column(String(32), primary_key=True)
     value: Mapped[object | None] = mapped_column(JSON)
     updated_by: Mapped[str | None] = mapped_column(String(64))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
 
 class AlertEvent(Base):
@@ -1120,7 +1120,7 @@ class AlertEvent(Base):
     __tablename__ = "alert_events"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
     kind: Mapped[str] = mapped_column(String(16), comment="problem / repeat / recovery / test")
     title: Mapped[str] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(Text, default="")
@@ -1145,14 +1145,14 @@ class PopoFeedback(Base):
     text: Mapped[str] = mapped_column(Text, default="", comment="正文，图片换成 [图片1] 这样的占位")
     images: Mapped[list | None] = mapped_column(JSON, comment="正文里的图片地址；不进日志、不在命令行里打印")
     raw: Mapped[dict | None] = mapped_column(JSON, comment="解密后的事件原样，字段对不上时据此再认")
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
-    acked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="群里回「收到」的时间")
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
+    acked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="群里回「收到」的时间")
     ack_error: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default="new", comment="new 待处理 / doing 在处理 / done 已处理 / skip 不处理")
     kind: Mapped[str | None] = mapped_column(String(16), comment="bug / suggestion / other，Claude 判断后填；query 是来问进度的")
     title: Mapped[str | None] = mapped_column(String(80), comment="一句话概括（AI 起，回进度时用）")
     note: Mapped[str | None] = mapped_column(Text, comment="内部处理记录：判断、PR、上线情况")
     outcome: Mapped[str | None] = mapped_column(Text, comment="对群里说的一句话：修了什么、为什么不做；问进度时带上")
-    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="标为已处理（已上线）的时间")
+    done_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="标为已处理（已上线）的时间")
     replies: Mapped[list | None] = mapped_column(JSON, comment="机器人在群里回过的话（时间、内容、消息编号）")
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)

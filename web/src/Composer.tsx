@@ -219,6 +219,8 @@ export default function Composer(props: Props) {
   const [skipDocs, setSkipDocs] = useState<Set<string>>(() => new Set());
   const [sendKey, setSendKey] = useState<SendKey>(loadSendKey);
   const [keyMenu, setKeyMenu] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const emojiBox = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLTextAreaElement>(null);
   const keyMenuBox = useRef<HTMLDivElement>(null);
@@ -446,6 +448,43 @@ export default function Composer(props: Props) {
       document.removeEventListener("keydown", onKey);
     };
   }, [keyMenu]);
+
+  // 表情面板：点别处或按 Esc 收起
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!emojiBox.current?.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setEmojiOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [emojiOpen]);
+
+  /** 在光标处插入一个表情（选中了文字就替换掉），光标放到表情后面接着写 */
+  const insertEmoji = (emoji: string) => {
+    const el = textInput.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? start;
+    const next = text.slice(0, start) + emoji + text.slice(end);
+    const pos = start + emoji.length;
+    setEmojiOpen(false);
+    onType(next);
+    setCaret(pos);
+    if (!el) return;
+    el.value = next;
+    el.setSelectionRange(pos, pos);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      setCaret(pos); // 程序改的光标不一定触发 select 事件
+    });
+  };
 
   const pickSendKey = (key: SendKey) => {
     setSendKey(key);
@@ -888,6 +927,7 @@ export default function Composer(props: Props) {
   return (
     <div
       className={`composer ${dragging ? "dragging" : ""}`}
+      data-unsaved={files.some((f) => !f.from) ? "1" : undefined} // 自己加的附件还没发：上线新版时不自动刷新页面
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault(); // 拖文件进来不让浏览器直接打开它
@@ -1336,6 +1376,28 @@ export default function Composer(props: Props) {
             @ 群成员
           </button>
         )}
+        <div className="emoji-pick" ref={emojiBox}>
+          {/* 只放一个表情图标，不占「由哪个号发」的地方 */}
+          <button
+            className="tool emoji-btn"
+            title="插入表情，和文字一起发出"
+            aria-label="表情"
+            aria-haspopup="menu"
+            aria-expanded={emojiOpen}
+            onClick={() => setEmojiOpen((v) => !v)}
+          >
+            😊
+          </button>
+          {emojiOpen && (
+            <div className="emoji-menu" role="menu" aria-label="表情">
+              {EMOJIS.map(([emoji, name]) => (
+                <button key={emoji} role="menuitem" title={name} aria-label={name} onClick={() => insertEmoji(emoji)}>
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         {/* 由哪个号发：占住中间剩下的地方，放不下就省略，不把按钮挤到下一行 */}
         {route && route.accounts.length > 1 ? (
           <RouteChip route={route} admin={!!props.admin && !props.single} busy={busy} onPick={pickPrimary} single={props.single} />
@@ -1394,6 +1456,13 @@ export default function Composer(props: Props) {
   );
 }
 
+
+/** 回复里能插的表情：都是单个字符的常用表情（不带变体符号），企业微信、钉钉、飞书都按文字原样发出 */
+const EMOJIS: [string, string][] = [
+  ["😊", "微笑"], ["😄", "开心"], ["🙂", "淡定"], ["😂", "笑哭"], ["😅", "尴尬"], ["🤔", "想想"], ["😮", "惊讶"], ["😭", "大哭"],
+  ["👍", "赞"], ["👌", "好的"], ["🙏", "谢谢 / 拜托"], ["👏", "鼓掌"], ["💪", "加油"], ["🤝", "合作愉快"], ["✅", "搞定"], ["🎉", "庆祝"],
+  ["🌹", "玫瑰"], ["💗", "爱心"], ["☕", "喝杯茶"], ["🌞", "早上好"], ["🌙", "晚安"], ["⏰", "稍等"], ["🚀", "马上"], ["💯", "满分"],
+];
 
 /** 「客服电脑1（BI技术支持）」里的号名，没有号名就用电脑名 */
 const accountOf = (label: string) => label.match(/（(.+)）$/)?.[1] ?? label;

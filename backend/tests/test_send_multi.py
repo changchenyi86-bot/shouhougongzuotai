@@ -335,3 +335,35 @@ def test_directory_member_ids_custom_max_age(monkeypatch):
     now[0] += 61
     assert d.member_ids('room') == {'pingtai'}  # 默认还是 10 分钟
     assert d.member_ids('room', max_age=180) == {'pingtai', 'XiaoYi'}
+
+
+def test_membership_without_network_uses_cached_list_only(multi, monkeypatch):
+    """打开群、刷新聊天记录时判断群里有哪些号，只用缓存的成员名单，不让页面等企业微信（12-07 每次多等 0.3–1 秒）。"""
+    def no_network(*args, **kw):
+        raise AssertionError('不该去企业微信查成员名单')
+
+    monkeypatch.setattr(send_queue, '_directory_member_ids', no_network)
+    monkeypatch.setattr(send_queue, '_cached_member_ids', lambda channel, group_id: {'userA'})
+    with db.SessionLocal() as s:
+        a, b = s.get(SendAgent, 'A'), s.get(SendAgent, 'B')
+        assert send_queue.membership(s, Channel.WECOM, GROUP['group_id'], a, fresh=True, network=False) is True
+        assert send_queue.membership(s, Channel.WECOM, GROUP['group_id'], b, fresh=True, network=False) is False
+
+
+def test_directory_cached_member_ids_never_fetches(monkeypatch):
+    from app.channels.wecom import directory as directory_mod
+    d = directory_mod.GroupDirectory('corp', 'archive', 'contact')
+    calls = []
+
+    def post(tokens, path, body, client=None, invalid=None):
+        calls.append(path)
+        return {'group_chat': {'member_list': [{'userid': 'old'}]}}
+
+    d._post = post
+    now = [1000.0]
+    monkeypatch.setattr(directory_mod.time, 'time', lambda: now[0])
+    assert d.cached_member_ids('room') == set() and not calls  # 没查过：空的，也不去查
+    assert d.member_ids('room') == {'old'}
+    fetched = len(calls)
+    now[0] += 86400 * 2  # 早就过期了也照用缓存
+    assert d.cached_member_ids('room') == {'old'} and len(calls) == fetched

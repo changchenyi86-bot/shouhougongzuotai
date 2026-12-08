@@ -672,7 +672,11 @@ export interface Conversation {
 export type GroupView = "todo" | "unassigned" | "all";
 
 /** 工作台有没有新变化（新消息、AI 建议、会话分配），版本号变了再去刷新列表和聊天记录 */
-export const fetchUpdates = () => call<{ version: string }>("/api/updates");
+/** 后台有没有新变化：version 是全局的（群列表用）；带上正开着的群时另给 group，只有这个群变了才变 */
+export const fetchUpdates = (group?: { channel: Channel; group_id: string } | null) =>
+  call<{ version: string; group?: string }>(
+    group ? `/api/updates?${new URLSearchParams({ channel: group.channel, group_id: group.group_id })}` : "/api/updates",
+  );
 
 /** 新消息提醒的一条：分给我的会话里客户的新消息、新转给我的会话、我手上被别人接走的会话；管理员另有等他分配的会话里的新消息 */
 export interface AlertItem {
@@ -820,10 +824,12 @@ export const fetchMedia = (messageId: string) => post<Message>(`/api/messages/${
 export function fetchConversation(
   channel: Channel,
   groupId: string,
-  opts: { before?: string; after?: string; anchor?: string; limit?: number } = {},
+  /** older：和 anchor 一起用，取它之前的几条（默认 limit 的一半），其余都取它之后的 */
+  opts: { before?: string; after?: string; anchor?: string; limit?: number; older?: number } = {},
 ): Promise<Conversation> {
   const qs = new URLSearchParams({ channel, group_id: groupId, limit: String(opts.limit ?? 50) });
   for (const k of ["before", "after", "anchor"] as const) if (opts[k]) qs.set(k, opts[k]!);
+  if (opts.older !== undefined) qs.set("older", String(opts.older));
   return call(`/api/conversation?${qs}`);
 }
 
@@ -1502,7 +1508,21 @@ export const clearPrice = (model: string) =>
   call<void>(`/api/usage/prices/${encodeURIComponent(model)}`, { method: "DELETE" });
 
 // ---- 运营看板（只有管理员能看）：智能客服数据由后台每 10 分钟从源表只读同步 ----
-export const fetchOpsSnapshot = () => call<Snapshot>("/api/ops/support/snapshot");
+// 快照有 6.7MB：解析好的留在页面里，切回看板先直接显示；再带上次的版本号问一次，没变（204）就不再下载、解析。
+// 版本号读 X-Snapshot-Version：公司网关会把 ETag 去掉（12-08 实测），浏览器自己的 304 用不上
+let opsSnapshot: { version: string; data: Snapshot } | null = null;
+export const cachedOpsSnapshot = (): Snapshot | null => opsSnapshot?.data ?? null;
+export async function fetchOpsSnapshot(): Promise<Snapshot> {
+  const known = opsSnapshot;
+  const query = known ? `?${new URLSearchParams({ version: known.version })}` : "";
+  const res = await fetch(`/api/ops/support/snapshot${query}`, { cache: "no-store" });
+  if (res.status === 204 && known) return known.data;
+  if (!res.ok) throw await failure(res);
+  const version = res.headers.get("x-snapshot-version");
+  const data = (await res.json()) as Snapshot;
+  opsSnapshot = version ? { version, data } : null;
+  return data;
+}
 export const fetchOpsAnswers = (date: string) => call<Record<string, { text: string; truncated: boolean }>>(`/api/ops/support/answers/${date}`);
 export const fetchOpsSync = () => call<SyncStatus>("/api/ops/support/sync");
 export const startOpsSync = () => post<SyncStatus>("/api/ops/support/sync");

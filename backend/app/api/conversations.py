@@ -4,7 +4,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, distinct, func, or_, select, update
+from sqlalchemy import case, and_, distinct, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from datetime import datetime, timedelta, timezone
@@ -45,18 +45,58 @@ def _brief(staff: Staff | None) -> StaffBrief | None:
 
 
 @router.get("/updates")
-def updates(session: Session = Depends(get_session)) -> dict:
+def updates(
+    channel: Channel | None = None,
+    group_id: str | None = Query(None, max_length=128, description="页面正开着的群：另外返回这个群自己的版本号 group"),
+    session: Session = Depends(get_session),
+) -> dict:
     """工作台有没有新变化：新消息、AI 建议生成完或被处理、会话开始结束或转人。
 
-    页面每两秒问一次，版本号变了才去刷新群列表和聊天记录，新消息入库后几秒内就能看到。
-    只比较几个最大时间戳，查询很轻。
+    页面每两秒问一次：version 变了才去刷新群列表；带上正开着的群时另给 group，只有这个群变了
+    才重拉它的聊天记录和工单（12-07 以前任何一个群来消息，所有人的页面都把当前群整个重拉一遍）。
+    只比较几个最大时间戳，查询很轻（这几列都有索引）。
     """
     from app.models import Ticket
 
     columns = [Message.received_at, Suggestion.updated_at, Ticket.updated_at,
                Conversation.opened_at, Conversation.assigned_at, Conversation.ended_at]
     stamps = session.execute(select(*(select(func.max(c)).scalar_subquery() for c in columns))).one()
-    return {"version": "|".join(str(t or "") for t in stamps)}
+    out = {"version": "|".join(str(t or "") for t in stamps)}
+    if channel and group_id:
+        out["group"] = _group_version(session, channel, group_id)
+    return out
+
+
+def _group_version(session: Session, channel: Channel, group_id: str) -> str:
+    """一个群的聊天记录页会变的东西：消息（新来、撤回、图片文件下载好）、AI 建议、会话开始结束和转人、「我来接」、拉人一起处理、
+    工作台发出的消息（排队、发出、失败、撤回、修改）、这个群的工单。都只按这个群查，走群 id 的索引。"""
+    from app.models import Ticket, TicketLink
+
+    in_group = (Message.channel == channel, Message.group_id == group_id)
+    tasks = (SendTask.channel == channel, SendTask.group_id == group_id)
+    linked = select(TicketLink.ticket_id).where(TicketLink.channel == channel, TicketLink.group_id == group_id)
+    parts = [
+        select(func.count(Message.id)).where(*in_group),
+        select(func.max(Message.received_at)).where(*in_group),
+        select(func.max(Message.recalled_at)).where(*in_group),
+        select(func.count(Message.attachment_id)).where(*in_group),  # 图片、文件下载好了
+        select(func.count(Message.media_error)).where(*in_group),
+        select(func.max(Suggestion.updated_at)).join(Message, Message.id == Suggestion.message_id).where(*in_group),
+        *(select(func.max(c)).where(Conversation.channel == channel, Conversation.group_id == group_id)
+          for c in (Conversation.opened_at, Conversation.assigned_at, Conversation.co_assigned_at, Conversation.ended_at)),
+        select(func.max(ConversationTakeover.at)).where(ConversationTakeover.channel == channel,
+                                                        ConversationTakeover.group_id == group_id),
+        select(func.max(ConversationJoin.at)).where(ConversationJoin.channel == channel, ConversationJoin.group_id == group_id),
+        select(func.count(SendTask.id)).where(*tasks),
+        *(select(func.max(c)).where(*tasks)
+          for c in (SendTask.created_at, SendTask.claimed_at, SendTask.finished_at, SendTask.retry_at,
+                    SendTask.recall_requested_at, SendTask.recall_claimed_at, SendTask.recall_finished_at, SendTask.edited_at)),
+        select(func.count(SendTask.id)).where(*tasks, SendTask.status.in_(send_queue.PENDING)),
+        select(func.max(Ticket.updated_at)).where(
+            or_(and_(Ticket.channel == channel, Ticket.group_id == group_id), Ticket.id.in_(linked))),
+    ]
+    stamps = session.execute(select(*(p.scalar_subquery() for p in parts))).one()
+    return "|".join(str(t if t is not None else "") for t in stamps)
 
 
 ALERT_OVERLAP = timedelta(seconds=3)  # 往前多看几秒：刚好在边界上提交的消息不漏，页面按 id 去重
@@ -206,9 +246,8 @@ def list_groups(
             Message.channel, Message.group_id,
             func.max(Message.sent_at).label("last_at"),
             func.count(Message.id).label("total"),
-            func.count(Suggestion.id).filter(
-                or_(Suggestion.status.in_(TODO), Suggestion.send_status.in_(send_queue.NEEDS_ACTION),
-                    and_(Suggestion.status == S.MERGED, lead.status.in_(TODO)))
+            func.count(case((or_(Suggestion.status.in_(TODO), Suggestion.send_status.in_(send_queue.NEEDS_ACTION),
+                    and_(Suggestion.status == S.MERGED, lead.status.in_(TODO))), Suggestion.id))
             ).label("pending"),
         )
         .outerjoin(Suggestion, Suggestion.message_id == Message.id)
@@ -218,9 +257,11 @@ def list_groups(
     if channel:
         stats = stats.where(Message.channel == channel)
     stats = stats.subquery()
-    # 每个群最新的一条消息（取群名、预览）
+    # 每个群最新的一条消息（取群名、预览）。只取要显示的几列：整行会带上原始报文（平均 1.3KB），
+    # 每次两百多个群，12-07 正式环境光这一处每分钟就从数据库搬 22MB 回来变成 Python 对象
     latest = (
-        select(Message, stats.c.total, stats.c.pending)
+        select(Message.channel, Message.group_id, Message.group_name, Message.is_external_group, Message.sent_at,
+               Message.msg_type, Message.content, stats.c.total, stats.c.pending)
         .join(stats, and_(Message.channel == stats.c.channel, Message.group_id == stats.c.group_id,
                           Message.sent_at == stats.c.last_at))
         .order_by(stats.c.last_at.desc(), Message.id)
@@ -228,7 +269,8 @@ def list_groups(
     send_queue.expire_stale(session)
     unlinked = _unlinked_pending(session)
     groups: dict[tuple, GroupOut] = {}
-    for m, total, pending in session.execute(latest):
+    for m in session.execute(latest):
+        total, pending = m.total, m.pending
         key = (m.channel, m.group_id)
         if key in groups:  # 同一时刻多条消息时只取一条
             continue
@@ -309,16 +351,20 @@ def list_groups(
     return result[:limit]
 
 
-def _open_and_ended(session: Session) -> tuple[dict[tuple, Conversation], dict[tuple, Conversation]]:
-    """每个群进行中的会话；没有进行中会话的群，最近一次是谁、什么时候结束的（免得以为结束不了）。"""
+def _open_and_ended(session: Session) -> tuple[dict[tuple, Conversation], dict[tuple, object]]:
+    """每个群进行中的会话；没有进行中会话的群，最近一次是谁、什么时候结束的（免得以为结束不了）。
+
+    结束的只取这两列：整行查出来会连带把处理人、处理人的组和登录账号都查一遍（群列表每次多花几十毫秒）。
+    """
     open_convs = {(c.channel, c.group_id): c for c in session.scalars(
         select(Conversation).where(Conversation.ended_at.is_(None)))}
     last_end = (select(Conversation.channel, Conversation.group_id, func.max(Conversation.ended_at).label("at"))
                 .where(Conversation.ended_at.is_not(None)).group_by(Conversation.channel, Conversation.group_id)
                 .subquery())
-    ended = {(c.channel, c.group_id): c for c in session.scalars(select(Conversation).join(
-        last_end, and_(Conversation.channel == last_end.c.channel, Conversation.group_id == last_end.c.group_id,
-                       Conversation.ended_at == last_end.c.at)))}
+    ended = {(r.channel, r.group_id): r for r in session.execute(
+        select(Conversation.channel, Conversation.group_id, Conversation.ended_at, Conversation.ended_by).join(
+            last_end, and_(Conversation.channel == last_end.c.channel, Conversation.group_id == last_end.c.group_id,
+                           Conversation.ended_at == last_end.c.at)))}
     return open_convs, ended
 
 
@@ -565,6 +611,8 @@ def conversation(
     after: uuid.UUID | None = Query(None, description="加载这条消息之后的更新消息"),
     anchor: uuid.UUID | None = Query(None, description="定位到这条消息，返回它前后的消息"),
     limit: int = Query(50, ge=1, le=200),
+    older: int | None = Query(None, ge=0, le=200, description="和 anchor 一起用：取它之前的几条（默认 limit 的一半），"
+                              "其余都取它之后的。页面刷新已显示的消息时传 0，免得多查一倍用不上的旧消息"),
     staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> ConversationOut:
@@ -591,7 +639,7 @@ def conversation(
     conv = routing.current(session, channel, group_id)
     from app.channels.wecom import single
     single_info = single.outputs(session, [(channel, group_id)]).get((channel, group_id))
-    pair = routing.duty_pair(session, channel, group_id)
+    pair = routing.duty_pair(session, channel, group_id, network=False)  # 只看缓存的群成员名单，不让打开群等企业微信
     joins = session.scalars(select(ConversationJoin).where(ConversationJoin.channel == channel,
         ConversationJoin.group_id == group_id).order_by(ConversationJoin.at.desc()).limit(100)).all()
     extra = dict(duty_pair={"support": _brief(pair.support), "ops": _brief(pair.ops)} if pair else None,
@@ -606,10 +654,11 @@ def conversation(
 
     if anchor:
         m = pivot(anchor)
-        older, more_before = _page(session, base, "before", m, limit // 2)
-        newer, more_after = _page(session, base, "after", m, limit - limit // 2)
+        n_before = limit // 2 if older is None else min(older, limit)
+        prior, more_before = _page(session, base, "before", m, n_before)
+        newer, more_after = _page(session, base, "after", m, limit - n_before)
         own = session.scalar(select(Suggestion).where(Suggestion.message_id == m.id))
-        items = [_item(*r) for r in older] + [_item(m, own)] + [_item(*r) for r in newer]
+        items = [_item(*r) for r in prior] + [_item(m, own)] + [_item(*r) for r in newer]
         return ConversationOut(items=items, has_more_before=more_before, has_more_after=more_after, **extra)
     if after:
         rows, more = _page(session, base, "after", pivot(after), limit)
