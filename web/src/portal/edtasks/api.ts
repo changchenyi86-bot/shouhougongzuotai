@@ -350,6 +350,57 @@ export function filterParams(f: TaskFilters, paging?: { page: number; pageSize: 
   return p;
 }
 
+/** 带筛选打开任务列表（团队分析点数字、前往任务列表处理）：#ed-tasks/list?…，参数名照旧系统 /ops/work-tasks?… */
+export function listHash(f: TaskFilters) {
+  const p = new URLSearchParams(filterParams(f));
+  if (!f.scope) p.set("scope", "all");
+  return `#ed-tasks/list?${p}`;
+}
+const TEXT_PARAMS: [string, keyof TaskFilters][] = [
+  ["q", "q"],
+  ["status", "status"],
+  ["task_type", "taskType"],
+  ["priority", "priority"],
+  ["assignee", "assignee"],
+  ["customer_name", "customerName"],
+  ["source", "source"],
+  ["product_type", "productType"],
+  ["environment", "environment"],
+  ["completed_start", "completedStart"],
+  ["completed_end", "completedEnd"],
+  ["created_start", "createdStart"],
+  ["created_end", "createdEnd"],
+  ["due_start", "dueStart"],
+  ["due_end", "dueEnd"],
+];
+const FLAG_PARAMS: [string, keyof TaskFilters][] = [
+  ["completed_recorded", "completedRecorded"],
+  ["customer_exact", "customerExact"],
+  ["overdue", "overdue"],
+  ["active_only", "activeOnly"],
+  ["assignee_exact", "assigneeExact"],
+];
+export function filtersFromParams(p: URLSearchParams): TaskFilters {
+  const f: Record<string, unknown> = { ...DEFAULT_FILTERS };
+  for (const [k, key] of TEXT_PARAMS) f[key] = p.get(k) ?? "";
+  for (const [k, key] of FLAG_PARAMS) f[key] = p.get(k) === "1";
+  for (const [a, b] of [
+    ["createdStart", "createdEnd"],
+    ["dueStart", "dueEnd"],
+    ["completedStart", "completedEnd"],
+  ]) {
+    for (const key of [a, b]) if (f[key] && !/^\d{4}-\d{2}-\d{2}$/.test(String(f[key]))) f[key] = "";
+    if (f[a] && f[b] && String(f[a]) > String(f[b])) f[b] = "";
+  }
+  const out = f as unknown as TaskFilters;
+  out.taskId = (p.get("task_id") ?? "").trim();
+  if (p.has("scope")) out.scope = p.get("scope") === "mine" ? "mine" : "";
+  if (out.taskId) out.scope = "";
+  out.sortBy = p.get("sort_by") === "due_at" ? "due_at" : "created_at";
+  out.sortOrder = p.get("sort_order") === "asc" ? "asc" : "desc";
+  return out;
+}
+
 export const QUICK_VIEWS = [
   ["all", "全部任务"],
   ["mine", "我的待办"],

@@ -153,13 +153,19 @@ def test_only_merged_parts(client, fake):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
     assert client.put("/api/portal/ops/work-tasks/9", json={}).status_code == 200
     assert client.delete("/api/portal/ops/work-tasks/9").status_code == 200
-    # 按客户带出运维负责人的接口带环境地址；协调、改进、开始、单条新建、类型维护、团队分析都还没搬，不转
-    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-task-stats/analytics",
-                 "ops/work-task-stats/member-load", "ops/ed-versions/pending"):
+    # 运维团队分析：团队完成、人员工时与容量、个人逾期明细只读；标记需协调、关联改进任务、新建一条改进任务
+    for path in ("ops/work-task-stats/analytics", "ops/work-task-stats/effort-trend", "ops/work-task-stats/member-load",
+                 "ops/work-task-stats/member-overdue-tasks"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.post("/api/portal/ops/work-tasks", json={}).status_code == 200
+    # 按客户带出运维负责人的接口带环境地址；交付明细（团队分析里没用到）、开始、类型维护不转，统计只能看
+    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-task-stats/delivery-tasks", "ops/ed-versions/pending"):
         assert client.get(f"/api/portal/{path}").status_code == 404, path
-    for path in ("ops/work-tasks", "ops/work-tasks/9/start", "ops/work-task-types", "ops/ed-versions/changes"):
+    for path in ("ops/work-tasks/9/start", "ops/work-task-types", "ops/ed-versions/changes", "ops/work-task-stats/analytics"):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
-    for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement", "ops/work-task-types/upgrade"):
+    for path in ("ops/work-tasks/9/coordinate", "ops/work-task-types/upgrade", "ops/work-tasks/coordination"):
         assert client.put(f"/api/portal/{path}", json={}).status_code == 404, path
     assert client.put("/api/portal/customer-envs/remark", json={}).status_code == 404
     # 运维治理：列表、详情、可选客户、具体环境、新建、编辑、确认环境建计划、批量安排、关联已完成工单、移除关联、登记结果、

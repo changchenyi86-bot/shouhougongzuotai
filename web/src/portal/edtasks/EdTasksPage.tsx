@@ -1,5 +1,5 @@
 // ED运维任务（含「我的待办」）：版面、按钮、筛选、列表、弹窗都照旧系统「ED运维任务」页签，同事不用改习惯；颜色和字体走工作台
-// 旧系统同一页上的平台缺陷、公共信息（board/）、故障与投诉（incidents/）、运维治理（governance/）也搬过来了；团队分析还没搬，先在旧系统打开
+// 旧系统同一页上的运维团队分析（team/）、平台缺陷、公共信息（board/）、故障与投诉（incidents/）、运维治理（governance/）也搬过来了
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -47,10 +47,12 @@ import {
   fetchStats,
   fetchTask,
   fetchTypes,
+  filtersFromParams,
   fmtDateTimeWeek,
   isKnownType,
   isOverdue,
   isWorkTaskAdmin,
+  listHash,
   listTasks,
   quickViewFilters,
   readSavedView,
@@ -83,38 +85,46 @@ import IncidentsPanel from "./incidents/IncidentsPanel";
 import type { Section } from "./incidents/api";
 import GovernancePanel from "./governance/GovernancePanel";
 import { GOV_HOME, govHash, readGovHash, type GovRoute } from "./governance/api";
+import TeamPanel from "./team/TeamPanel";
+import { readTeamHash, teamHash, type TeamView } from "./team/api";
 
-/** 旧系统这一页的页签，顺序照旧系统；还没搬进工作台的点了在旧系统打开 */
-type HubTab = "tasks" | "defects" | "information" | "incidents" | "governance";
-const HUB_TABS: { label: string; tab: string; icon: typeof Bug; here: boolean }[] = [
-  { label: "ED运维任务", tab: "tasks", icon: ClipboardList, here: true },
-  { label: "运维团队分析", tab: "team", icon: BarChart3, here: false },
-  { label: "运维治理", tab: "governance", icon: ShieldCheck, here: true },
-  { label: "故障与投诉", tab: "incidents", icon: Activity, here: true },
-  { label: "平台缺陷", tab: "defects", icon: Bug, here: true },
-  { label: "公共信息", tab: "information", icon: BookOpen, here: true },
+/** 旧系统这一页的页签，顺序照旧系统 */
+type HubTab = "tasks" | "team" | "defects" | "information" | "incidents" | "governance";
+const HUB_TABS: { label: string; tab: HubTab; icon: typeof Bug }[] = [
+  { label: "ED运维任务", tab: "tasks", icon: ClipboardList },
+  { label: "运维团队分析", tab: "team", icon: BarChart3 },
+  { label: "运维治理", tab: "governance", icon: ShieldCheck },
+  { label: "故障与投诉", tab: "incidents", icon: Activity },
+  { label: "平台缺陷", tab: "defects", icon: Bug },
+  { label: "公共信息", tab: "information", icon: BookOpen },
 ];
 /**
  * 地址：#ed-tasks、#ed-tasks/task/5（打开任务 5）、#ed-tasks/defects、#ed-tasks/defects/12（打开第 12 条）、#ed-tasks/information/3、
  * 故障与投诉三个子页 #ed-tasks/incidents/7、#ed-tasks/complaints、#ed-tasks/retro/4（打开跟进记录 4），
- * 运维治理 #ed-tasks/governance/41（/mine 只看我待确认的客户）、#ed-tasks/governance/new/retro/4（带来源新建）、#ed-tasks/block-history
+ * 运维治理 #ed-tasks/governance/41（/mine 只看我待确认的客户）、#ed-tasks/governance/new/retro/4（带来源新建）、#ed-tasks/block-history，
+ * 运维团队分析 #ed-tasks/team/personnel，带筛选的任务列表 #ed-tasks/list?assignee=…（团队分析点数字过来，读完筛选就换回 #ed-tasks）
  */
-type View = { tab: HubTab; id: number; section: Section; gov: GovRoute };
+type View = { tab: HubTab; id: number; section: Section; gov: GovRoute; team: TeamView; list?: TaskFilters };
 function readHash(): View {
+  const rest = { gov: GOV_HOME, team: "overview" as TeamView };
   const gov = readGovHash(location.hash);
-  if (gov) return { tab: "governance", id: 0, section: "incidents", gov };
-  const base = readTaskHash();
-  return { ...base, gov: GOV_HOME };
+  if (gov) return { tab: "governance", id: 0, section: "incidents", ...rest, gov };
+  const team = readTeamHash(location.hash);
+  if (team) return { tab: "team", id: 0, section: "incidents", ...rest, team };
+  const list = location.hash.match(/^#ed-tasks\/list\?(.*)$/);
+  if (list) return { tab: "tasks", id: 0, section: "incidents", ...rest, list: filtersFromParams(new URLSearchParams(list[1])) };
+  return { ...readTaskHash(), ...rest };
 }
-function readTaskHash(): Omit<View, "gov"> {
+function readTaskHash(): Pick<View, "tab" | "id" | "section"> {
   const m = location.hash.match(/^#ed-tasks\/(task|defects|information|incidents|complaints|retro)(?:\/(\d+))?$/);
   const id = Number(m?.[2] || 0);
   if (!m || m[1] === "task") return { tab: "tasks", id, section: "incidents" };
   if (m[1] === "incidents" || m[1] === "complaints" || m[1] === "retro") return { tab: "incidents", id, section: m[1] };
   return { tab: m[1] as HubTab, id, section: "incidents" };
 }
-const hashOf = ({ tab, id, section, gov }: View) => {
+const hashOf = ({ tab, id, section, gov, team }: View) => {
   if (tab === "governance") return govHash(gov);
+  if (tab === "team") return teamHash(team);
   if (tab === "tasks") return id ? `#ed-tasks/task/${id}` : "#ed-tasks";
   return `#ed-tasks/${tab === "incidents" ? section : tab}${id ? `/${id}` : ""}`;
 };
@@ -139,15 +149,25 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
-  const go = useCallback((tab: HubTab, id = 0, section: Section = "incidents") => {
-    const next = { tab, id, section, gov: GOV_HOME };
+  const go = useCallback((tab: HubTab, id = 0, section: Section = "incidents", team: TeamView = "overview") => {
+    const next = { tab, id, section, gov: GOV_HOME, team };
     setView(next);
     history.replaceState(null, "", hashOf(next));
   }, []);
+  // 团队分析点数字：新开一条历史去任务列表，浏览器后退能回到团队分析；列表读完筛选后地址换回 #ed-tasks，刷新不再套用
+  const drill = useCallback((filters: TaskFilters) => {
+    history.pushState(null, "", listHash(filters));
+    setView(readHash());
+  }, []);
+  const openInList = useCallback((id: number) => drill({ ...DEFAULT_FILTERS, scope: "", taskId: String(id) }), [drill]);
+  const goTeam = useCallback((team: TeamView) => go("team", 0, "incidents", team), [go]);
+  useEffect(() => {
+    if (view.list) history.replaceState(null, "", "#ed-tasks");
+  }, [view.list]);
   // 运维治理里换子页、开关详情：在当前地址上改一部分
   const goGov = useCallback((patch: Partial<GovRoute>) => {
     setView((cur) => {
-      const next: View = { tab: "governance", id: 0, section: "incidents", gov: { ...(cur.tab === "governance" ? cur.gov : GOV_HOME), ...patch } };
+      const next: View = { tab: "governance", id: 0, section: "incidents", team: "overview", gov: { ...(cur.tab === "governance" ? cur.gov : GOV_HOME), ...patch } };
       history.replaceState(null, "", hashOf(next));
       return next;
     });
@@ -169,35 +189,25 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
   return (
     <div className="dt-page et-page">
       <div className="et-hub" role="navigation" aria-label="ED运维模块">
-        {HUB_TABS.map(({ label, tab, icon: Icon, here }) =>
-          here ? (
-            <button
-              key={tab}
-              type="button"
-              className={view.tab === tab ? "on" : ""}
-              aria-current={view.tab === tab ? "page" : undefined}
-              onClick={() => go(tab as HubTab)}
-            >
-              <Icon size={15} aria-hidden="true" />
-              {label}
-            </button>
-          ) : (
-            <a key={tab} href={oldURL(`/ops/work-tasks?tab=${tab}`)} target="_blank" rel="noreferrer" title="还没搬进工作台，在旧系统打开">
-              <Icon size={15} aria-hidden="true" />
-              {label}
-              <ArrowUpRight size={12} className="et-hub-out" aria-hidden="true" />
-            </a>
-          ),
-        )}
+        {HUB_TABS.map(({ label, tab, icon: Icon }) => (
+          <button key={tab} type="button" className={view.tab === tab ? "on" : ""} aria-current={view.tab === tab ? "page" : undefined} onClick={() => go(tab)}>
+            <Icon size={15} aria-hidden="true" />
+            {label}
+          </button>
+        ))}
       </div>
-      {view.tab === "governance" ? (
+      {view.tab === "team" ? (
+        <TeamPanel me={me} view={view.team} onView={goTeam} onDrill={drill} onOpenInList={openInList} onShare={(tab, id) => startShare({ tab, kind: "task", id })} />
+      ) : view.tab === "governance" ? (
         <GovernancePanel me={me} notify={notify} route={view.gov} onRoute={goGov} />
       ) : view.tab === "incidents" ? (
         <IncidentsPanel me={me} notify={notify} section={view.section} openId={view.id} onGo={goIncidents} onShare={shareFrom} />
       ) : view.tab === "tasks" ? (
         <TasksPanel
+          key={view.list ? listHash(view.list) : "tasks"}
           me={me}
           notify={notify}
+          preset={view.list}
           openId={view.id}
           onCloseOpened={closeTask}
           onShare={(tab, id) => startShare({ tab, kind: "task", id })}
@@ -236,12 +246,15 @@ const SORT_OPTIONS: [string, string][] = [
 function TasksPanel({
   me,
   notify,
+  preset,
   openId,
   onCloseOpened,
   onShare,
 }: {
   me: PortalUser;
   notify: (t: string) => void;
+  /** 团队分析带过来的筛选，替代上次保存的筛选 */
+  preset?: TaskFilters;
   /** 地址里带的任务号：打开它的详情，关掉后地址回到 #ed-tasks */
   openId: number;
   onCloseOpened: () => void;
@@ -258,7 +271,7 @@ function TasksPanel({
 
   /* ---------- 列表 ---------- */
   const [saved] = useState(() => readSavedView(viewKey));
-  const [filters, setFilters] = useState<TaskFilters>(saved.filters);
+  const [filters, setFilters] = useState<TaskFilters>(preset || saved.filters);
   const [pageSize, setPageSize] = useState(saved.pageSize);
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<WorkTask[]>([]);

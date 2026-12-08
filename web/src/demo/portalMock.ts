@@ -5,6 +5,7 @@ import { handleEdTasks } from "./edMock";
 import { handleGovernance } from "./governanceMock";
 import { handleBoard } from "./boardMock";
 import { handleIncidents } from "./incidentMock";
+import { handleTeamStats } from "./teamMock";
 type Row = Record<string, any>;
 type Me = {
   name: string;
@@ -1896,6 +1897,7 @@ export function handlePortal(path: string, query: URLSearchParams, method: strin
     const id = people.findIndex((p) => p[1] === me.username) + 1;
     const edMe = { id, name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user", org_group: "技术支持组" };
     if (path.startsWith("ops/ed-incidents") || path.startsWith("ops/ed-retrospectives")) return handleIncidents(path, query, method, data, edMe);
+    if (path.startsWith("ops/work-task-stats/")) return handleTeamStats(path, query, method);
     if (path.startsWith("ops/governance") || path === "ops/work-tasks/block-history") return handleGovernance(path, query, method, data, edMe);
     return path.startsWith("ops/team-board") ? handleBoard(path, query, method, data, edMe) : handleEdTasks(path, query, method, data, edMe);
   }

@@ -15,6 +15,7 @@ import {
   type WorkTaskType,
 } from "./api";
 import { GOV_HOME, govHash } from "./governance/api";
+import { parseTeamView, teamHash } from "./team/api";
 
 /* ---------- 本地偏好（草稿、视图、最近填写） ---------- */
 
@@ -70,6 +71,8 @@ const MOVED: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^\/ops\/work-tasks\?tab=governance&governance_source_(task|retrospective|incident)=(\d+)$/, (m) => `#ed-tasks/governance/new/${m[1] === "retrospective" ? "retro" : m[1]}/${m[2]}`],
   [/^\/ops\/work-tasks\?tab=governance&governance_source_issue=(.+)$/, (m) => newGovernanceURL({ issue: new URLSearchParams(`v=${m[1]}`).get("v") || "" })],
   [/^\/ops\/work-tasks\?tab=governance$/, () => "#ed-tasks/governance"],
+  [/^\/ops\/work-tasks\?tab=team(?:&analysis=([a-z]+))?$/, (m) => teamHash(parseTeamView(m[1]))],
+  [/^\/ops\/(?:work-tasks\?tab=service|service|sla)$/, () => "#ed-tasks/team"],
 ];
 export function edLink(path: string): { href: string; here: boolean } {
   for (const [re, to] of MOVED) {

@@ -15,7 +15,6 @@
 .et-hub button { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 .et-hub a:hover, .et-hub button:hover:not(.on) { background: var(--hover); color: var(--text); }
 .et-hub .on { background: var(--primary-bg); color: var(--on-accent); }
-.et-hub-out { color: var(--text-3); }
 
 /* 标题行按钮；任务配置是不带边框的小按钮 */
 .et-head-btns { flex-wrap: wrap; align-items: center; }

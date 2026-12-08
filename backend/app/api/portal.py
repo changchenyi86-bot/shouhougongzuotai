@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理）、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析）、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -66,6 +66,10 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"POST"}, r"ops/work-tasks/\d+/(claim|complete|block|unblock|transfer)"),
     (_R, r"ops/work-task-(types|stats)"),
     (_R, r"customer-envs/remark"),
+    # 运维团队分析：团队完成、人员工时与容量、个人逾期明细只读；标记需协调、关联改进任务（可顺带新建一条改进任务）
+    (_R, r"ops/work-task-stats/(analytics|effort-trend|member-load|member-overdue-tasks)"),
+    ({"PUT"}, r"ops/work-tasks/\d+/(coordination|improvement)"),
+    ({"POST"}, r"ops/work-tasks"),
     # 运维治理：治理事项的列表、详情、新建、编辑，可选客户、按客户确认具体环境并建计划任务、批量安排、关联已完成工单、
     # 移除关联、直接登记结果、保存效果、关闭治理；阻塞历史只读。环境只带名称、负责人、版本，不含访问地址和账号
     (_R, r"ops/governance(/\d+|/customers|/\d+/environment-options)?"),

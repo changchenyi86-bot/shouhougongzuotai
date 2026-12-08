@@ -159,6 +159,7 @@ export function TaskDetail({
   onAction,
   onShare,
   onClose,
+  footer,
 }: {
   task: WorkTask;
   types: WorkTaskType[];
@@ -171,6 +172,8 @@ export function TaskDetail({
   /** 登记平台缺陷 / 分享到公共信息：带着这条任务去对应标签页打开登记表 */
   onShare: (tab: "defects" | "information") => void;
   onClose: () => void;
+  /** 换掉底部的任务操作（团队分析里是「标记需协调」「前往任务列表处理」） */
+  footer?: ReactNode;
 }) {
   const overdue = isOverdue(task);
   const specs = typeFieldSpecs(typeCode(task.task_type, types)).filter((s) => (task.type_fields?.[s.key] || "").trim() !== "");
@@ -191,7 +194,7 @@ export function TaskDetail({
       description={`任务 #${task.id}`}
       size="4xl"
       onClose={onClose}
-      footer={actions.length > 0 ? <TaskActions actions={actions} disabled={busy} prominent onSelect={onAction} /> : undefined}
+      footer={footer ?? (actions.length > 0 ? <TaskActions actions={actions} disabled={busy} prominent onSelect={onAction} /> : undefined)}
     >
       <div className="et-detail">
         {(!task.product_type || task.product_type === "ED平台") && (

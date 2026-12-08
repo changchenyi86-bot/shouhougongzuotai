@@ -128,6 +128,34 @@ const REPORTS: [number, string, string, string, string, number, string][] = [
   [-5, "示例白露数据", "生产环境", "问题排查", "计算节点文件句柄告警", 1.5, "林涛"],
 ];
 
+/** 团队分析用的近两个月历史（日常填报和已完成的计划任务）：[类型, 标题, 工时下限, 工时上限]；问题类标题里带旧系统高频问题的关键词 */
+const HISTORY: [string, string, number, number][] = [
+  ["问题排查", "Kafka 磁盘空间不足告警处理", 1, 4],
+  ["问题排查", "Hive 查询超时排查", 1, 3],
+  ["故障处理", "HiveServer2 重启后启动失败", 2, 6],
+  ["问题排查", "Ranger 权限同步失败", 1, 3],
+  ["故障处理", "Spark 任务内存溢出 OOM 处理", 2, 5],
+  ["问题排查", "调度任务延迟排查", 1, 3],
+  ["问题排查", "数据导入任务失败排查", 1, 2],
+  ["漏洞修复", "安全扫描漏洞修复", 2, 4],
+  ["集群巡检", "例行集群巡检", 1, 2],
+  ["事项沟通", "升级窗口与客户沟通", 0.5, 1],
+  ["文档输出", "部署手册更新", 1, 3],
+  ["运维变更", "Yarn 队列配置调整", 0.5, 2],
+  ["团队协作", "新人带教与问题复盘", 1, 2],
+  ["版本升级", "测试环境小版本升级", 3, 6],
+];
+/** 运维人员负责的客户（客户负责情况）：人 → 客户 */
+const OWNERS: Record<string, string[]> = {
+  李四: ["示例星河制造", "示例山川零售", "示例晨光医药", "示例松石电子"],
+  林涛: ["示例远帆能源", "示例青岚科技", "示例白露数据"],
+  胡耀民: ["示例海岳汽车", "示例云岭农业", "示例云杉物流", "示例青岚科技"],
+  姜瑜: ["示例锦程供应链", "示例银杏食品"],
+  宋奔: ["示例星河制造"],
+  唐已杰: [],
+  陆宣任: [],
+};
+
 let tasks: Row[] = [];
 let logs: Row[] = [];
 let seq = 800;
@@ -228,6 +256,96 @@ function seed() {
     });
     log(id, "report", who, "", at(days, "19:10"));
   }
+  seedHistory();
+}
+
+/** 近 60 天的完成记录：按人、按工作日固定生成（每次打开演示都一样）；每 4 条里有 1 条是带截止时间的计划任务，个别超期完成 */
+function seedHistory() {
+  let r = 20261209;
+  const rand = () => ((r = (r * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const customers = Object.keys(CUSTOMER_IDS);
+  const workers = ["李四", "林涛", "胡耀民", "姜瑜", "宋奔", "唐已杰"];
+  let n = 0;
+  for (let days = -60; days <= -1; days++) {
+    const date = bjDate(at(days, "12:00"));
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    if (weekday === 0 || weekday === 6) continue;
+    for (const who of workers) {
+      if (rand() > (who === "唐已杰" ? 0.35 : 0.62)) continue;
+      const [type, title, lo, hi] = HISTORY[Math.floor(rand() * HISTORY.length)];
+      const customer = customers[Math.floor(rand() * customers.length)];
+      const hours = Math.round((lo + rand() * (hi - lo)) * 2) / 2;
+      const done = at(days, rand() > 0.5 ? "17:30" : "11:00");
+      const planned = ++n % 4 === 0;
+      const id = ++seq;
+      tasks.push({
+        id,
+        title: `${customer.replace("示例", "")} ${title}`,
+        description: "",
+        task_type: type,
+        priority: "P3",
+        status: "completed",
+        assignee: who,
+        customer_name: customer,
+        product_type: "ED平台",
+        environment: rand() > 0.3 ? "生产环境" : "测试环境",
+        type_fields: {},
+        due_at: planned ? at(days - (n % 12 === 0 ? 5 : 0), "18:00") : null,
+        original_due_at: null,
+        due_history: [],
+        management: {},
+        actual_hours: hours,
+        block_reason: "",
+        blocked_at: null,
+        outcome_note: `${title}已处理，客户确认恢复。`,
+        outcome_url: "",
+        governance_id: 0,
+        governance_title: "",
+        source: planned ? "ops" : "daily_report",
+        created_by: who,
+        created_by_id: personId(who),
+        created_at: at(days - (planned ? 7 : 0), planned ? "10:00" : "19:10"),
+        updated_at: done,
+        started_at: done,
+        completed_at: done,
+      });
+      log(id, planned ? "complete" : "report", who, "", done);
+    }
+  }
+  // 两条拖了很久还没做完的计划任务（逾期、个人逾期率里看得到）
+  for (const [title, customer, who, due] of [
+    ["生产环境 HBase 表合并", "示例锦程供应链", "姜瑜", -12],
+    ["集群监控告警规则梳理", "示例晨光医药", "宋奔", -8],
+  ] as const) {
+    const t = newTask({ title: `${customer.replace("示例", "")} ${title}`, customer_name: customer, assignee: who, environment: "生产环境", task_type: "运维变更", due_at: at(due, "18:00"), priority: "P2" }, { id: personId("胡耀民"), name: "胡耀民", role: "ops_admin", org_group: "运维组" }, "ops");
+    Object.assign(t, { created_at: at(due - 10, "10:00"), started_at: at(due - 9, "09:30") });
+    tasks.push(t);
+    log(t.id, "create", "胡耀民", "", t.created_at);
+  }
+  // 待协调：两条在办任务标了影响、依赖方、下一步
+  const byTitle = (s: string) => tasks.find((t) => t.title.endsWith(s));
+  const coord = [
+    ["调度任务大面积延迟排查", { impact: "客户早报表出不来，业务方在催", dependency: "客户运维（开调度节点权限）", next_step: "拿到权限后扩一台调度执行节点" }],
+    ["元数据库主从延迟", { impact: "主从切换演练要推迟", dependency: "客户 DBA", next_step: "确认维护窗口后重做主从同步" }],
+  ] as const;
+  for (const [title, c] of coord) {
+    const t = byTitle(title);
+    if (t) t.management = { ...t.management, coordination: { ...c } };
+  }
+  // 改进任务：一条针对高耗时任务，一条针对高频问题「资源容量」
+  const oom = byTitle("Spark 作业 OOM 故障处理");
+  const improve = (who: string, title: string, customer: string, done: boolean, sources: Row[], measure: string, result = "") => {
+    const t = newTask({ title, customer_name: customer, assignee: who, environment: "生产环境", task_type: "运维变更", due_at: at(done ? -2 : 6, "18:00") }, { id: personId(who), name: who, role: "", org_group: "运维组" }, "ops");
+    t.status = done ? "completed" : "in_progress";
+    t.created_at = at(-9, "10:00");
+    t.started_at = at(-9, "10:30");
+    if (done) Object.assign(t, { completed_at: at(-3, "16:00"), actual_hours: 4, outcome_note: result });
+    t.management = { improvement_sources: sources, improvement_measure: measure, improvement_result: result };
+    tasks.push(t);
+    log(t.id, "create", who, "", t.created_at);
+  };
+  if (oom) improve("胡耀民", "云岭农业 夜间批次大宽表任务拆分", "示例云岭农业", false, [{ task_id: oom.id }], "把夜间 3 个大宽表任务拆成按分区跑，单任务内存上限 8G。");
+  improve("李四", "磁盘水位告警阈值统一调整", "示例星河制造", true, [{ issue: "资源容量", confirmation: "近两个月磁盘、内存类问题反复出现。" }], "各客户磁盘告警从 90% 提前到 80%，并加每周容量巡检。", "调整后两周内没有再出现磁盘写满。");
 }
 
 const isOverdue = (t: Row) => Boolean(t.due_at) && t.status !== "completed" && t.status !== "blocked" && Date.parse(t.due_at) < Date.now();
@@ -347,6 +465,15 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
       size = Math.max(1, Number(q.get("page_size")) || 20);
     return ok({ items: clone(rows.slice((page - 1) * size, page * size)), total: rows.length });
   }
+  // 团队分析「关联改进任务 → 新建改进任务」：单条新建，带改进来源和措施
+  if (path === "ops/work-tasks" && method === "POST") {
+    if (!String(d.title || "").trim() || !d.customer_name || !d.environment || !d.task_type) fail(400, "invalid task payload");
+    const t = newTask(d, me, "ops");
+    if (d.management) t.management = { improvement_sources: d.management.improvement_sources || [], improvement_measure: d.management.improvement_measure || "" };
+    tasks.push(t);
+    log(t.id, "create", me.name);
+    return ok(clone(t));
+  }
   if (path === "ops/work-tasks/batch" && method === "POST") {
     const items = Array.isArray(d.items) ? d.items : [];
     if (!items.length || items.length > 50) fail(400, "invalid task payload");
@@ -379,7 +506,7 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
     return ok({ created, failed: out.length - created, items: out });
   }
 
-  const m = path.match(/^ops\/work-tasks\/(\d+)(?:\/(logs|claim|complete|block|unblock|transfer))?$/);
+  const m = path.match(/^ops\/work-tasks\/(\d+)(?:\/(logs|claim|complete|block|unblock|transfer|coordination|improvement))?$/);
   if (!m) fail(404, "Not Found");
   const t = find(Number(m![1]));
   const action = m![2] || "";
@@ -409,6 +536,27 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
     touch(t);
     log(t.id, "update", me.name);
     return ok(clone(t));
+  }
+  // 标记需协调、关联改进：负责人或能编辑的人可改（同旧系统）
+  if ((action === "coordination" || action === "improvement") && method === "PUT") {
+    if (!canEdit(t, me) && !hasAssignee(t, me.name)) fail(403, "forbidden");
+    if (action === "coordination") {
+      if (t.status === "completed") fail(409, "invalid task status transition");
+      t.management = { ...t.management, coordination: d.coordination || null };
+      log(t.id, "coordination", me.name, d.coordination ? `影响：${d.coordination.impact}；依赖方：${d.coordination.dependency}；下一步：${d.coordination.next_step}` : "取消待协调标记");
+    } else {
+      const sources: Row[] = [...(t.management?.improvement_sources || [])];
+      for (const s of d.sources || []) {
+        if (s.task_id === t.id) fail(400, "改进任务不能关联自身");
+        const i = sources.findIndex((o) => (o.task_id || 0) === (s.task_id || 0) && (o.issue || "") === (s.issue || "") && (o.incident_id || 0) === (s.incident_id || 0) && (o.retrospective_id || 0) === (s.retrospective_id || 0));
+        if (i >= 0) sources[i] = s;
+        else sources.push(s);
+      }
+      t.management = { ...t.management, improvement_sources: sources, improvement_measure: String(d.measure || "").trim(), improvement_result: String(d.result || "").trim() };
+      log(t.id, "improvement", me.name, `措施：${d.measure || ""}；结果：${d.result || ""}`);
+    }
+    touch(t);
+    return ok("ok");
   }
   if (method !== "POST") fail(404, "Not Found");
   if (action === "claim") {
@@ -537,6 +685,8 @@ export function edAddGovTask(d: Row, me: EdMe): Row {
 export const edEnvironmentsOf = (customer: string): Row[] => clone(ENVS.filter((e) => e.customer_name === customer));
 /** 演示客户：名称 → 编号 */
 export const edCustomers = (): [string, number][] => Object.entries(CUSTOMER_IDS);
+/** 团队分析（teamMock）：客户负责情况 */
+export const edOwners = () => clone(OWNERS);
 /** 阻塞、解除、完成的操作记录，按时间先后 */
 export function edBlockLogs(): Row[] {
   seed();
