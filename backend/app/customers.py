@@ -332,7 +332,11 @@ def _task_data(src: dict, aliases: dict[str, str] | None = None) -> dict[str, di
 
 
 def _task_aliases(src: dict) -> dict[str, str]:
-    """任务表里的客户名 → 售后系统简称：同一个群在售后系统群绑定和任务表群对照里各只有一个名字、又不一样时。"""
+    """任务表里的客户名 → 售后系统简称：同一个群在售后系统群绑定和任务表群对照里各只有一个名字、又不一样时。
+
+    售后系统简称自己在任务表里就有任务的，是另一家客户，不合并（12-08：售后系统把浙通服的群也绑成「华信咨询」，
+    浙通服的有数BI 技术支持、运维被算到华信咨询头上）；一个任务表客户名对到几个不同简称的，也不合并。"""
+    own = {_text(t.get("customer_name")) for t in src.get("service_tasks", [])}
     bind: dict[str, set] = {}
     for r in src["bind"]:
         for key in {_text(r.get("chat_id")), _text(r.get("group_id"))}:
@@ -342,12 +346,12 @@ def _task_aliases(src: dict) -> dict[str, str]:
     for r in src["tasks"]:
         if _text(r.get("customer_name")):
             tasks.setdefault(_text(r["chat_id"]), set()).add(_text(r["customer_name"]))
-    aliases = {}
+    found: dict[str, set] = {}
     for chat_id, names in tasks.items():
         b = bind.get(chat_id, set())
-        if len(names) == 1 and len(b) == 1 and names != b:
-            aliases[next(iter(names))] = next(iter(b))
-    return aliases
+        if len(names) == 1 and len(b) == 1 and names != b and next(iter(b)) not in own:
+            found.setdefault(next(iter(names)), set()).add(next(iter(b)))
+    return {name: next(iter(b)) for name, b in found.items() if len(b) == 1}
 
 
 def _merge_people(envs: list[dict], people: dict[str, dict]) -> list[dict]:
