@@ -438,7 +438,9 @@ class FakeChat:
             if self.quote_delay:
                 self.quote_delay -= 1
                 return []
-            lines = [OcrLine(q.get("shown", q["value"]).replace("\n", ""), 320, 640, 600, 660)]
+            # bar：引用条上实际显示的字（真机：长消息只显示一段）；图片的引用条是缩略图，上面没字
+            bar = q.get("bar", "" if q["kind"] == "图片" else q.get("shown", q["value"]))
+            lines = [OcrLine(bar.replace("\n", ""), 320, 640, 600, 660)] if bar else []
             text = self.inputs.get(self.current, "")
             if isinstance(text, str) and text.startswith("@"):
                 lines.append(OcrLine(text.split(self.at_space)[0], 320, 680, 400, 700))
@@ -2048,6 +2050,63 @@ def test_quote_chat_moves_before_right_click(chat, monkeypatch):
     r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
     assert r.ok and r.quote_mode == "native", (r.error, r.warning)
     assert chat.quote_sent == [(G2, AT + "选条形图组件即可", "条形图怎么做")]
+
+
+SANHUA = ("我们这边想了解一下，YouData 的命令行工具（文档见 YouDataCLI.md）\n"
+          "有对库表进行权限设置的能力吗。比如通过cli设置某个表的行列权限。")
+
+
+@pytest.mark.parametrize("bar", [
+    "有对库表进行权限设置的能力吗。比如通过c1i设置某个表的行列权限。",  # 只显示最后一段，还认错了一个字（真机 12-08 三花）
+    "设置某个表的行列权限。",  # 只显示原话结尾、不到 12 个字（真机 12-08 思摩尔：「度怎么在中间的位置」）
+])
+def test_quote_bar_shows_only_part_of_long_message(chat, bar):
+    # 真机 12-08：引用其实插对了，引用条只显示长消息的一段，核对没认出来，又删掉改成写明引用
+    chat.messages[G2] = [{"kind": "文字", "value": SANHUA, "own": False, "sender": "罗生快开门", "wide": True,
+                          "bar": bar}]
+    r = chat.driver.send(G2, "可以，行列权限在 cli 里能设", quote=quote_of(SANHUA, sender="罗生快开门"))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+    assert chat.quote_sent == [(G2, "@罗生快开门" + chat.at_space + "可以，行列权限在 cli 里能设", SANHUA)]
+
+
+@pytest.mark.parametrize("bar", ["设置某个表的", "我们这边想了解一下，别的事"])
+def test_quote_bar_with_other_text_still_rejected(chat, bar):
+    # 只在原话中间、又不够长的一小段，或者开头对上后面不是这条：都不算，照旧去掉引用写明原话
+    chat.messages[G2] = [{"kind": "文字", "value": SANHUA, "own": False, "sender": "罗生快开门", "wide": True,
+                          "bar": bar}]
+    r = chat.driver.send(G2, "可以", quote=quote_of(SANHUA, sender="罗生快开门"))
+    assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning, (r.error, r.warning)
+    assert not chat.quote_sent and not chat.quoted
+
+
+@pytest.mark.parametrize("thumb_matches", [True, False])
+def test_quote_image_checks_thumbnail_in_input(chat, tmp_path, thumb_matches):
+    # 真机 12-08 嗨学网、中意人寿-数仓AI：引用图片其实插对了，引用条是一张缩略图、上面没有「图片」两个字，
+    # 被当成对不上删掉了。现在拿原图在输入框里比缩略图：对上了就算引用上；对不上照旧去掉、写明引用
+    image = tmp_path / "2026年10月总保费分析报告.png"
+    image.write_bytes(b"x")
+    picture = {"kind": "图片", "value": image.name, "own": False, "sender": "玉杰"}
+    chat.messages[G2] = [picture, {"kind": "文字", "value": "我们看一下"}]
+    bar_checks = []
+
+    def locate_image(box, frame, path, own=True, **kw):
+        if own is None:  # 核对输入框里引用条的缩略图（只露出最下面一截：tail）
+            assert kw.get("tail") == ui.BAR_TAIL
+            bar_checks.append(path.name)
+            return (320, 600, 380, 660) if thumb_matches and chat.quoted.get(G2) is picture else None
+        x0, x1 = FakeChat.span(picture)
+        return (x0, 150, x1, 170) if not own and path.name == picture["value"] else None
+
+    chat.driver._locate_image = locate_image
+    r = chat.driver.send(G2, "这个报告我们看一下", quote=quote_of("[图片]", sender="玉杰", kind="image", image=image))
+    assert bar_checks and bar_checks[0] == image.name
+    if thumb_matches:
+        assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+        # 企业微信自动加的「@玉杰」认出来了，回复前不再重复 @
+        assert chat.quote_sent == [(G2, "@玉杰" + chat.at_space + "这个报告我们看一下", image.name)]
+    else:
+        assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning, (r.error, r.warning)
+        assert not chat.quote_sent and not chat.quoted
 
 
 def test_quote_only_scrollbar_changed_still_quotes(chat, monkeypatch):

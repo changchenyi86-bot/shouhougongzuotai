@@ -209,6 +209,15 @@ def match_contact_truncated(text: str, name: str) -> str | None:
     return match_truncated(text, name)
 
 
+def close_inside(part: str, whole: str, ratio: float = 0.85) -> bool:
+    """part 是不是 whole 里连着的一段，允许识字认错一两个字：whole 里和 part 一样长的某一段，相似度到 ratio 就算。"""
+    if not part or len(part) > len(whole) + 2:
+        return False
+    n = len(part)
+    return any(SequenceMatcher(None, whole[i:i + n], part).ratio() >= ratio
+               for i in range(max(1, len(whole) - n + 1)))
+
+
 def message_text(text: str) -> str:
     # 表情等符号在截图识字中通常不存在，两边按同一口径去掉。
     return "".join(c for c in normalize(text) if not unicodedata.category(c).startswith(("S", "C")))
@@ -316,6 +325,11 @@ def separator_time(text: str, now: datetime) -> datetime | None:
         else:
             day = today
     except ValueError:  # 不存在的日期（识字认错）
+        return None
+    if (len(g["h"]) == 2 and g["h"][0] == "0"
+            and not any(g[k] for k in ("y", "mo", "y2", "mo3", "rel", "wd", "ap"))):
+        # 只有「00:06」这样小时带 0 的：企业微信的时间分隔线写「9:31」不补 0，这是视频、语音的时长
+        # （真机 12-08 中意人寿：视频缩略图右下角的「00:06」正好在聊天区中间，被当成分隔线，第 1 屏就停了）
         return None
     hour = int(g["h"])
     if g["ap"] in ("下午", "晚上") and hour < 12 or g["ap"] == "中午" and hour < 11:
