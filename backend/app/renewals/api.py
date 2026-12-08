@@ -8,12 +8,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import require_admin
+from app.auth import require_ops_viewer
 from app.db import get_session
 from app.models import Staff
 from app.renewals.models import STAGES, RenewalItem, RenewalNote
 
-router = APIRouter(prefix="/api/ops/renewals", dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/api/ops/renewals", dependencies=[Depends(require_ops_viewer)])
 CN = timezone(timedelta(hours=8))
 
 
@@ -128,7 +128,7 @@ def list_items(session: Session = Depends(get_session)) -> dict:
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-def create_item(body: ItemIn, staff: Staff = Depends(require_admin), session: Session = Depends(get_session)) -> dict:
+def create_item(body: ItemIn, staff: Staff = Depends(require_ops_viewer), session: Session = Depends(get_session)) -> dict:
     it = RenewalItem(**body.model_dump(), created_by=staff.name, updated_by=staff.name)
     session.add(it)
     try:
@@ -142,7 +142,7 @@ def create_item(body: ItemIn, staff: Staff = Depends(require_admin), session: Se
 
 
 @router.put("/{item_id}")
-def update_item(item_id: int, body: ItemUpdate, staff: Staff = Depends(require_admin),
+def update_item(item_id: int, body: ItemUpdate, staff: Staff = Depends(require_ops_viewer),
                 session: Session = Depends(get_session)) -> dict:
     it = _get(session, item_id)
     if it.version != body.version:
@@ -183,7 +183,7 @@ def list_notes(item_id: int, session: Session = Depends(get_session)) -> list[di
 
 
 @router.post("/{item_id}/notes", status_code=status.HTTP_201_CREATED)
-def add_note(item_id: int, body: NoteIn, staff: Staff = Depends(require_admin),
+def add_note(item_id: int, body: NoteIn, staff: Staff = Depends(require_ops_viewer),
              session: Session = Depends(get_session)) -> dict:
     it = _get(session, item_id)
     n = RenewalNote(item_id=it.id, kind="note", author=staff.name, body=body.body)

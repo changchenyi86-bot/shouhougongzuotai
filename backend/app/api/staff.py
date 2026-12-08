@@ -3,7 +3,7 @@
 import uuid
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -78,7 +78,7 @@ def logout(response: Response, wb_session: str | None = Cookie(default=None),
 
 
 @router.get("/auth/me", response_model=StaffOut)
-def me(staff: Staff = Depends(auth.current_staff)) -> StaffOut:
+def me(staff: Staff = Depends(auth.signed_in)) -> StaffOut:
     return staff_out(staff)
 
 
@@ -92,7 +92,7 @@ def set_status(body: StatusIn, staff: Staff = Depends(auth.current_staff),
 
 
 @router.put("/auth/me/password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_password_login_on)])
-def change_password(body: PasswordIn, staff: Staff = Depends(auth.current_staff),
+def change_password(body: PasswordIn, staff: Staff = Depends(auth.signed_in),
                     session: Session = Depends(get_session)) -> None:
     if not auth.verify_password(body.old_password, staff.password_hash):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "原密码不对")
@@ -157,7 +157,9 @@ def edit_team(team_id: uuid.UUID, body: TeamPatch, _: Staff = Depends(auth.requi
 @router.get("/staff", response_model=list[StaffOut], dependencies=[Depends(auth.current_staff)])
 def list_staff(session: Session = Depends(get_session)) -> list[StaffOut]:
     """全部成员（转给同事时要看谁在线、手上有几个会话）。"""
-    rows = session.scalars(select(Staff).order_by(Staff.active.desc(), Staff.role, Staff.created_at))
+    # 管理员、技术支持在前，开发排后面
+    role_order = case((Staff.role == Role.ADMIN, 0), (Staff.role == Role.SUPPORT, 1), else_=2)
+    rows = session.scalars(select(Staff).order_by(Staff.active.desc(), role_order, Staff.created_at))
     counts = routing.open_counts(session)
     return [staff_out(s, counts.get(s.id, 0)) for s in rows]
 
@@ -212,8 +214,9 @@ def edit_staff(staff_id: uuid.UUID, body: StaffPatch, _: Staff = Depends(auth.re
     if staff is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "成员不存在")
     _check_password(body.password, required=False)
-    losing_admin = staff.role == Role.ADMIN and (body.role == Role.SUPPORT or body.active is False)
-    becoming_admin = staff.role != Role.ADMIN and body.role == Role.ADMIN
+    losing_admin = staff.role == Role.ADMIN and (body.role not in (None, Role.ADMIN) or body.active is False)
+    # 改成管理员（只分配不接）、开发（只看运营看板）的人不再接会话和工单
+    stops_taking = staff.role == Role.SUPPORT and body.role in (Role.ADMIN, Role.DEVELOPER)
     if losing_admin and not _other_active_admins(session, staff):
         raise HTTPException(status.HTTP_409_CONFLICT, "至少要留一个能用的管理员")
     if "email" in body.model_fields_set:
@@ -230,8 +233,8 @@ def edit_staff(staff_id: uuid.UUID, body: StaffPatch, _: Staff = Depends(auth.re
         staff.active = body.active
     if body.password is not None:
         staff.password_hash = auth.hash_password(body.password)
-    if body.active is False or becoming_admin:
-        # 停用的人、改成管理员的人（管理员不接会话）手上的会话按规则交给别人
+    if body.active is False or stops_taking:
+        # 停用的人、改成管理员或开发的人手上的会话、工单按规则交给别人
         session.flush()
         routing.release(session, staff)
     _commit_unique(session)

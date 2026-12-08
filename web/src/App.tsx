@@ -48,6 +48,8 @@ type Page = "会话" | "工单" | "售后任务" | "客户资料" | "值班排�
 const PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "知识库", "采纳统计", "评测", "内部导航", "运营看板", "模型用量", "团队设置"];
 const MAIN_PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "知识库", "采纳统计", "评测", "内部导航"];
 const ADMIN_PAGES: Page[] = ["运营看板", "模型用量", "团队设置"];
+// 开发：只有运营看板（不接会话、不接工单，别的页面后台也不让进）
+const DEV_PAGES: Page[] = ["运营看板"];
 const SOON = ["积分排名"];
 const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
 
@@ -125,6 +127,9 @@ export default function App() {
   const [scanFor, setScanFor] = useState<string | null>(scanFromHash);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
   const newVersion = useNewVersion(); // 上线了新版网页：后台标签页自己刷新，看着的页面顶部提示
+  // 开发只看运营看板：会话、工单、知识库、发送状态这些都不取
+  const dev = me?.role === "developer";
+  const working = auth === "in" && !!me && !dev;
 
   const notify = useCallback((text: string) => {
     setToast(text);
@@ -195,7 +200,7 @@ export default function App() {
       .catch(() => setKnowledgeBadge(0));
   }, []);
 
-  useVisibleInterval(loadCounts, 30_000, auth === "in");
+  useVisibleInterval(loadCounts, 30_000, working);
 
   // 工单红点：分给我还没接的、快超时或已超时的、待回复客户的、客户回了的；组长和管理员加上本组超时的
   const loadTickets = useCallback(() => {
@@ -204,7 +209,7 @@ export default function App() {
       .catch(() => setTicketBadge(0));
   }, []);
 
-  useVisibleInterval(loadTickets, 20_000, auth === "in");
+  useVisibleInterval(loadTickets, 20_000, working);
 
   // 售后任务红点：指给我、还没认领的任务（数据在旧运维门户）
   const loadTaskBadge = useCallback(() => {
@@ -216,7 +221,7 @@ export default function App() {
       });
   }, []);
 
-  useVisibleInterval(loadTaskBadge, 60_000, auth === "in" && taskBadgeOn);
+  useVisibleInterval(loadTaskBadge, 60_000, working && taskBadgeOn);
 
   const openTicket = useCallback((id: string) => {
     setTicketOpen({ id, key: Date.now() });
@@ -229,7 +234,7 @@ export default function App() {
   }, [setPage]);
 
   // 工作台不在眼前时，分给我的会话来了新消息：标签页标题和图标上显示数字，可选桌面通知、提示音
-  useNewMessageAlerts(auth === "in", openChat);
+  useNewMessageAlerts(working, openChat);
 
   const loadSendState = useCallback(() => {
     fetchSendState()
@@ -237,7 +242,7 @@ export default function App() {
       .catch(() => setSendState(null));
   }, []);
 
-  useVisibleInterval(loadSendState, 10_000, auth === "in");
+  useVisibleInterval(loadSendState, 10_000, working);
 
   useEffect(() => {
     applyTheme(theme);
@@ -263,7 +268,8 @@ export default function App() {
   }
 
   const admin = me.role === "admin";
-  const current: Page = ADMIN_PAGES.includes(page) && !admin ? "会话" : page;
+  const current: Page = dev ? "运营看板" : ADMIN_PAGES.includes(page) && !admin ? "会话" : page;
+  const mainPages = dev ? DEV_PAGES : MAIN_PAGES;
   // 管理员看到所有要扫码的；同事只看到手机在自己手上的那台
   const mayScan = (a: { holder_id?: string | null }) => admin || (!!a.holder_id && a.holder_id === me.id);
   const needScan = (sendState?.agents ?? []).filter((a) => mayScan(a) && a.online !== false && scanBlocking(a.scan));
@@ -280,7 +286,7 @@ export default function App() {
           <span className="brand">售后工作台</span>
         </h1>
         <nav>
-          {MAIN_PAGES.map((p) => (
+          {mainPages.map((p) => (
             <a key={p} href={HASH[p] || "#"} className={current === p ? "active" : ""} title={navExpanded ? undefined : p} onClick={(e) => {
               e.preventDefault();
               setPage(p);
@@ -298,7 +304,7 @@ export default function App() {
               )}
             </a>
           ))}
-          {SOON.map((label) => (
+          {!dev && SOON.map((label) => (
             <a key={label} className="disabled" title={navExpanded ? "即将上线" : `${label}（即将上线）`}>
               <Icon d={ICONS[label]} />
               <span>{label}</span>
@@ -378,8 +384,8 @@ export default function App() {
           </div>
         </header>
         {current === "会话" && <DesktopAsk admin={admin} notify={notify} />}
-        {/* 会话页切走时保留（选中的群、正在写的回复都还在） */}
-        <div className={`page ${current === "会话" ? "" : "hidden"}`}>
+        {/* 会话页切走时保留（选中的群、正在写的回复都还在）；开发没有会话页 */}
+        {!dev && <div className={`page ${current === "会话" ? "" : "hidden"}`}>
           <Conversations
             me={me}
             active={current === "会话"}
@@ -393,7 +399,7 @@ export default function App() {
             onOpenTicket={openTicket}
             onTicketsChanged={loadTickets}
           />
-        </div>
+        </div>}
         {current === "工单" && (
           <TicketsPage me={me} notify={notify} open={ticketOpen} onOpenChat={openChat} onChanged={loadTickets} />
         )}
@@ -408,7 +414,7 @@ export default function App() {
         {current === "模型用量" && <UsagePage notify={notify} />}
         {current === "团队设置" && <TeamSettings me={me} notify={notify} />}
       </main>
-      {scanFor && <ScanDialog agentId={scanFor} notify={notify} onClose={closeScan} canView={mayScan} />}
+      {scanFor && !dev && <ScanDialog agentId={scanFor} notify={notify} onClose={closeScan} canView={mayScan} />}
       {toast && <div className="toast">{toast}</div>}
       {newVersion && (
         <button className="new-version" onClick={() => reloadToNewVersion()}>

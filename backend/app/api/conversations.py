@@ -13,7 +13,7 @@ from app import knowledge_owners, mentions, quotes, reach, routing, send_queue
 from app.ai import duty, products, reflow, worker
 from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
-from app.auth import current_staff, require_admin
+from app.auth import current_staff, not_developer, require_admin
 from app.db import get_session
 from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationJoin, ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
                         Message, MessageType, SendStatus, SendTask,
@@ -494,6 +494,7 @@ def set_owner(body: OwnerIn, staff: Staff = Depends(require_admin), session: Ses
         owner = session.get(Staff, body.owner_id)
         if owner is None or not owner.active:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在或已停用")
+        not_developer(owner)
         if row is None:
             row = GroupOwner(channel=body.channel, group_id=body.group_id, owner_id=owner.id)
             session.add(row)
@@ -522,6 +523,7 @@ def set_line_owner(body: LineOwnerIn, staff: Staff = Depends(require_admin),
         owner = session.get(Staff, body.owner_id)
         if owner is None or not owner.active:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在或已停用")
+        not_developer(owner)
         if row is None:
             row = GroupLineOwner(channel=body.channel, group_id=body.group_id, line=body.line, owner_id=owner.id)
             session.add(row)
@@ -540,6 +542,7 @@ def reassign(body: AssignIn, staff: Staff = Depends(current_staff), session: Ses
     target = session.get(Staff, body.staff_id)
     if target is None or not target.active:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在或已停用")
+    not_developer(target)
     if staff.id == conv.co_assignee_id and staff.role != Role.ADMIN:
         # 两组一起处理时，另一组的人转给同事：转的是他自己那一份
         if target.id == conv.assignee_id:

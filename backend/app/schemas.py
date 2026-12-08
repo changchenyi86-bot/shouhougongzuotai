@@ -734,6 +734,7 @@ class TeamOut(BaseModel):
     lead_name: str | None = None
     ops_for_team_id: uuid.UUID | None = None
     ops_for_team_name: str | None = None
+    is_dev: bool = False  # 「开发」组：不接群，选组长、运维搭档、发送号的组时不列出
 
 
 class TeamPatch(BaseModel):

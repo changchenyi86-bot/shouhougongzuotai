@@ -841,10 +841,11 @@ export function fetchConversation(
 
 // ---------- 登录、成员 ----------
 
-export type Role = "admin" | "support";
+/** developer：开发，只看运营看板，不接会话、不接工单 */
+export type Role = "admin" | "support" | "developer";
 export type StaffStatus = "online" | "away";
 
-export const ROLE_LABEL: Record<Role, string> = { admin: "管理员", support: "技术支持" };
+export const ROLE_LABEL: Record<Role, string> = { admin: "管理员", support: "技术支持", developer: "开发" };
 
 export interface Team {
   id: string;
@@ -855,6 +856,8 @@ export interface Team {
   /** 这个组是哪个组的运维搭档：共用那个组的发送号，那个组的群里 AI 判断是运维的问题分给本组 */
   ops_for_team_id?: string | null;
   ops_for_team_name?: string | null;
+  /** 「开发」组：不接群，选组长、运维搭档、发送号的组时不列出 */
+  is_dev?: boolean;
 }
 
 export interface Staff {

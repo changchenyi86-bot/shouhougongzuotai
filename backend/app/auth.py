@@ -8,11 +8,12 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Cookie, Depends, HTTPException, Response, status
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_session
-from app.models import LoginToken, Role, Staff, StaffStatus, Team
+from app.models import DEV_TEAM, LoginToken, Role, Staff, StaffStatus, Team
 
 COOKIE = "wb_session"
 DEFAULT_TEAMS = ["BI 组", "中台组"]
@@ -63,10 +64,11 @@ def logout(session: Session, token: str | None, response: Response) -> None:
     response.delete_cookie(COOKIE)
 
 
-def current_staff(
+def signed_in(
     wb_session: str | None = Cookie(default=None), session: Session = Depends(get_session)
 ) -> Staff:
-    """当前登录的人。没登录、凭证过期或账号停用时返回 401。"""
+    """当前登录的人，任何角色都算。没登录、凭证过期或账号停用时返回 401。
+    只给「我是谁」、改密码和运营看板用；别的接口用 current_staff（开发进不去）。"""
     row = session.get(LoginToken, _token_hash(wb_session)) if wb_session else None
     staff = session.get(Staff, row.staff_id) if row else None
     if row is None or staff is None or not staff.active or _aware(row.expires_at) < _now():
@@ -79,9 +81,33 @@ def current_staff(
     return staff
 
 
+DEV_ONLY = "开发只能看运营看板"
+
+
+def current_staff(staff: Staff = Depends(signed_in)) -> Staff:
+    """管理员、技术支持。开发只能看运营看板，会话、工单、知识库这些接口一律 403。"""
+    if staff.role == Role.DEVELOPER:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, DEV_ONLY)
+    return staff
+
+
 def require_admin(staff: Staff = Depends(current_staff)) -> Staff:
     if staff.role != Role.ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有管理员能做这个操作")
+    return staff
+
+
+def require_ops_viewer(staff: Staff = Depends(signed_in)) -> Staff:
+    """运营看板：管理员和开发能看、能用。"""
+    if staff.role not in (Role.ADMIN, Role.DEVELOPER):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有管理员和开发能看运营看板")
+    return staff
+
+
+def not_developer(staff: Staff) -> Staff:
+    """转会话、设群负责人、派工单时挑的人不能是开发（开发不接会话、不接工单）。"""
+    if staff.role == Role.DEVELOPER:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{staff.name}是开发，不接会话和工单")
     return staff
 
 
@@ -97,7 +123,12 @@ def needs_setup(session: Session) -> bool:
 
 
 def seed_teams(session: Session) -> None:
-    """第一次启动时建好默认分组。"""
+    """第一次启动时建好默认分组；「开发」组没有就补上（排最后）。"""
     if session.scalar(select(Team.id).limit(1)) is None:
         session.add_all(Team(name=n, sort=i) for i, n in enumerate(DEFAULT_TEAMS))
+    if session.scalar(select(Team.id).where(Team.name == DEV_TEAM)) is None:
+        session.add(Team(name=DEV_TEAM, sort=99))
+    try:
         session.commit()
+    except IntegrityError:  # 同时启动的另一个进程刚建好
+        session.rollback()

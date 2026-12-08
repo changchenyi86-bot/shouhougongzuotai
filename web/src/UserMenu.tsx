@@ -16,8 +16,9 @@ interface Props {
   notify: (text: string) => void;
 }
 
-/** 右上角：我是谁、在线状态、新消息提醒、改密码、退出。 */
+/** 右上角：我是谁、在线状态、新消息提醒、改密码、退出。开发不接会话，没有在线状态和新消息提醒。 */
 export default function UserMenu({ me, canChangePassword, onChange, onLogout, notify }: Props) {
+  const takes = me.role !== "developer";
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -59,13 +60,14 @@ export default function UserMenu({ me, canChangePassword, onChange, onLogout, no
       <button className="user-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <span className="ava">
           {me.name.slice(0, 1)}
-          <i className={`st-dot ${me.status}`} />
+          {takes && <i className={`st-dot ${me.status}`} />}
         </span>
         <span className="user-name">
           <b>{me.name}</b>
           <small>
             {ROLE_LABEL[me.role]}
-            {me.team ? ` · ${me.team.name}` : ""} · {me.status === "online" ? "在线" : "离开"}
+            {me.team && me.team.name !== ROLE_LABEL[me.role] ? ` · ${me.team.name}` : ""}
+            {takes && ` · ${me.status === "online" ? "在线" : "离开"}`}
           </small>
         </span>
         <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
@@ -74,17 +76,21 @@ export default function UserMenu({ me, canChangePassword, onChange, onLogout, no
       </button>
       {open && (
         <div className="menu" role="menu">
-          <div className="menu-label">我的状态</div>
-          {STATUS.map((s) => (
-            <button key={s.key} role="menuitemradio" aria-checked={me.status === s.key} className={me.status === s.key ? "on" : ""} onClick={() => pick(s.key)}>
-              <i className={`st-dot ${s.key}`} />
-              {s.label}
-              <small>{s.hint}</small>
-            </button>
-          ))}
-          <hr />
-          <AlertMenuItems notify={notify} />
-          <hr />
+          {takes && (
+            <>
+              <div className="menu-label">我的状态</div>
+              {STATUS.map((s) => (
+                <button key={s.key} role="menuitemradio" aria-checked={me.status === s.key} className={me.status === s.key ? "on" : ""} onClick={() => pick(s.key)}>
+                  <i className={`st-dot ${s.key}`} />
+                  {s.label}
+                  <small>{s.hint}</small>
+                </button>
+              ))}
+              <hr />
+              <AlertMenuItems notify={notify} />
+              <hr />
+            </>
+          )}
           {canChangePassword && (
             <button role="menuitem" onClick={() => { setOpen(false); setPwOpen(true); }}>修改密码</button>
           )}

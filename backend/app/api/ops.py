@@ -9,11 +9,11 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
-from app.auth import require_admin
+from app.auth import require_ops_viewer
 from app.config import settings
 from app.ops_support import assignments, refresh, scheduler
 
-router = APIRouter(prefix='/api/ops', dependencies=[Depends(require_admin)])
+router = APIRouter(prefix='/api/ops', dependencies=[Depends(require_ops_viewer)])
 _ALLOWED = {'available', 'busy', 'state', 'message', 'syncedAt', 'startedAt', 'finishedAt',
             'schedule', 'timezone', 'totalQuestions', 'answerCount', 'lastCheckedAt', 'autoCheckState'}
 _PATTERN = re.compile(r'/data/(?:answers|answer-versions/[0-9a-f]{20})/\{date\}\.json')

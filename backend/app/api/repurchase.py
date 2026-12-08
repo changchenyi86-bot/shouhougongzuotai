@@ -5,11 +5,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app.auth import require_admin
+from app.auth import require_ops_viewer
 from app.config import settings
 from app.ops_repurchase import churn, customer, potential, progress
 
-router = APIRouter(prefix='/api/ops', dependencies=[Depends(require_admin)])
+router = APIRouter(prefix='/api/ops', dependencies=[Depends(require_ops_viewer)])
 MAX_BODY = 4096  # 同旧服务 MAX_CONTENT_LENGTH
 
 

@@ -5,7 +5,7 @@ type Me = {
   name: string;
   email: string;
   username: string;
-  role: "admin" | "support";
+  role: "admin" | "support" | "developer";
 };
 type Product = "数开平台" | "有数BI";
 type TaskSeed = {

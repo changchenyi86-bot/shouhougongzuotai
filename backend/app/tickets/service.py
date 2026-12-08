@@ -129,12 +129,12 @@ def pick_assignee(session: Session, channel, group_id: str) -> Staff | None:
     owner = routing.owner_of(session, channel, group_id)
     if owner is None:
         return None
-    owner_takes = owner.role != Role.ADMIN
+    owner_takes = owner.role == Role.SUPPORT
     if owner_takes and auth.is_online(owner):
         return owner
     if owner.team_id:
         mates = list(session.scalars(select(Staff).where(
-            Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id, Staff.role != Role.ADMIN)))
+            Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id, Staff.role == Role.SUPPORT)))
         online = [s for s in mates if auth.is_online(s)]
         # 负责人是管理员时，同组都不在线也照样给同组的人，不留给管理员
         pool = online or ([] if owner_takes else mates)
@@ -149,7 +149,7 @@ def release_assigned(session: Session, staff: Staff) -> None:
     """停用后只处理未结单；原群负责人停用时仍尝试其组内在线成员。"""
     from sqlalchemy import func, select
     from app import auth
-    from app.models import GroupOwner
+    from app.models import GroupOwner, Role
 
     rows = session.scalars(select(Ticket).where(Ticket.assignee_id == staff.id,
                                                 Ticket.status.in_(OPEN)).with_for_update()).all()
@@ -158,7 +158,7 @@ def release_assigned(session: Session, staff: Staff) -> None:
         owner_row = session.get(GroupOwner, (ticket.channel, ticket.group_id)) if ticket.channel and ticket.group_id else None
         if member is None and owner_row and owner_row.owner_id == staff.id and staff.team_id:
             mates = [m for m in session.scalars(select(Staff).where(Staff.team_id == staff.team_id,
-                     Staff.active.is_(True), Staff.id != staff.id)) if auth.is_online(m)]
+                     Staff.active.is_(True), Staff.id != staff.id, Staff.role != Role.DEVELOPER)) if auth.is_online(m)]
             if mates:
                 counts = dict(session.execute(select(Ticket.assignee_id, func.count(Ticket.id)).where(
                     Ticket.status.in_(OPEN), Ticket.assignee_id.is_not(None)).group_by(Ticket.assignee_id)).all())

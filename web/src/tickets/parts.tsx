@@ -125,7 +125,7 @@ export function StaffPicker({
     };
   }, [anchor]);
   const list = (staff ?? [])
-    .filter((s) => s.active && !exclude.includes(s.id) && (!q.trim() || s.name.includes(q.trim())))
+    .filter((s) => s.active && s.role !== "developer" && !exclude.includes(s.id) && (!q.trim() || s.name.includes(q.trim())))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
   return (
     <div ref={box} className="transfer-pop tk-picker" role="dialog">

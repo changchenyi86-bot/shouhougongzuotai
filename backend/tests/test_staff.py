@@ -60,7 +60,7 @@ def test_workbench_needs_login_but_agent_and_webhooks_do_not(client):
 
 
 def test_default_teams_and_members(client):
-    assert list(_teams(client)) == ["BI 组", "中台组"]
+    assert list(_teams(client)) == ["BI 组", "中台组", "开发"]  # 开发组排最后
     r = _add(client, "姜瑜", "jiangyu", team="BI 组")
     assert r.status_code == 201 and r.json()["team"]["name"] == "BI 组" and r.json()["role"] == "support"
     assert not r.json()["online"]  # 还没登录过
