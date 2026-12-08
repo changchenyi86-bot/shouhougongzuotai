@@ -133,6 +133,18 @@ def test_cancellation_kills_child_and_releases_gate(ops_dir, monkeypatch):
     asyncio.run(run())
 
 
+def test_assignments_split_multi_product_tasks():
+    """12-08 华信咨询：任务表一条任务写「有数BI,指标平台」，原来按整串精确匹配，这条任务整个漏掉。"""
+    rows = [{'customer_name': '华信咨询', 'assignee': '宋奔', 'product_type': '有数BI,指标平台'},
+            {'customer_name': '甲', 'assignee': '王', 'product_type': '有数BI、数开平台'},
+            {'customer_name': '乙', 'assignee': '李', 'product_type': '其他产品'}]
+    got, invalid = assignments.normalize(rows)
+    assert got == [{'team': 'bi', 'owner': '宋奔', 'customer': '华信咨询'}, {'team': 'bi', 'owner': '王', 'customer': '甲'},
+                   {'team': 'platform', 'owner': '王', 'customer': '甲'}]
+    assert invalid == 1
+    assert assignments.products(' 有数BI ，指标平台/NDH ') == ['有数BI', '指标平台', 'NDH']
+
+
 def test_fake_mysql_transaction_and_assignments(tmp_path, monkeypatch):
     class Cursor:
         def __init__(self): self.sql = []; self.count = 0
