@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息）、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -67,6 +67,11 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"ops/work-task-(types|stats)"),
     (_R, r"ops/governance(/\d+)?"),
     (_R, r"customer-envs/remark"),
+    # 平台缺陷、公共信息（旧系统的团队看板）：看、登记、编辑、追加客户案例、已读回执、通知运维组（旧系统站内提醒），挑关联记录
+    (_R, r"ops/team-board(/\d+|/sources|/source)?"),
+    ({"POST"}, r"ops/team-board"),
+    ({"PUT"}, r"ops/team-board/\d+"),
+    ({"POST"}, r"ops/team-board/\d+/(cases|read|notify)"),
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}

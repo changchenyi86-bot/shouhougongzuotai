@@ -61,6 +61,7 @@ function pageFromHash(): Page {
   if (location.hash === "#repurchase" || location.hash === "#renewal") return "运营看板";
   if (location.hash.startsWith("#tickets/")) return "工单";
   if (location.hash.startsWith("#team/")) return "团队设置";
+  if (location.hash.startsWith("#ed-tasks/")) return "ED运维任务";
   return PAGES.find((p) => HASH[p] && HASH[p] === location.hash) ?? "会话";
 }
 
@@ -150,10 +151,11 @@ export default function App() {
     return () => window.removeEventListener("hashchange", open);
   }, []);
 
-  // 刷新页面时停在原来的页面
+  // 刷新页面时停在原来的页面；带页签的页面（运营看板、ED运维任务）听地址变化，从左侧点进来回到第一个页签
   const setPage = useCallback((p: Page) => {
     setPageState(p);
     history.replaceState(null, "", HASH[p] || location.pathname + location.search);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
   }, []);
 
   const signedIn = (m: Staff) => {

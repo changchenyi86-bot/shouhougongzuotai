@@ -9,10 +9,11 @@
 .et-gap-top { margin-top: 12px !important; }
 .dt-link.et-inline { display: inline; margin-left: 8px; }
 
-/* 模块切换：旧系统右上角那组按钮，没搬的在旧系统打开 */
+/* 模块切换：旧系统右上角那组按钮，搬进来的在这里切换，没搬的在旧系统打开 */
 .et-hub { display: flex; flex-wrap: wrap; align-self: flex-start; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }
 .et-hub > * { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--radius-sm); color: var(--text-2); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: background .15s, color .15s; }
-.et-hub a:hover { background: var(--hover); color: var(--text); }
+.et-hub button { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.et-hub a:hover, .et-hub button:hover:not(.on) { background: var(--hover); color: var(--text); }
 .et-hub .on { background: var(--primary-bg); color: var(--on-accent); }
 .et-hub-out { color: var(--text-3); }
 
@@ -96,8 +97,8 @@
 .et-detail h4 { font-size: 13.5px; font-weight: 600; color: var(--text); }
 .et-detail a { color: var(--accent-text); }
 .et-detail-links { display: flex; flex-wrap: wrap; gap: 16px; }
-.et-detail-links a { color: var(--text); font-size: 13px; text-decoration: none; }
-.et-detail-links a:hover { color: var(--accent-text); text-decoration: underline; }
+.et-detail-links button { padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.et-detail-links button:hover { color: var(--accent-text); text-decoration: underline; }
 .et-box { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .et-box.amber { border-color: var(--dt-amber-line); background: var(--warn-soft); color: var(--warn); }
 .et-box.amber h4 { color: var(--warn); }

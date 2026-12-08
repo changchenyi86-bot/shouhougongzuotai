@@ -24,8 +24,8 @@ import {
   type WorkTaskLog,
   type WorkTaskType,
 } from "./api";
-import { GovernancePicker, UpgradeCompletionFields } from "./fields";
-import { PRIMARY_ACTIONS, governanceURL, improvementSourceLabel, improvementSourceURL, oldURL, type ActionKey, type RowAction } from "./logic";
+import { EdLink, GovernancePicker, UpgradeCompletionFields } from "./fields";
+import { PRIMARY_ACTIONS, governanceURL, improvementSourceLabel, improvementSourceURL, type ActionKey, type RowAction } from "./logic";
 
 /* ---------- 状态标签 ---------- */
 
@@ -157,6 +157,7 @@ export function TaskDetail({
   actions,
   busy,
   onAction,
+  onShare,
   onClose,
 }: {
   task: WorkTask;
@@ -167,6 +168,8 @@ export function TaskDetail({
   actions: RowAction[];
   busy: boolean;
   onAction: (k: ActionKey) => void;
+  /** 登记平台缺陷 / 分享到公共信息：带着这条任务去对应标签页打开登记表 */
+  onShare: (tab: "defects" | "information") => void;
   onClose: () => void;
 }) {
   const overdue = isOverdue(task);
@@ -193,12 +196,12 @@ export function TaskDetail({
       <div className="et-detail">
         {(!task.product_type || task.product_type === "ED平台") && (
           <div className="et-detail-links">
-            <a href={oldURL(`/ops/work-tasks?tab=defects&new=1&source_kind=task&source_id=${task.id}`)} target="_blank" rel="noreferrer">
+            <button type="button" onClick={() => onShare("defects")}>
               登记平台缺陷
-            </a>
-            <a href={oldURL(`/ops/work-tasks?tab=information&new=1&source_kind=task&source_id=${task.id}`)} target="_blank" rel="noreferrer">
+            </button>
+            <button type="button" onClick={() => onShare("information")}>
               分享到公共信息
-            </a>
+            </button>
           </div>
         )}
         {error && (
@@ -223,9 +226,9 @@ export function TaskDetail({
               关联来源：
               {m!.improvement_sources!.map((s, i) =>
                 improvementSourceURL(s) ? (
-                  <a key={i} className="et-src" href={improvementSourceURL(s)} target="_blank" rel="noreferrer">
+                  <EdLink key={i} className="et-src" path={improvementSourceURL(s)}>
                     {improvementSourceLabel(s)}
-                  </a>
+                  </EdLink>
                 ) : (
                   <span key={i} className="et-src">
                     {improvementSourceLabel(s)}

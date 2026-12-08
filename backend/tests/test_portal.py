@@ -162,6 +162,16 @@ def test_only_merged_parts(client, fake):
     for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement", "ops/work-task-types/upgrade", "ops/governance/4"):
         assert client.put(f"/api/portal/{path}", json={}).status_code == 404, path
     assert client.put("/api/portal/customer-envs/remark", json={}).status_code == 404
+    # 平台缺陷、公共信息：看、登记、编辑、追加案例、已读、通知运维组、挑关联记录；没有删除，别的路径不转
+    for path in ("ops/team-board", "ops/team-board/12", "ops/team-board/sources", "ops/team-board/source"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/team-board", "ops/team-board/12/cases", "ops/team-board/12/read", "ops/team-board/12/notify"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.put("/api/portal/ops/team-board/12", json={}).status_code == 200
+    assert client.delete("/api/portal/ops/team-board/12").status_code == 404
+    assert client.put("/api/portal/ops/team-board", json={}).status_code == 404
+    assert client.get("/api/portal/ops/team-board/12/cases").status_code == 404
+    assert client.post("/api/portal/ops/team-board/12/archive", json={}).status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404

@@ -1,5 +1,5 @@
 // ED运维任务（含「我的待办」）：版面、按钮、筛选、列表、弹窗都照旧系统「ED运维任务」页签，同事不用改习惯；颜色和字体走工作台
-// 旧系统同一页上的其他页签（团队分析、治理、故障与投诉、平台缺陷、公共信息）还没搬，先在旧系统打开
+// 旧系统同一页上的平台缺陷、公共信息也搬过来了（board/）；团队分析、治理、故障与投诉还没搬，先在旧系统打开
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -71,24 +71,41 @@ import {
 } from "./api";
 import { BlockDialog, CompleteDialog, DeleteDialog, StatusTag, TaskActions, TaskDetail, TransferDialog } from "./TaskDialogs";
 import { CUSTOMER_LIST, DailyReportModal, EditTaskModal, PlanBatchModal } from "./TaskForms";
+import BoardPanel from "./board/BoardPanel";
+import type { BoardKind } from "./board/api";
 import { buildTaskBody, defaultPlanCommon, emptyPlanRow, oldURL, readPref, rowActions, savePref, taskToForm, type ActionKey, type PlanCommon, type PlanRow, type TaskFormValues } from "./logic";
 import "../portal.css";
 import "../duty/duty.css";
 import "../changes/changes.css";
 import "./edtasks.css";
+import "./board/board.css";
 
-/** 旧系统这一页的其他页签：还没搬进工作台，点了在旧系统打开 */
-const OTHER_TABS: [string, string, typeof Bug][] = [
-  ["运维团队分析", "team", BarChart3],
-  ["运维治理", "governance", ShieldCheck],
-  ["故障与投诉", "incidents", Activity],
-  ["平台缺陷", "defects", Bug],
-  ["公共信息", "information", BookOpen],
+/** 旧系统这一页的页签，顺序照旧系统；还没搬进工作台的点了在旧系统打开 */
+type HubTab = "tasks" | "defects" | "information";
+const HUB_TABS: { label: string; tab: string; icon: typeof Bug; here: boolean }[] = [
+  { label: "ED运维任务", tab: "tasks", icon: ClipboardList, here: true },
+  { label: "运维团队分析", tab: "team", icon: BarChart3, here: false },
+  { label: "运维治理", tab: "governance", icon: ShieldCheck, here: false },
+  { label: "故障与投诉", tab: "incidents", icon: Activity, here: false },
+  { label: "平台缺陷", tab: "defects", icon: Bug, here: true },
+  { label: "公共信息", tab: "information", icon: BookOpen, here: true },
 ];
+/** 地址：#ed-tasks、#ed-tasks/task/5（打开任务 5）、#ed-tasks/defects、#ed-tasks/defects/12（打开第 12 条）、#ed-tasks/information/3 */
+function readHash(): { tab: HubTab; id: number } {
+  const m = location.hash.match(/^#ed-tasks\/(task|defects|information)(?:\/(\d+))?$/);
+  if (!m) return { tab: "tasks", id: 0 };
+  return { tab: m[1] === "task" ? "tasks" : (m[1] as HubTab), id: Number(m[2] || 0) };
+}
+const hashOf = (tab: HubTab, id: number) => (tab === "tasks" ? (id ? `#ed-tasks/task/${id}` : "#ed-tasks") : `#ed-tasks/${tab}${id ? `/${id}` : ""}`);
+/** 带着来源记录去平台缺陷 / 公共信息打开登记表 */
+type Share = { tab: "defects" | "information"; kind: string; id: number };
+const tabOfKind = (kind: BoardKind): HubTab => (kind === "defect" ? "defects" : "information");
 
 export default function EdTasksPage({ notify }: { notify: (text: string) => void }) {
   const [me, setMe] = useState<PortalUser | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
+  const [view, setView] = useState(readHash);
+  const [share, setShare] = useState<Share | null>(null);
   const loadMe = useCallback(() => {
     setGateError(null);
     fetchPortalMe(true)
@@ -96,23 +113,72 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
       .catch((e: Error) => setGateError(e.message));
   }, []);
   useEffect(loadMe, [loadMe]);
+  useEffect(() => {
+    const sync = () => setView(readHash());
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+  const go = useCallback((tab: HubTab, id = 0) => {
+    setView({ tab, id });
+    history.replaceState(null, "", hashOf(tab, id));
+  }, []);
+  const openRecord = useCallback((kind: BoardKind, id: number) => go(tabOfKind(kind), id), [go]);
+  const startShare = useCallback(
+    (next: Share) => {
+      setShare(next);
+      go(next.tab);
+    },
+    [go],
+  );
+  const shareToInfo = useCallback((id: number) => startShare({ tab: "information", kind: "defect", id }), [startShare]);
+  const closeTask = useCallback(() => go("tasks"), [go]);
+  const shareDone = useCallback(() => setShare(null), []);
   if (!me) return <PortalGate what="ED运维任务" oldPath="/ops/work-tasks" error={gateError} onRetry={loadMe} />;
   return (
     <div className="dt-page et-page">
       <div className="et-hub" role="navigation" aria-label="ED运维模块">
-        <span className="on" aria-current="page">
-          <ClipboardList size={15} aria-hidden="true" />
-          ED运维任务
-        </span>
-        {OTHER_TABS.map(([label, tab, Icon]) => (
-          <a key={tab} href={oldURL(`/ops/work-tasks?tab=${tab}`)} target="_blank" rel="noreferrer" title="还没搬进工作台，在旧系统打开">
-            <Icon size={15} aria-hidden="true" />
-            {label}
-            <ArrowUpRight size={12} className="et-hub-out" aria-hidden="true" />
-          </a>
-        ))}
+        {HUB_TABS.map(({ label, tab, icon: Icon, here }) =>
+          here ? (
+            <button
+              key={tab}
+              type="button"
+              className={view.tab === tab ? "on" : ""}
+              aria-current={view.tab === tab ? "page" : undefined}
+              onClick={() => go(tab as HubTab)}
+            >
+              <Icon size={15} aria-hidden="true" />
+              {label}
+            </button>
+          ) : (
+            <a key={tab} href={oldURL(`/ops/work-tasks?tab=${tab}`)} target="_blank" rel="noreferrer" title="还没搬进工作台，在旧系统打开">
+              <Icon size={15} aria-hidden="true" />
+              {label}
+              <ArrowUpRight size={12} className="et-hub-out" aria-hidden="true" />
+            </a>
+          ),
+        )}
       </div>
-      <TasksPanel me={me} notify={notify} />
+      {view.tab === "tasks" ? (
+        <TasksPanel
+          me={me}
+          notify={notify}
+          openId={view.id}
+          onCloseOpened={closeTask}
+          onShare={(tab, id) => startShare({ tab, kind: "task", id })}
+        />
+      ) : (
+        <BoardPanel
+          key={view.tab}
+          kind={view.tab === "defects" ? "defect" : "info"}
+          me={me}
+          notify={notify}
+          openId={view.id}
+          share={share?.tab === view.tab ? share : null}
+          onOpenRecord={openRecord}
+          onShareToInfo={shareToInfo}
+          onShareDone={shareDone}
+        />
+      )}
     </div>
   );
 }
@@ -131,7 +197,20 @@ const SORT_OPTIONS: [string, string][] = [
   ["due_at:desc", "截止时间：最晚优先"],
 ];
 
-function TasksPanel({ me, notify }: { me: PortalUser; notify: (t: string) => void }) {
+function TasksPanel({
+  me,
+  notify,
+  openId,
+  onCloseOpened,
+  onShare,
+}: {
+  me: PortalUser;
+  notify: (t: string) => void;
+  /** 地址里带的任务号：打开它的详情，关掉后地址回到 #ed-tasks */
+  openId: number;
+  onCloseOpened: () => void;
+  onShare: (tab: "defects" | "information", taskId: number) => void;
+}) {
   const uid = me.id;
   const viewKey = `ed-work-task-view:${uid}`,
     columnsKey = `ed-work-task-columns:${uid}`,
@@ -281,6 +360,7 @@ function TasksPanel({ me, notify }: { me: PortalUser; notify: (t: string) => voi
   const closeDetail = () => {
     detailSeq.current++;
     setDetail(null);
+    if (location.hash.startsWith("#ed-tasks/task/")) onCloseOpened();
   };
   const openDetail = async (task: WorkTask) => {
     const id = ++detailSeq.current;
@@ -299,6 +379,25 @@ function TasksPanel({ me, notify }: { me: PortalUser; notify: (t: string) => voi
       if (id === detailSeq.current) setLogsLoading(false);
     }
   };
+
+  // 地址里带了任务号（从关联记录、跟进任务点过来）：打开这条任务的详情
+  useEffect(() => {
+    if (!openId) return;
+    let stop = false;
+    fetchTask(openId)
+      .then((t) => {
+        if (!stop && t?.id) void openDetail(t);
+      })
+      .catch((e: Error) => {
+        if (stop) return;
+        notify(e.message || `任务 #${openId} 打不开`);
+        onCloseOpened();
+      });
+    return () => {
+      stop = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId]);
 
   /** 跑一个改动：成功后刷新列表和指标；任务状态被别人改了（409）也刷新 */
   const run = async (fn: () => Promise<unknown>, done: string) => {
@@ -728,6 +827,10 @@ function TasksPanel({ me, notify }: { me: PortalUser; notify: (t: string) => voi
           actions={actionsOf(detail)}
           busy={busy || logsLoading}
           onAction={(k) => onAction(detail, k)}
+          onShare={(tab) => {
+            closeDetail();
+            onShare(tab, detail.id);
+          }}
           onClose={closeDetail}
         />
       )}

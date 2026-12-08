@@ -460,3 +460,40 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
   log(t.id, action, me.name, action === "block" ? d.reason : action === "complete" ? d.outcome_note : "");
   return ok(clone(t));
 }
+
+/** 平台缺陷、公共信息「关联已有记录」挑选用：运维任务、运维治理的简要信息（字段同旧系统 /ops/team-board/sources） */
+export function edBoardSources(kind: string, q: string): Row[] {
+  seed();
+  const s = q.trim();
+  if (kind === "task")
+    return [...tasks]
+      .sort((a, b) => b.id - a.id)
+      .filter((t) => !s || t.title.includes(s) || t.customer_name.includes(s))
+      .slice(0, 20)
+      .map((t) => ({
+        suggested_category: "solution",
+        suggested_status: "evolving",
+        kind: "task",
+        id: t.id,
+        title: t.title,
+        customer: t.customer_name,
+        environment: t.environment,
+        version: t.type_fields?.target_version || "",
+        document_url: t.outcome_url || "",
+        url: `/ops/work-tasks?task_id=${t.id}`,
+      }));
+  if (kind === "governance")
+    return GOVERNANCE.filter((g) => !s || g.title.includes(s)).map((g) => ({
+      suggested_category: "procedure",
+      suggested_status: "evolving",
+      kind: "governance",
+      id: g.id,
+      title: g.title,
+      customer: "",
+      environment: "",
+      version: "",
+      document_url: "",
+      url: `/ops/work-tasks?tab=governance&governance_id=${g.id}`,
+    }));
+  return [];
+}

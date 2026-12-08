@@ -2,6 +2,7 @@ import { MockHttpError } from "./httpError";
 import { handleDuty } from "./dutyMock";
 import { handleChanges } from "./changeMock";
 import { handleEdTasks } from "./edMock";
+import { handleBoard } from "./boardMock";
 type Row = Record<string, any>;
 type Me = {
   name: string;
@@ -1889,9 +1890,10 @@ export function handlePortal(path: string, query: URLSearchParams, method: strin
   if (path.startsWith("ops/changes") || path === "ops/change-schedule") {
     return handleChanges(path, query, method, data, { name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user" });
   }
-  if (path.startsWith("ops/work-task") || path.startsWith("ops/governance") || path === "ops/ed-versions/environments" || path === "customer-envs/remark") {
+  if (path.startsWith("ops/work-task") || path.startsWith("ops/governance") || path.startsWith("ops/team-board") || path === "ops/ed-versions/environments" || path === "customer-envs/remark") {
     const id = people.findIndex((p) => p[1] === me.username) + 1;
-    return handleEdTasks(path, query, method, data, { id, name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user", org_group: "技术支持组" });
+    const edMe = { id, name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user", org_group: "技术支持组" };
+    return path.startsWith("ops/team-board") ? handleBoard(path, query, method, data, edMe) : handleEdTasks(path, query, method, data, edMe);
   }
   if (path === "auth/me" || path === "users" || path.startsWith("ops/tasks")) {
     return handleTasks(path, query, method, data, me);

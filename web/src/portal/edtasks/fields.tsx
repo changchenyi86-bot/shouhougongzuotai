@@ -1,6 +1,6 @@
 // ED运维任务表单里共用的几块：具体环境、版本、类型专属字段、关联运维治理、客户备注提醒、升级执行结果。逻辑照旧系统
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Info } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Info } from "lucide-react";
 import {
   fetchCustomerRemark,
   fetchEnvironments,
@@ -14,9 +14,26 @@ import {
   type TypeFieldSpec,
   type WorkTask,
 } from "./api";
-import { GOVERNANCE_STATUS, bindEnvironment, governanceURL, toDatetimeLocal, unbind, versionsURL, type VersionsState } from "./logic";
+import { GOVERNANCE_STATUS, bindEnvironment, edLink, governanceURL, toDatetimeLocal, unbind, versionsURL, type VersionsState } from "./logic";
 
 /* ---------- 取数 ---------- */
+
+/** 旧系统 ED 页面的链接：已搬进工作台的在本页打开，没搬的新开旧系统（arrow 时带个出站箭头） */
+export function EdLink({ path, className, arrow = false, children }: { path: string; className?: string; arrow?: boolean; children: ReactNode }) {
+  const { href, here } = edLink(path);
+  if (here)
+    return (
+      <a className={className} href={href}>
+        {children}
+      </a>
+    );
+  return (
+    <a className={className} href={href} target="_blank" rel="noreferrer">
+      {children}
+      {arrow && <ArrowUpRight size={12} aria-hidden="true" />}
+    </a>
+  );
+}
 
 export function useVersions(active: boolean): VersionsState & { reload: () => void } {
   const [items, setItems] = useState<EDVersion[]>([]);

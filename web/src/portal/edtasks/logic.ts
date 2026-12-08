@@ -49,10 +49,23 @@ export function improvementSourceLabel(s: ImprovementSource) {
   return s.issue || "未设置来源";
 }
 export function improvementSourceURL(s: ImprovementSource) {
-  if (s.retrospective_id) return oldURL(`/ops/work-tasks?tab=incidents&record=retro&retro_id=${s.retrospective_id}`);
-  if (s.incident_id) return oldURL(`/ops/work-tasks?tab=incidents&incident_id=${s.incident_id}`);
-  if (s.task_id) return oldURL(`/ops/work-tasks?task_id=${s.task_id}`);
+  if (s.retrospective_id) return `/ops/work-tasks?tab=incidents&record=retro&retro_id=${s.retrospective_id}`;
+  if (s.incident_id) return `/ops/work-tasks?tab=incidents&incident_id=${s.incident_id}`;
+  if (s.task_id) return `/ops/work-tasks?task_id=${s.task_id}`;
   return "";
+}
+
+/** 旧系统 ED 页面的地址（来源记录、关联记录等）：已搬进工作台的换成工作台里的地址，在本页打开；其余去旧系统 */
+const MOVED: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/^\/ops\/work-tasks\?task_id=(\d+)$/, (m) => `#ed-tasks/task/${m[1]}`],
+  [/^\/ops\/work-tasks\?tab=(defects|information)&entry_id=(\d+)/, (m) => `#ed-tasks/${m[1]}/${m[2]}`],
+];
+export function edLink(path: string): { href: string; here: boolean } {
+  for (const [re, to] of MOVED) {
+    const m = path.match(re);
+    if (m) return { href: to(m), here: true };
+  }
+  return { href: oldURL(path), here: false };
 }
 export const GOVERNANCE_STATUS: Record<string, string> = {
   not_started: "未开始",
