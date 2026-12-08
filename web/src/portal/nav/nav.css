@@ -1,0 +1,116 @@
+/* ============ 内部导航（沿用工作台设计变量，简洁和渐变两套风格都能用） ============ */
+.nv-page { padding: 0; }
+.nv-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); flex: none; }
+.nv-bar input.group-search { margin: 0; width: 240px; flex: none; }
+.nv-cats { flex: 1; min-width: 0; flex-wrap: wrap; margin: 0; }
+.nv-cats button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.nv-cats .muted { margin-left: 0; }
+.nv-admin { display: flex; gap: 8px; margin-left: auto; }
+.nv-admin .tk-btn { height: 32px; }
+.tk-btn.nv-on { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+
+.nv-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 16px 20px; }
+.nv-sec { margin-top: 16px; }
+.nv-sec h3 { display: flex; gap: 8px; align-items: baseline; margin: 0 0 10px; font-size: 13.5px; font-weight: 600; }
+.nv-sec h3 .muted { font-weight: 400; font-size: 12px; color: var(--text-3); }
+.nv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 12px; }
+
+.nv-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.nv-card:hover { border-color: var(--ai-border); box-shadow: var(--shadow); }
+.nv-card.off { opacity: .62; }
+.nv-cover { position: absolute; inset: 0; z-index: 1; border: 0; padding: 0; background: transparent; cursor: pointer; border-radius: inherit; }
+.nv-cover:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.nv-shot { position: relative; aspect-ratio: 2.6 / 1; background: var(--sunken); border-bottom: 1px solid var(--border); overflow: hidden; }
+.nv-shot img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; transition: transform .3s; }
+.nv-card:hover .nv-shot img { transform: scale(1.02); }
+.nv-ph { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; color: var(--nv-c); background: var(--nv-bg); }
+.nv-ph span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-3); }
+.nv-off { position: absolute; top: 8px; left: 8px; padding: 1px 7px; border-radius: 5px; font-size: 11.5px; background: var(--panel); border: 1px solid var(--warn); color: var(--warn); }
+
+.nv-body { display: flex; gap: 10px; align-items: flex-start; padding: 10px 10px 12px 12px; }
+.nv-ico { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; color: var(--nv-c); background: var(--nv-bg); }
+.nv-text { flex: 1; min-width: 0; }
+.nv-text b { display: block; font-size: 14px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nv-text p { margin: 2px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 1.5em; }
+.nv-tools { position: relative; z-index: 2; display: flex; gap: 2px; flex: none; }
+.nv-icon-btn {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.nv-icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.nv-icon-btn:disabled { opacity: .3; cursor: default; }
+.nv-star.on, .nv-star.on:hover:not(:disabled) { color: #e5a00d; }
+.nv-star.on svg { fill: currentColor; }
+
+/* 按类型上色：浅底色 + 线条图标 */
+.nv-card { --nv-c: #4b5563; --nv-bg: rgba(75, 85, 99, .08); }
+.nv-card.t-system { --nv-c: #2f6fe0; --nv-bg: rgba(47, 111, 224, .09); }
+.nv-card.t-knowledge { --nv-c: #0f8a5f; --nv-bg: rgba(15, 138, 95, .09); }
+.nv-card.t-demo { --nv-c: #7a4fd6; --nv-bg: rgba(122, 79, 214, .09); }
+.nv-card.t-form { --nv-c: #b7791f; --nv-bg: rgba(183, 121, 31, .1); }
+.nv-card.t-document { --nv-c: #0e7f86; --nv-bg: rgba(14, 127, 134, .09); }
+.nv-card.t-tool { --nv-c: #4c56d8; --nv-bg: rgba(76, 86, 216, .09); }
+
+.nv-none { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 48px; }
+.nv-none p { margin: 0; }
+
+/* 新增、修改入口 */
+.nv-form { grid-template-columns: 1fr 1fr 150px; }
+.nv-form textarea { padding: 8px 10px; font: inherit; font-size: 13.5px; line-height: 1.6; resize: vertical; color: var(--text); }
+.nv-shot-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-2); }
+.nv-drop {
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px !important;
+  padding: 18px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  text-align: center;
+  cursor: pointer;
+}
+.nv-drop:hover { border-color: var(--accent); }
+.nv-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.nv-drop b { font-size: 13px; font-weight: 500; color: var(--text); }
+.nv-drop span { font-size: 12px; color: var(--text-3); }
+.nv-shot-preview { position: relative; width: 100%; max-width: 420px; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--sunken); }
+.nv-shot-preview img { display: block; width: 100%; aspect-ratio: 2.6 / 1; object-fit: cover; object-position: top; }
+.nv-shot-preview .tk-btn { position: absolute; top: 8px; right: 8px; }
+.dialog-actions .nv-del { margin-right: auto; color: var(--danger) !important; }
+
+@media (max-width: 900px) {
+  .nv-bar input.group-search { width: 100%; }
+  .nv-admin { margin-left: 0; }
+  .nv-scroll { padding: 4px 12px 16px; }
+  .nv-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .nv-form { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 520px) {
+  .nv-grid { grid-template-columns: 1fr; }
+  /* 手机上一列，没截图的就不占那块地方 */
+  .nv-shot.ph:not(:has(.nv-off)) { display: none; }
+}

@@ -10,6 +10,8 @@ const PLAIN: Record<string, string> = {
   "audit comment required": "请填写说明",
   forbidden: "你在旧系统里没有这个权限",
   "invalid body": "提交的内容格式不对",
+  "invalid params": "填写的内容不完整",
+  "url must start with http(s)://": "网址要以 http:// 或 https:// 开头",
   "invalid id": "编号不对",
   "Not Found": "这个功能还没搬进工作台",
 };
@@ -26,7 +28,8 @@ export class PortalError extends Error {
 export async function portal<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/portal/${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    // 传文件时让浏览器自己写 multipart 的 Content-Type
+    headers: init?.body instanceof FormData ? init.headers : { "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
   let body: { data?: unknown; error?: unknown; detail?: unknown } | null = null;
   try {

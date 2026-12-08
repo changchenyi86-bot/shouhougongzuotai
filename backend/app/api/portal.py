@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -36,6 +36,13 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_W, r"customers/(tags|project-tags-related)(/\d+)?"),
     (_R, r"customers/maintenance-dynamics/codes"),
     ({"POST"}, r"issues/search(-feedback)?"),  # 工单页的「EP 历史」：检索和结果反馈
+    # 内部导航：大家看和收藏；旧系统管理员增删改、排序、传页面截图
+    (_R, r"nav-links(/favorites|/\d+/preview)?"),
+    ({"PUT", "DELETE"}, r"nav-links/\d+/favorite"),
+    ({"GET", "POST"}, r"admin/nav-links"),
+    ({"PUT", "DELETE"}, r"admin/nav-links/\d+"),
+    ({"POST"}, r"admin/nav-links/reorder"),
+    ({"POST", "DELETE"}, r"admin/nav-links/\d+/preview"),
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}

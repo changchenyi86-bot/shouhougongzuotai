@@ -1792,9 +1792,84 @@ function handleIssues(path: string, method: string, data: Row): unknown {
     took_ms: 12, items: hits.slice(offset, offset + size),
   });
 }
-export function handlePortal(path: string, query: URLSearchParams, method: string, data: Record<string, unknown>, me: Me): unknown {
+// 内部导航的虚构入口：[分类, 名称, 网址, 用途, 类型]
+const NAV_SEEDS: [string, string, string, string, string][] = [
+  ["DEMO环境", "有数BI 演示环境", "https://bi-demo.example.com", "给客户演示报表、大屏和自助分析，账号找售前要", "demo"],
+  ["DEMO环境", "数开平台演示环境", "https://dev-demo.example.com", "演示离线开发、调度、数据地图", "demo"],
+  ["DEMO环境", "指标平台演示环境", "https://metric-demo.example.com", "演示指标定义、口径管理和指标看板", "demo"],
+  ["FAQ平台", "售后 FAQ", "https://faq.example.com", "常见问题的标准答复，回客户前先搜一下", "knowledge"],
+  ["FAQ平台", "产品手册", "https://docs.example.com/manual", "各产品各版本的用户手册和部署手册", "knowledge"],
+  ["工单系统", "EP 工单", "https://ep.example.com", "提研发工单、看处理进度", "system"],
+  ["工单系统", "客户反馈表", "https://form.example.com/feedback", "客户的需求和建议先登记在这里", "form"],
+  ["售后部门文档", "值班手册", "https://wiki.example.com/duty", "值班要看的群、要回的告警、升级流程", "document"],
+  ["售后部门文档", "版本发布记录", "https://wiki.example.com/release", "每个版本修了什么、有哪些已知问题", "document"],
+  ["新员工入职指引", "新人第一周", "https://wiki.example.com/onboarding", "账号开通、环境准备、要读的资料", "document"],
+  ["AI智能体", "日志分析助手", "https://agent.example.com/log", "贴一段报错日志，帮你找可能的原因", "tool"],
+];
+const navLinks: Row[] = NAV_SEEDS.map(([category, name, url, description, resource_type], i) => ({
+  id: i + 1, name, url, category, description, resource_type, is_active: true,
+  order: NAV_SEEDS.slice(0, i).filter((x) => x[0] === category).length + 1,
+  created_at: day(-90), updated_at: day(-30), updated_by: "admin@example.com",
+}));
+navLinks.push({ id: 99, name: "旧版知识库", url: "https://old-kb.example.com", category: "FAQ平台", description: "已迁到售后 FAQ，留着查老资料", resource_type: "knowledge", is_active: false, order: 9, created_at: day(-400), updated_at: day(-60), updated_by: "admin@example.com" });
+const navFavs = new Set<number>([4, 8]);
+const navSorted = () => [...navLinks].sort((a, b) => String(a.category).localeCompare(String(b.category), "zh-CN") || a.order - b.order || a.id - b.id);
+function handleNav(path: string, method: string, data: Row, me: Me, raw: unknown): unknown {
+  const isGet = method === "GET";
+  if (path === "nav-links" && isGet) return ok(clone(navSorted().filter((l) => l.is_active)));
+  if (path === "nav-links/favorites" && isGet) return ok([...navFavs]);
+  const fm = path.match(/^nav-links\/(\d+)\/favorite$/);
+  if (fm) {
+    if (method === "PUT") navFavs.add(Number(fm[1]));
+    else navFavs.delete(Number(fm[1]));
+    return ok({ ok: true });
+  }
+  if (!path.startsWith("admin/")) throw new MockHttpError(404, "Not Found");
+  if (me.role !== "admin") throw new MockHttpError(403, "forbidden");
+  if (path === "admin/nav-links" && isGet) return ok(clone(navSorted()));
+  if (path === "admin/nav-links" && method === "POST") {
+    const l = { ...data, id: next(), order: navLinks.filter((x) => x.category === data.category).length + 1, created_at: now(), updated_at: now(), updated_by: me.email };
+    navLinks.push(l);
+    return ok(clone(l));
+  }
+  if (path === "admin/nav-links/reorder") {
+    for (const it of (data.items as Row[]) ?? []) {
+      const l = navLinks.find((x) => x.id === it.id);
+      if (l) l.order = it.order;
+    }
+    return ok("ok");
+  }
+  const m = path.match(/^admin\/nav-links\/(\d+)(\/preview)?$/);
+  const l = m && navLinks.find((x) => x.id === Number(m[1]));
+  if (!m || !l) throw new MockHttpError(404, "not found");
+  if (m[2] && method === "POST") {
+    // 演示里截图不上传，直接用浏览器里的临时地址显示
+    const f = raw instanceof FormData ? raw.get("file") : null;
+    if (f instanceof Blob) l.preview_url = URL.createObjectURL(f);
+    return ok(clone(l));
+  }
+  if (m[2] && method === "DELETE") {
+    delete l.preview_url;
+    return ok({ ok: true });
+  }
+  if (method === "PUT") {
+    if (data.url !== l.url) delete l.preview_url;
+    Object.assign(l, data, { updated_at: now(), updated_by: me.email });
+    return ok(clone(l));
+  }
+  if (method === "DELETE") {
+    navLinks.splice(navLinks.indexOf(l), 1);
+    navFavs.delete(l.id);
+    return ok("ok");
+  }
+  throw new MockHttpError(404, "Not Found");
+}
+export function handlePortal(path: string, query: URLSearchParams, method: string, data: Record<string, unknown>, me: Me, raw?: unknown): unknown {
   if (path.startsWith("issues/")) {
     return handleIssues(path, method, data);
+  }
+  if (path.startsWith("nav-links") || path.startsWith("admin/nav-links")) {
+    return handleNav(path, method, data, me, raw);
   }
   if (path === "auth/me" || path === "users" || path.startsWith("ops/tasks")) {
     return handleTasks(path, query, method, data, me);

@@ -110,6 +110,17 @@ def test_only_merged_parts(client, fake):
     assert client.put("/api/portal/customers/project-tags-related/4", json={}).status_code == 200
     assert client.post("/api/portal/issues/search", json={"query": "权限"}).status_code == 200
     assert client.post("/api/portal/issues/search-feedback", json={}).status_code == 200
+    # 内部导航：看、收藏、管理员维护；旧系统别的管理接口照样不转
+    for path in ("nav-links", "nav-links/favorites", "nav-links/3/preview", "admin/nav-links"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    assert client.put("/api/portal/nav-links/3/favorite").status_code == 200
+    assert client.delete("/api/portal/nav-links/3/favorite").status_code == 200
+    assert client.post("/api/portal/admin/nav-links", json={}).status_code == 200
+    assert client.put("/api/portal/admin/nav-links/3", json={}).status_code == 200
+    assert client.post("/api/portal/admin/nav-links/reorder", json={}).status_code == 200
+    assert client.post("/api/portal/admin/nav-links/3/preview", content=b"x").status_code == 200
+    assert client.get("/api/portal/admin/nav-links/3").status_code == 404
+    assert client.get("/api/portal/admin/settings").status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404

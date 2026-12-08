@@ -16,6 +16,7 @@ import { fetchTicketSummary } from "./tickets/api";
 import OpsHub from "./ops/OpsHub";
 import TasksPage from "./portal/tasks/TasksPage";
 import CustomersPage from "./portal/customers/CustomersPage";
+import NavPage from "./portal/nav/NavPage";
 import { fetchTaskBadge } from "./portal/tasks/api";
 import { PortalError } from "./portal/api";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
@@ -32,6 +33,7 @@ const ICONS: Record<string, string> = {
   采纳统计: "M4 19h16M7 16v-4M12 16V8M17 16v-6",
   评测: "M9 4h6M10 4v5.5L5.2 17.4A1.7 1.7 0 0 0 6.7 20h10.6a1.7 1.7 0 0 0 1.5-2.6L14 9.5V4M7.5 14h9",
   积分排名: "M5 20V11M12 20V5M19 20v-6",
+  内部导航: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM15.5 8.5l-2 5-5 2 2-5z",
   运营看板: "M4 4v16h16M8 15l3.5-4 3 2.5L20 7",
   模型用量: "M4 16a8 8 0 1 1 16 0M12 16l3.5-4.5M3 20h18",
   收起: "M15 6l-6 6 6 6",
@@ -40,12 +42,12 @@ const ICONS: Record<string, string> = {
     "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35M15.5 4.6a3 3 0 0 1 0 5.8",
 };
 
-type Page = "会话" | "工单" | "售后任务" | "客户资料" | "知识库" | "采纳统计" | "评测" | "运营看板" | "模型用量" | "团队设置";
-const PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "知识库", "采纳统计", "评测", "运营看板", "模型用量", "团队设置"];
-const MAIN_PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "知识库", "采纳统计", "评测"];
+type Page = "会话" | "工单" | "售后任务" | "客户资料" | "知识库" | "采纳统计" | "评测" | "内部导航" | "运营看板" | "模型用量" | "团队设置";
+const PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "知识库", "采纳统计", "评测", "内部导航", "运营看板", "模型用量", "团队设置"];
+const MAIN_PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "知识库", "采纳统计", "评测", "内部导航"];
 const ADMIN_PAGES: Page[] = ["运营看板", "模型用量", "团队设置"];
 const SOON = ["积分排名"];
-const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
+const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
 
 function pageFromHash(): Page {
   if (location.hash === "#repurchase" || location.hash === "#renewal") return "运营看板";
@@ -395,6 +397,7 @@ export default function App() {
         )}
         {current === "售后任务" && <TasksPage notify={notify} onChanged={loadTaskBadge} />}
         {current === "客户资料" && <CustomersPage notify={notify} />}
+        {current === "内部导航" && <NavPage notify={notify} />}
         {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}
         {current === "评测" && <EvalPage me={me} notify={notify} />}
