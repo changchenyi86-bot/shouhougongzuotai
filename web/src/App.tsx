@@ -11,6 +11,7 @@ import TeamSettings from "./TeamSettings";
 import UsagePage from "./UsagePage";
 import TicketsPage from "./tickets/TicketsPage";
 import { useVisibleInterval } from "./visible";
+import { reloadToNewVersion, useNewVersion } from "./newVersion";
 import { fetchTicketSummary } from "./tickets/api";
 import OpsHub from "./ops/OpsHub";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
@@ -110,6 +111,7 @@ export default function App() {
   // 发送电脑上的企业微信要扫码：管理员、这个号的手机持有人点顶部的提示（或泡泡里的 #team/scan/<电脑> 链接）直接看二维码
   const [scanFor, setScanFor] = useState<string | null>(scanFromHash);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
+  const newVersion = useNewVersion(); // 上线了新版网页：后台标签页自己刷新，看着的页面顶部提示
 
   const notify = useCallback((text: string) => {
     setToast(text);
@@ -376,6 +378,11 @@ export default function App() {
       </main>
       {scanFor && <ScanDialog agentId={scanFor} notify={notify} onClose={closeScan} canView={mayScan} />}
       {toast && <div className="toast">{toast}</div>}
+      {newVersion && (
+        <button className="new-version" onClick={() => reloadToNewVersion()}>
+          工作台有新版本，<b>点这里刷新</b>
+        </button>
+      )}
     </div>
   );
 }

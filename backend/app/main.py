@@ -239,7 +239,8 @@ async def _auto_colleagues() -> None:
 
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
-    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor", "app.cards_sync"):
+    for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor", "app.cards_sync",
+                 "app.gc_watch"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -359,6 +360,7 @@ app.include_router(repurchase.router)
 app.include_router(renewals_api.router)
 app.include_router(popo_relay.router)
 app.include_router(internal_ops.router)
+app.include_router(internal_ops.debug)
 app.include_router(sending.agent_router)
 app.include_router(ep.router)
 app.include_router(monitor_api.router)
