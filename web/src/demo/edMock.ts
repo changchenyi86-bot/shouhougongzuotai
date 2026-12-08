@@ -461,15 +461,15 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
   return ok(clone(t));
 }
 
-/** 平台缺陷、公共信息「关联已有记录」挑选用：运维任务、运维治理的简要信息（字段同旧系统 /ops/team-board/sources） */
-export function edBoardSources(kind: string, q: string): Row[] {
+/** 平台缺陷、公共信息「关联已有记录」挑选用：运维任务、运维治理的简要信息（字段同旧系统 /ops/team-board/sources）。挑选列表最多 20 条；limit 传 Infinity 时在全部里按编号找（打开某条来源记录用） */
+export function edBoardSources(kind: string, q: string, limit = 20): Row[] {
   seed();
   const s = q.trim();
   if (kind === "task")
     return [...tasks]
       .sort((a, b) => b.id - a.id)
       .filter((t) => !s || t.title.includes(s) || t.customer_name.includes(s))
-      .slice(0, 20)
+      .slice(0, limit)
       .map((t) => ({
         suggested_category: "solution",
         suggested_status: "evolving",

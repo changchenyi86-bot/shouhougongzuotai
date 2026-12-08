@@ -202,7 +202,7 @@ function source(kind: string, id: number): Row {
     const r = records.find((x) => x.id === id && x.kind === "defect") ?? fail(404, "关联记录不存在，请刷新");
     return { suggested_category: "solution", suggested_status: "evolving", kind, id, title: r.title, customer: "", environment: "", version: r.versions[0] || "", document_url: r.document_url, url: `/ops/work-tasks?tab=defects&entry_id=${id}` };
   }
-  const hit = edBoardSources(kind, "").find((s) => s.id === id) ?? INCIDENTS.find((s) => s.id === id && kind === "incident");
+  const hit = edBoardSources(kind, "", Infinity).find((s) => s.id === id) ?? INCIDENTS.find((s) => s.id === id && kind === "incident");
   return hit ?? fail(404, "关联记录不存在，请刷新");
 }
 const INCIDENTS: Row[] = [
