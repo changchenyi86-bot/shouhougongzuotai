@@ -335,6 +335,26 @@ def _task(name, product, role, who, status="in_progress", stage="非售前", due
             "customer_stage": stage, "due_at": datetime.fromisoformat(due)}
 
 
+def test_task_alias_not_merged_when_both_are_customers():
+    """12-08 华信咨询：售后系统把浙通服的群也绑成「华信咨询」，任务表把那个群对到浙通服。
+    华信咨询自己在任务表里有任务，是两家客户：浙通服的人不能算到华信咨询头上。"""
+    src = {"bind": [{"chat_id": "wrHx", "group_id": "", "simple_name": "华信咨询"},
+                    {"chat_id": "wrZt", "group_id": "", "simple_name": "华信咨询"},
+                    {"chat_id": "wrDing", "group_id": "", "simple_name": "某金科-丁方银行"},
+                    {"chat_id": "wrA", "group_id": "", "simple_name": "甲方"},
+                    {"chat_id": "wrB", "group_id": "", "simple_name": "乙方"}],
+           "tasks": [{"chat_id": "wrHx", "customer_name": "华信咨询"}, {"chat_id": "wrZt", "customer_name": "浙通服"},
+                     {"chat_id": "wrDing", "customer_name": "丁方银行"},
+                     {"chat_id": "wrA", "customer_name": "丙方"}, {"chat_id": "wrB", "customer_name": "丙方"}],
+           "service_tasks": [_task("华信咨询", "数开平台", "运维", "李凌威"), _task("浙通服", "有数BI", "技术支持", "姜瑜"),
+                             _task("丁方银行", "有数BI", "技术支持", "姜瑜"), _task("丙方", "有数BI", "技术支持", "宋奔")]}
+    # 丁方银行：售后系统简称在任务表里没有任务，照旧合并；丙方对到甲方、乙方两个简称，拿不准不合并
+    assert customers._task_aliases(src) == {"丁方银行": "某金科-丁方银行"}
+    data = customers._task_data(src, customers._task_aliases(src))
+    assert data["华信咨询"]["people"] == {"数据中台": {"tech": [], "ops": ["李凌威"]}}
+    assert data["浙通服"]["people"] == {"有数BI": {"tech": ["姜瑜"], "ops": []}}
+
+
 def test_task_sheet_is_the_source_for_people_and_maintenance(client, synced):
     calls, state = synced
     state["src"] = _source()
