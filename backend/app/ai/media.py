@@ -149,7 +149,7 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
     while i < len(attempts):
         name, limit = attempts[i]
         i += 1
-        remaining = deadline - time.monotonic() if deadline is not None else settings.vision_timeout
+        remaining = deadline - time.monotonic() if deadline is not None else float('inf')
         if remaining <= 0:
             errors.append('识图等待超时')
             break
@@ -161,7 +161,8 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
                                         'messages': [{'role': 'user', 'content': [
                                             {'type': 'text', 'text': prompt},
                                             {'type': 'image_url', 'image_url': {'url': url}}]}]},
-                                  timeout=min(settings.vision_timeout, remaining))
+                                  # 放宽 token 重试那次要想得更久，单次等待按 token 同比放长
+                                  timeout=min(settings.vision_timeout * max(1, limit / settings.vision_max_tokens), remaining))
             response.raise_for_status()
             body = response.json()
             _record_vision(body, name, started)

@@ -237,10 +237,11 @@ def test_timeout_and_empty_response(monkeypatch):
 def test_thinking_out_of_tokens_retries_with_more(monkeypatch):
     """思考用完了 token 还没写出正文（12-01~12-08 失败 97 次）：同一个模型放宽 token 再试一次，再轮到备用模型。"""
     monkeypatch.setattr(settings, 'vision_fallback_model', 'fallback')
-    calls = []
+    calls, waits = [], []
     def handler(request):
         body = json.loads(request.content)
         calls.append((body['model'], body['max_tokens']))
+        waits.append(request.extensions['timeout']['read'])
         if body['max_tokens'] <= settings.vision_max_tokens:
             return httpx.Response(200, json={'choices': [{'message': {'content': ''}, 'finish_reason': 'length'}]})
         return success(request, body['model'])
@@ -249,6 +250,7 @@ def test_thinking_out_of_tokens_retries_with_more(monkeypatch):
         att = save(session, image_bytes())
         media.extract(session, att)
         assert calls == [('primary', 8000), ('primary', 16000)]
+        assert waits == [settings.vision_timeout, settings.vision_timeout * 2]  # 放宽那次等得更久
         assert att.extract_status == 'done' and att.extract_model == 'primary'
 
     # 放宽后还是想不完：只重试一次，再换备用模型（备用模型同样只多试一次）
