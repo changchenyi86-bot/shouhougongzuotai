@@ -23,7 +23,7 @@ from app.config import settings
 from app.models import EvalCase, EvalRun, SyncCursor
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
-from app.api import repurchase, popo_relay, internal_ops, tickets, ep, monitor as monitor_api
+from app.api import repurchase, popo_relay, internal_ops, tickets, ep, monitor as monitor_api, portal as portal_api
 from app.renewals import api as renewals_api
 from app.ep import queue as ep_queue
 from app.db import init_db
@@ -374,6 +374,7 @@ app.include_router(internal_ops.debug)
 app.include_router(sending.agent_router)
 app.include_router(ep.router)
 app.include_router(monitor_api.router)
+app.include_router(portal_api.router)
 
 
 @app.get("/api/health")

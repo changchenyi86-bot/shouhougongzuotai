@@ -204,6 +204,12 @@ class Settings(BaseSettings):
     ticket_holidays: str = ""
     ticket_workdays: str = ""
 
+    # ---- 旧运维门户（售后发布中心、客户环境）：工作台重做界面，转发到旧系统后台 ----
+    portal_base_url: str = ""  # 旧系统后台地址，如 http://10.0.0.8:8080；为空表示还没接
+    portal_exchange_key: str = ""  # 旧系统 WORKBENCH_EXCHANGE_KEY，换取本人凭证用
+    portal_verify_tls: bool = True
+    portal_timeout_seconds: float = 20
+
     ep_base_url: str = "https://overmind-project.netease.com"
     ep_app_key: str = ""
     ep_transport: str = "off"

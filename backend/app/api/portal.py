@@ -1,0 +1,135 @@
+"""旧运维门户（售后发布中心、客户环境等）在工作台里的入口：工作台重做界面，数据和规则仍由旧系统后台处理。
+
+工作台后台拿专用密钥和当前登录人的邮箱，到旧系统换一张一小时有效的凭证，再以这个人的身份转发请求：
+旧系统里的权限、操作人、操作记录都和本人直接登录旧系统一样。凭证按人缓存，快到期或被旧系统拒绝时重换。
+
+只转发已经搬进工作台的那几块（ALLOWED，按方法和完整路径逐条列出）；旧系统自己的登录、账号审批、系统设置不转，
+环境里存着服务器账号密码、访问地址的那些接口（NDH、BI 配置、附件、环境明细）也不转。
+"""
+import re
+import threading
+import time
+from datetime import datetime
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
+
+from app.auth import current_staff
+from app.config import settings
+from app.models import Staff
+
+router = APIRouter(prefix="/api/portal")
+
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、选人用的人员列表
+_R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
+ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
+    (_R, r"auth/me"),
+    (_R, r"users"),
+    (_W, r"ops/tasks(/.+)?"),
+    (_R, r"ops/ed-versions(/history)?"),
+    (_R, r"customer-envs/(customers|remark-history)"),
+    ({"GET", "PUT"}, r"customer-envs/workspace"),
+    ({"DELETE"}, r"customer-envs/\d+"),
+    (_R, r"customer-env-licenses(/history|/\d+|/\d+/versions)?"),
+    ({"POST"}, r"customer-env-licenses/(parse|import/manual)"),
+    (_W, r"customers/(tags|project-tags-related)(/\d+)?"),
+    (_R, r"customers/maintenance-dynamics/codes"),
+]]
+REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
+_HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}
+
+_transport: httpx.BaseTransport | None = None  # 测试时换成假的旧系统
+_client: httpx.Client | None = None
+_lock = threading.Lock()
+_tokens: dict[str, tuple[str, float]] = {}  # 邮箱 -> (凭证, 到期时间戳)
+
+
+def _http() -> httpx.Client:
+    global _client
+    if _client is None or _transport is not None:
+        _client = httpx.Client(base_url=settings.portal_base_url.rstrip("/"), timeout=settings.portal_timeout_seconds,
+                               verify=settings.portal_verify_tls, transport=_transport, trust_env=False)
+    return _client
+
+
+def _allowed(method: str, path: str) -> bool:
+    return any(method in methods and pattern.fullmatch(path) for methods, pattern in ALLOWED)
+
+
+def _email(staff: Staff) -> str:
+    email = (staff.email or (staff.sso_account.email if staff.sso_account else None) or "").strip()
+    if not email:
+        raise HTTPException(403, "你的工作台账号没有登记邮箱，对不上旧系统的账号，请管理员在团队设置里补上")
+    return email
+
+
+def _exchange(email: str) -> str:
+    try:
+        r = _http().post("/api/auth/workbench/exchange", json={"email": email},
+                         headers={"X-Workbench-Key": settings.portal_exchange_key})
+    except httpx.HTTPError:
+        raise HTTPException(502, "旧系统没有响应，请稍后再试")
+    if r.status_code == 404 and "user not found" in r.text:
+        raise HTTPException(403, f"旧系统里没有找到你的账号（{email}），请先在旧系统登录一次或联系管理员开通")
+    if r.status_code == 403:
+        raise HTTPException(403, "你在旧系统的账号还没审批通过，请联系旧系统管理员")
+    if r.status_code != 200:
+        raise HTTPException(502, "工作台和旧系统的连接配置不对，请联系管理员")
+    data = r.json().get("data") or {}
+    token, exp = data.get("token") or "", data.get("expires_at") or ""
+    try:
+        expires = datetime.fromisoformat(exp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        expires = time.time() + 1800
+    with _lock:
+        _tokens[email] = (token, expires)
+    return token
+
+
+def _token(email: str, fresh: bool = False) -> str:
+    with _lock:
+        cached = _tokens.get(email)
+    if not fresh and cached and cached[1] - time.time() > REFRESH_BEFORE:
+        return cached[0]
+    return _exchange(email)
+
+
+def forget(email: str | None = None) -> None:
+    """清掉缓存的凭证（测试、改配置时用）。"""
+    with _lock:
+        if email is None:
+            _tokens.clear()
+        else:
+            _tokens.pop(email, None)
+
+
+def _forward(method: str, path: str, query: str, body: bytes, content_type: str | None, email: str) -> httpx.Response:
+    url = f"/api/{path}" + (f"?{query}" if query else "")
+    for fresh in (False, True):
+        headers = {"Authorization": f"Bearer {_token(email, fresh)}", "Accept": "application/json"}
+        if content_type:
+            headers["Content-Type"] = content_type
+        try:
+            r = _http().request(method, url, content=body or None, headers=headers)
+        except httpx.HTTPError:
+            raise HTTPException(502, "旧系统没有响应，请稍后再试")
+        # 凭证被旧系统拒了（改过密码、被禁用、密钥换了）：换一张再试一次
+        if r.status_code != 401:
+            return r
+    # 新换的也被拒：不能原样回 401，否则工作台页面会以为是工作台没登录、把人退回登录页
+    raise HTTPException(502, "旧系统不认工作台换来的凭证，请联系管理员检查两边的连接配置")
+
+
+@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def portal(path: str, request: Request, staff: Staff = Depends(current_staff)):
+    if not settings.portal_base_url or not settings.portal_exchange_key:
+        raise HTTPException(503, "工作台还没接上旧系统")
+    if not _allowed(request.method, path):
+        raise HTTPException(404, "Not Found")
+    email = _email(staff)
+    body = await request.body()
+    r = await run_in_threadpool(_forward, request.method, path, request.url.query, body,
+                                request.headers.get("content-type"), email)
+    headers = {k: v for k, v in r.headers.items() if k.lower() not in _HOP}
+    return Response(content=r.content, status_code=r.status_code, headers=headers)
