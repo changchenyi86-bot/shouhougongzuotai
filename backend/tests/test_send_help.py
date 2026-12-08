@@ -5,7 +5,7 @@ from app import send_queue
 
 ROOT = Path(__file__).resolve().parents[2]
 # 再出现这些说法就是又在叫人复制后自己发
-BANNED = ("复制后手动发", "复制后在企业微信里手动", "只能复制文字", "我已手动发送", "手动撤回")
+BANNED = ("复制后手动发", "复制后在企业微信里手动", "只能复制文字", "我已手动发送", "手动撤回", "只复制文字，我自己发")
 
 
 def test_no_hint_tells_people_to_copy_and_send_themselves():
