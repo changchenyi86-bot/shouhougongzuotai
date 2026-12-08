@@ -11,6 +11,7 @@
   负责人在这个组就照上面的规则；不在，就给这个组在线、手上最少的人，都不在线先等着。
   几个组的号都在同一个群时，按群名先写的产品线：数据中台在前的归运维这类组，BI 在前或看不出的归 BI 组。
   运维组只通过专用发送号接群，没有负责人的群不分给运维组。
+- 企业微信群里接入的发送号一个都不在（工作台回不了）：不开会话、不分给人，列表里也不显示（见 app/reach.py）。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
   别人正在处理的群可以「我来接」（take_over）直接接过来，原来处理的人收到提醒。
@@ -361,9 +362,13 @@ def taken_from(session: Session, staff: Staff, channel: Channel, group_id: str) 
 
 def assign_waiting(session: Session) -> int:
     """还没分出去的进行中会话（没负责人的群当时没人在线、刚补上负责人等）按规则再分一次，返回分出去几个。"""
+    from app import reach
+
     moved = 0
     for conv in session.scalars(select(Conversation).where(Conversation.ended_at.is_(None),
                                                            Conversation.assignee_id.is_(None)).with_for_update()):
+        if reach.unreachable(session, conv.channel, conv.group_id):
+            continue  # 接入的企业微信号都不在的群：工作台回不了，不分给人
         staff = pick(session, conv.channel, conv.group_id)
         if staff is not None:
             assign(conv, staff)
@@ -405,9 +410,11 @@ def backfill(session: Session) -> int:
             SendTask.replaced_by.is_(None), SendTask.status.in_(send_queue.NEEDS_ACTION))
     ):
         groups.setdefault((c, g), None)
+    from app import reach
+
     opened = 0
     for (c, g), at in groups.items():
-        if current(session, c, g) is None:
+        if current(session, c, g) is None and not reach.unreachable(session, c, g):
             open_conversation(session, c, g, at)
             opened += 1
     return opened

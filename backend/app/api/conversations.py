@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, aliased
 
 from datetime import datetime, timedelta, timezone
 
-from app import knowledge_owners, mentions, quotes, routing, send_queue
+from app import knowledge_owners, mentions, quotes, reach, routing, send_queue
 from app.ai import duty, products, reflow, worker
 from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
@@ -281,12 +281,13 @@ def list_groups(
     keys = routing.visible(session, staff)
     if keys is not None:
         groups = {k: g for k, g in groups.items() if k in keys}
+    open_convs, ended = _open_and_ended(session)
+    groups = _drop_unreachable(session, groups, open_convs)
     from app.channels.wecom import single
     single_info = single.outputs(session, groups.keys())
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
     line_owners = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))}
     manual_products = {(p.channel, p.group_id): p.products for p in session.scalars(select(GroupProduct))}
-    open_convs, ended = _open_and_ended(session)
     # 分技术支持和运维的组各算哪一边：一次查完，不逐群查群里有哪些发送号（那会查企业微信成员名单）
     sides = routing.team_sides(session)
     my_side = sides.get(staff.team_id) if sides and staff.team_id and staff.role != Role.ADMIN else None
@@ -351,6 +352,15 @@ def list_groups(
     return result[:limit]
 
 
+def _drop_unreachable(session: Session, groups: dict, open_convs: dict[tuple, Conversation]) -> dict:
+    """企业微信群里接入工作台的发送号（数帆小易、平台-小数等）一个都不在的：工作台回不了，不显示（12-08 用户定）。
+    还有人在处理的先留着，等他结束（来消息时、上线时会自动结束，一般不会有）。"""
+    hidden = reach.unreachable_keys(session, {k: g.last_message_at for k, g in groups.items()})
+    if not hidden:
+        return groups
+    return {k: g for k, g in groups.items() if k not in hidden or routing.handlers(open_convs.get(k))}
+
+
 def _open_and_ended(session: Session) -> tuple[dict[tuple, Conversation], dict[tuple, object]]:
     """每个群进行中的会话；没有进行中会话的群，最近一次是谁、什么时候结束的（免得以为结束不了）。
 
@@ -400,6 +410,8 @@ def group_directory(
     for channel, group_id, name, external, last_at in rows:
         groups.setdefault((channel, group_id), DirectoryGroupOut(
             channel=channel, group_id=group_id, group_name=name, is_external_group=external, last_message_at=last_at))
+    open_convs, ended = _open_and_ended(session)
+    groups = _drop_unreachable(session, groups, open_convs)  # 接入的号都不在的群发不了，不给选
     result = list(groups.values())
     _fill_names(session, result)
     if q:
@@ -408,7 +420,6 @@ def group_directory(
     from app.channels.wecom import single
     single_info = single.outputs(session, [(g.channel, g.group_id) for g in result])
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
-    open_convs, ended = _open_and_ended(session)
     for g in result:
         g.single = single_info.get((g.channel, g.group_id))
         key = (g.channel, g.group_id)

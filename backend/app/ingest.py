@@ -52,18 +52,28 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
     from app.ai import worker
     from app.channels import ADAPTERS
 
-    from app import routing
+    from app import reach, routing
 
     from app.ai.suggest import joins_round
 
     msg, created = save_message(session, data)
-    if created and not ADAPTERS[msg.channel].is_customer(msg):
+    if not created:
+        return msg, created
+    # 企业微信群里接入工作台的发送号一个都不在（如只有还没接入的平台-小帆在的群）：工作台回不了，
+    # 消息照常存，但不开会话、不分给人、不生成 AI 建议；号被移出群时，进行中的会话随之结束（见 app/reach.py）
+    reach.note(msg)
+    unreachable = reach.unreachable(session, msg.channel, msg.group_id)
+    if unreachable:
+        reach.release_group(session, msg.channel, msg.group_id)
+    if not ADAPTERS[msg.channel].is_customer(msg):
         # 我方在群里说了话（工作台发的、同事直接在企业微信等里回的）：之前客户发的都算已回复
         from app import answered
 
         answered.after_our_message(session, msg)
         return msg, created
-    if created and _is_recent(msg) and (ADAPTERS[msg.channel].needs_reply(msg) or joins_round(session, msg)):
+    if unreachable:
+        return msg, created
+    if _is_recent(msg) and (ADAPTERS[msg.channel].needs_reply(msg) or joins_round(session, msg)):
         # 群里没有进行中的会话就开一个，按分流规则分给人
         routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at)
         if settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id):

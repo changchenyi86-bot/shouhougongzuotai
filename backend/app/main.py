@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app import answered, auth, customers, db, monitor, routing
+from app import answered, auth, customers, db, monitor, reach, routing
 from app.ai import auto_review, converge, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
                      evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
@@ -240,7 +240,7 @@ async def _auto_colleagues() -> None:
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
     for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor", "app.cards_sync",
-                 "app.gc_watch"):
+                 "app.gc_watch", "app.reach"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
@@ -271,6 +271,10 @@ async def lifespan(_: FastAPI):
     with db.SessionLocal() as session:
         auth.seed_teams(session)
         answered.backfill_once(session)  # 上线前积下的、我方已在群里回过的客户消息补标已回复（只跑一次）
+        # 接入的企业微信号都不在的群里已经开着的会话（12-08 上线前分出去的）：结束（只跑一次）
+        ended = reach.release_once(session)
+        if ended:
+            log.info("结束了 %d 个开在没接入企业微信号的群里的会话", ended)
         routing.backfill(session)
     # 重启前没生成完的建议重新生成；接入 embedding 之前、或隧道断开期间发出的回复，补存相似问答向量
     worker.resume_pending()
