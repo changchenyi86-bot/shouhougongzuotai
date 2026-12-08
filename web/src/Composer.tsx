@@ -673,7 +673,8 @@ export default function Composer(props: Props) {
     send();
   };
 
-  // 只复制文字：发得出去时是同事自己要复制；发不出去（没连上）时复制下来，好贴给能帮忙发的人
+  // 发不出去（没连上）时复制文字，好贴给能帮忙发的人。发得出去时没有这个按钮：同事们不在客户群里，
+  // 没有「复制后自己发」这条路（12-08 用户要求去掉发得出去时那个让同事自己复制去发的按钮）
   const copyOnly = () =>
     run(async () => {
       const content = text.trim();
@@ -681,19 +682,7 @@ export default function Composer(props: Props) {
       if (linked?.suggestion) await adopt(linked.suggestion.id, content, false, basis === "chat", at);
       const ok = await copyText(content);
       reset();
-      notify(
-        !ok
-          ? "复制失败，请手动选择文字复制"
-          : !canAutoSend
-            ? `已复制，消息还没发出去。${SEND_HELP}`
-            : at.length
-            ? `已复制。粘贴的「@名字」不会提醒对方，要提醒请在${app}里重新打 @ 选人`
-            : quote
-              ? `已复制。要引用，请在${app}里右键（手机上长按）原消息点「引用」，再粘贴发送`
-              : props.single
-                ? `已复制，请在${app}里用「${props.single.account_name}」打开和「${props.single.contact_name}」的单聊粘贴发送`
-                : `已复制，请到${app}群里粘贴发送`,
-      );
+      notify(ok ? `已复制，消息还没发出去。${SEND_HELP}` : "复制失败，请手动选择文字复制");
     });
 
   // 按发送键：直接发出
@@ -1410,9 +1399,11 @@ export default function Composer(props: Props) {
         {(text || files.length > 0) && (
           <button className="plain" disabled={busy} onClick={reset}>清空</button>
         )}
-        <button className="plain" disabled={busy || !text.trim()} onClick={copyOnly}>
-          {canAutoSend ? "只复制文字，我自己发" : "复制文字"}
-        </button>
+        {!canAutoSend && (
+          <button className="plain" disabled={busy || !text.trim()} onClick={copyOnly}>
+            复制文字
+          </button>
+        )}
         {canAutoSend && (
           <div className="send-split" ref={keyMenuBox}>
             <button
