@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db import Base
+from app.db import Base, UTCDateTime
 
 # 分类即跟进状态，页面按这个顺序分组
 STAGES = ["找销售推进", "和销售确认", "和项目经理盘", "跟中台走", "在途", "待定", "已续保", "流失"]
@@ -35,8 +35,8 @@ class RenewalItem(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_by: Mapped[str] = mapped_column(String(64), default="")
     updated_by: Mapped[str] = mapped_column(String(64), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class RenewalNote(Base):
@@ -49,4 +49,4 @@ class RenewalNote(Base):
     kind: Mapped[str] = mapped_column(String(16), default="note")
     author: Mapped[str] = mapped_column(String(64))
     body: Mapped[str] = mapped_column(Text)
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)

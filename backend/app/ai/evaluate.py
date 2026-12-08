@@ -55,6 +55,9 @@ def lock_set(session: Session, set_name: str) -> None:
     """同一题库的补题、导入和开始评测按事务顺序执行。"""
     if session.get_bind().dialect.name == "postgresql":
         session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "eval_set:" + set_name})
+    elif session.get_bind().dialect.name == "mysql":
+        session.execute(text("INSERT INTO eval_set_locks (set_name) VALUES (:name) "
+                             "ON DUPLICATE KEY UPDATE set_name = VALUES(set_name)"), {"name": set_name})
 
 
 def import_cases(session: Session, set_name: str, records: list[dict], by: str = "导入") -> dict[str, int]:

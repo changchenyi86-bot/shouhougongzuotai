@@ -18,10 +18,15 @@ def seen(session, agent_id):
 
 
 def claim(session, agent_id):
-    # 单条条件更新保证不同进程也不会领取同一任务。
-    candidate = select(EpJob.id).where(EpJob.status == 'queued').order_by(EpJob.created_at, EpJob.id).limit(1).scalar_subquery()
-    job_id = session.execute(update(EpJob).where(EpJob.id == candidate, EpJob.status == 'queued')
-                             .values(status='running', agent_id=agent_id, claimed_at=now()).returning(EpJob.id)).scalar_one_or_none()
+    candidate = select(EpJob.id).where(EpJob.status == 'queued').order_by(EpJob.created_at, EpJob.id).limit(1)
+    if session.get_bind().dialect.name != 'sqlite':
+        candidate = candidate.with_for_update(skip_locked=True)
+    job_id = session.scalar(candidate)
+    if job_id is not None:
+        changed = session.execute(update(EpJob).where(EpJob.id == job_id, EpJob.status == 'queued')
+                                  .values(status='running', agent_id=agent_id, claimed_at=now())).rowcount
+        if not changed:
+            job_id = None
     session.commit()
     return session.get(EpJob, job_id) if job_id else None
 

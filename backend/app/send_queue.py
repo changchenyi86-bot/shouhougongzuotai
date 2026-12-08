@@ -462,7 +462,7 @@ def _upload_allowance(session: Session, task: SendTask) -> timedelta:
     """带附件的任务多给的发送时间：每 10MB 多给 1 分钟（发送电脑要先下载，钉钉、飞书要先上传）。"""
     ids = [uuid.UUID(a) for a in task.attachment_ids or []]
     total = session.scalar(select(func.sum(Attachment.size)).where(Attachment.id.in_(ids))) if ids else 0
-    return timedelta(minutes=(total or 0) / (10 * 1024 * 1024))
+    return timedelta(minutes=float(total or 0) / (10 * 1024 * 1024))
 
 
 def expire_stale(session: Session) -> None:
