@@ -44,8 +44,8 @@ export const oldURL = (path: string) => OLD_PORTAL + path;
 /** 运维治理已搬进工作台：打开某项治理，或带着来源（任务、跟进记录、故障、高频问题）新建 */
 export const governanceURL = (id?: number) => (id ? `#ed-tasks/governance/${id}` : "#ed-tasks/governance");
 export const newGovernanceURL = (source: ImprovementSource) => govHash({ ...GOV_HOME, source });
-export const versionsURL = (instanceId?: string | number) =>
-  oldURL(instanceId ? `/ops/work-tasks/versions?tab=ledger&instance_id=${instanceId}` : "/ops/work-tasks/versions");
+/** 版本台账已搬进工作台：只看某套环境，或打开整个台账 */
+export const versionsURL = (instanceId?: string | number) => (Number(instanceId) > 0 ? `#ed-tasks/versions?instance=${instanceId}` : "#ed-tasks/versions");
 export function improvementSourceLabel(s: ImprovementSource) {
   if (s.retrospective_id) return `复盘 #${s.retrospective_id}`;
   if (s.incident_id) return `故障 #${s.incident_id}`;
@@ -74,6 +74,10 @@ const MOVED: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^\/ops\/work-tasks\?tab=team(?:&analysis=([a-z]+))?$/, (m) => teamHash(parseTeamView(m[1]))],
   [/^\/ops\/(?:work-tasks\?tab=service|service|sla)$/, () => "#ed-tasks/team"],
   [/^\/ops\/dashboard$/, () => "#ed-dashboard"],
+  [
+    /^\/ops\/work-tasks\/versions(?:\?tab=(ledger|history|pending|directory))?(?:&instance_id=(\d+))?$/,
+    (m) => `#ed-tasks/versions${m[1] && m[1] !== "ledger" ? `/${m[1]}` : ""}${m[2] ? `?instance=${m[2]}` : ""}`,
+  ],
   // 客户环境信息：带上客户名、产品、环境类型，打开客户资料并选中这家客户
   [/^\/customers\/envs(\?.*)?$/, (m) => `#customers${m[1] || ""}`],
 ];

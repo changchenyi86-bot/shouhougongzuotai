@@ -75,7 +75,7 @@ import { BlockDialog, CompleteDialog, DeleteDialog, StatusTag, TaskActions, Task
 import { CUSTOMER_LIST, DailyReportModal, EditTaskModal, PlanBatchModal } from "./TaskForms";
 import BoardPanel from "./board/BoardPanel";
 import type { BoardKind } from "./board/api";
-import { buildTaskBody, defaultPlanCommon, emptyPlanRow, oldURL, readPref, rowActions, savePref, taskToForm, type ActionKey, type PlanCommon, type PlanRow, type TaskFormValues } from "./logic";
+import { buildTaskBody, defaultPlanCommon, emptyPlanRow, oldURL, readPref, rowActions, savePref, taskToForm, versionsURL, type ActionKey, type PlanCommon, type PlanRow, type TaskFormValues } from "./logic";
 import "../portal.css";
 import "../duty/duty.css";
 import "../changes/changes.css";
@@ -87,9 +87,11 @@ import GovernancePanel from "./governance/GovernancePanel";
 import { GOV_HOME, govHash, readGovHash, type GovRoute } from "./governance/api";
 import TeamPanel from "./team/TeamPanel";
 import { readTeamHash, teamHash, type TeamView } from "./team/api";
+import VersionsPanel from "./versions/VersionsPanel";
+import { VERSIONS_HOME, readVersionsHash, versionsHash, type VersionsRoute } from "./versions/api";
 
-/** 旧系统这一页的页签，顺序照旧系统 */
-type HubTab = "tasks" | "team" | "defects" | "information" | "incidents" | "governance";
+/** 旧系统这一页的页签，顺序照旧系统；版本台账是「任务配置 → 版本管理」进去的单独一页，不在页签里 */
+type HubTab = "tasks" | "team" | "defects" | "information" | "incidents" | "governance" | "versions";
 const HUB_TABS: { label: string; tab: HubTab; icon: typeof Bug }[] = [
   { label: "ED运维任务", tab: "tasks", icon: ClipboardList },
   { label: "运维团队分析", tab: "team", icon: BarChart3 },
@@ -102,11 +104,14 @@ const HUB_TABS: { label: string; tab: HubTab; icon: typeof Bug }[] = [
  * 地址：#ed-tasks、#ed-tasks/task/5（打开任务 5）、#ed-tasks/defects、#ed-tasks/defects/12（打开第 12 条）、#ed-tasks/information/3、
  * 故障与投诉三个子页 #ed-tasks/incidents/7、#ed-tasks/complaints、#ed-tasks/retro/4（打开跟进记录 4），
  * 运维治理 #ed-tasks/governance/41（/mine 只看我待确认的客户）、#ed-tasks/governance/new/retro/4（带来源新建）、#ed-tasks/block-history，
- * 运维团队分析 #ed-tasks/team/personnel，带筛选的任务列表 #ed-tasks/list?assignee=…（团队分析点数字过来，读完筛选就换回 #ed-tasks）
+ * 运维团队分析 #ed-tasks/team/personnel，带筛选的任务列表 #ed-tasks/list?assignee=…（团队分析点数字过来，读完筛选就换回 #ed-tasks），
+ * 版本台账 #ed-tasks/versions/history?instance=5
  */
-type View = { tab: HubTab; id: number; section: Section; gov: GovRoute; team: TeamView; list?: TaskFilters };
+type View = { tab: HubTab; id: number; section: Section; gov: GovRoute; team: TeamView; versions: VersionsRoute; list?: TaskFilters };
 function readHash(): View {
-  const rest = { gov: GOV_HOME, team: "overview" as TeamView };
+  const rest = { gov: GOV_HOME, team: "overview" as TeamView, versions: VERSIONS_HOME };
+  const versions = readVersionsHash(location.hash);
+  if (versions) return { tab: "versions", id: 0, section: "incidents", ...rest, versions };
   const gov = readGovHash(location.hash);
   if (gov) return { tab: "governance", id: 0, section: "incidents", ...rest, gov };
   const team = readTeamHash(location.hash);
@@ -122,7 +127,8 @@ function readTaskHash(): Pick<View, "tab" | "id" | "section"> {
   if (m[1] === "incidents" || m[1] === "complaints" || m[1] === "retro") return { tab: "incidents", id, section: m[1] };
   return { tab: m[1] as HubTab, id, section: "incidents" };
 }
-const hashOf = ({ tab, id, section, gov, team }: View) => {
+const hashOf = ({ tab, id, section, gov, team, versions }: View) => {
+  if (tab === "versions") return versionsHash(versions);
   if (tab === "governance") return govHash(gov);
   if (tab === "team") return teamHash(team);
   if (tab === "tasks") return id ? `#ed-tasks/task/${id}` : "#ed-tasks";
@@ -150,7 +156,7 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
     return () => window.removeEventListener("hashchange", sync);
   }, []);
   const go = useCallback((tab: HubTab, id = 0, section: Section = "incidents", team: TeamView = "overview") => {
-    const next = { tab, id, section, gov: GOV_HOME, team };
+    const next = { tab, id, section, gov: GOV_HOME, team, versions: VERSIONS_HOME };
     setView(next);
     history.replaceState(null, "", hashOf(next));
   }, []);
@@ -167,10 +173,19 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
   // 运维治理里换子页、开关详情：在当前地址上改一部分
   const goGov = useCallback((patch: Partial<GovRoute>) => {
     setView((cur) => {
-      const next: View = { tab: "governance", id: 0, section: "incidents", team: "overview", gov: { ...(cur.tab === "governance" ? cur.gov : GOV_HOME), ...patch } };
+      const next: View = { tab: "governance", id: 0, section: "incidents", team: "overview", versions: VERSIONS_HOME, gov: { ...(cur.tab === "governance" ? cur.gov : GOV_HOME), ...patch } };
       history.replaceState(null, "", hashOf(next));
       return next;
     });
+  }, []);
+  // 版本台账里换页签、只看一套环境：改地址不新增历史，和旧系统一样；返回 ED运维任务新增一条历史，浏览器后退能回到台账
+  const goVersions = useCallback((versions: VersionsRoute) => {
+    const next: View = { tab: "versions", id: 0, section: "incidents", gov: GOV_HOME, team: "overview", versions };
+    setView(next);
+    history.replaceState(null, "", hashOf(next));
+  }, []);
+  const leaveVersions = useCallback(() => {
+    location.hash = "#ed-tasks";
   }, []);
   const goIncidents = useCallback((section: Section, id = 0) => go("incidents", id, section), [go]);
   const openRecord = useCallback((kind: BoardKind, id: number) => go(tabOfKind(kind), id), [go]);
@@ -186,6 +201,12 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
   const closeTask = useCallback(() => go("tasks"), [go]);
   const shareDone = useCallback(() => setShare(null), []);
   if (!me) return <PortalGate what="ED运维任务" oldPath="/ops/work-tasks" error={gateError} onRetry={loadMe} />;
+  if (view.tab === "versions")
+    return (
+      <div className="dt-page et-page">
+        <VersionsPanel me={me} notify={notify} route={view.versions} onRoute={goVersions} onBack={leaveVersions} />
+      </div>
+    );
   return (
     <div className="dt-page et-page">
       <div className="et-hub" role="navigation" aria-label="ED运维模块">
@@ -611,10 +632,7 @@ function TasksPanel({
               </summary>
               <div className="et-config-pop">
                 {reporter && (
-                  <a href={oldURL("/ops/work-tasks/versions")} target="_blank" rel="noreferrer">
-                    版本管理
-                    <ArrowUpRight size={13} aria-hidden="true" />
-                  </a>
+                  <a href={versionsURL()}>版本管理</a>
                 )}
                 {admin && (
                   <a href={oldURL("/ops/work-tasks/types")} target="_blank" rel="noreferrer">

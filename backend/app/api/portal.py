@@ -21,13 +21,17 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析）、运维目标看板、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析、版本台账）、运维目标看板、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
     (_R, r"users"),
     (_W, r"ops/tasks(/.+)?"),
-    (_R, r"ops/ed-versions(/history|/environments)?"),
+    # 版本台账（ED版本管理）：客户环境版本、变更历史、待核实的升级任务、版本目录；登记版本变更与核实、归档和恢复环境、登记和编辑版本。
+    # 环境只带客户、环境名称、负责人和版本，不含访问地址和账号
+    (_R, r"ops/ed-versions(/history|/environments|/pending)?"),
+    ({"POST"}, r"ops/ed-versions(/changes)?"),
+    ({"PUT"}, r"ops/ed-versions/(\d+|environments/\d+/archive)"),
     (_R, r"customer-envs/(customers|remark-history)"),
     ({"GET", "PUT"}, r"customer-envs/workspace"),
     ({"DELETE"}, r"customer-envs/\d+"),

@@ -161,9 +161,9 @@ def test_only_merged_parts(client, fake):
         assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
     assert client.post("/api/portal/ops/work-tasks", json={}).status_code == 200
     # 按客户带出运维负责人的接口带环境地址；交付明细（团队分析里没用到）、开始、类型维护不转，统计只能看
-    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-task-stats/delivery-tasks", "ops/ed-versions/pending"):
+    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-task-stats/delivery-tasks"):
         assert client.get(f"/api/portal/{path}").status_code == 404, path
-    for path in ("ops/work-tasks/9/start", "ops/work-task-types", "ops/ed-versions/changes", "ops/work-task-stats/analytics"):
+    for path in ("ops/work-tasks/9/start", "ops/work-task-types", "ops/work-task-stats/analytics"):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
     for path in ("ops/work-tasks/9/coordinate", "ops/work-task-types/upgrade", "ops/work-tasks/coordination"):
         assert client.put(f"/api/portal/{path}", json={}).status_code == 404, path
@@ -208,6 +208,17 @@ def test_only_merged_parts(client, fake):
     assert client.put("/api/portal/ops/ed-retrospectives/7", json={}).status_code == 404
     assert client.get("/api/portal/ops/incidents").status_code == 404
     assert client.get("/api/portal/ops/ed-retrospectives/stats").status_code == 404
+    # 版本台账：客户环境版本、变更历史、待核实任务、版本目录都能看；登记变更与核实、归档恢复环境、登记和编辑版本；环境和版本不能删
+    for path in ("ops/ed-versions", "ops/ed-versions/environments", "ops/ed-versions/history", "ops/ed-versions/pending"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/ed-versions", "ops/ed-versions/changes"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    for path in ("ops/ed-versions/5", "ops/ed-versions/environments/301/archive"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
+    for path in ("ops/ed-versions/5", "ops/ed-versions/environments/301"):
+        assert client.delete(f"/api/portal/{path}").status_code == 404, path
+    assert client.put("/api/portal/ops/ed-versions/environments/301", json={}).status_code == 404
+    assert client.post("/api/portal/ops/ed-versions/history", json={}).status_code == 404
     # 运维目标看板：看板和指标明细只读；旧系统的指标快照、写操作不转
     for path in ("ops/ed-dashboard", "ops/ed-dashboard/details"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path

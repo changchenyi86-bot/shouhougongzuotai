@@ -143,7 +143,7 @@ const HISTORY: [string, string, number, number][] = [
   ["文档输出", "部署手册更新", 1, 3],
   ["运维变更", "Yarn 队列配置调整", 0.5, 2],
   ["团队协作", "新人带教与问题复盘", 1, 2],
-  ["版本升级", "测试环境小版本升级", 3, 6],
+  ["版本升级", "ED 小版本升级", 3, 6],
 ];
 /** 运维人员负责的客户（客户负责情况）：人 → 客户 */
 const OWNERS: Record<string, string[]> = {
@@ -289,7 +289,8 @@ function seedHistory() {
         customer_name: customer,
         product_type: "ED平台",
         environment: rand() > 0.3 ? "生产环境" : "测试环境",
-        type_fields: {},
+        // 版本升级：一半登记了原版本和目标版本（版本台账「待核实任务」里核实时带出来），一半没登记
+        type_fields: type === "版本升级" && n % 2 ? { current_version: "V10.2.0", target_version: "V10.3.0" } : {},
         due_at: planned ? at(days - (n % 12 === 0 ? 5 : 0), "18:00") : null,
         original_due_at: null,
         due_history: [],
@@ -437,16 +438,6 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
     const rows = filtered(q, me);
     const count = (s: string) => rows.filter((t) => t.status === s).length;
     return ok({ pending: count("published"), in_progress: count("in_progress"), blocked: count("blocked"), overdue: rows.filter(isOverdue).length });
-  }
-  if (path === "ops/ed-versions/environments" && get) {
-    const name = (q.get("customer") || "").trim();
-    const items = ENVS.filter(
-      (e) =>
-        (!q.get("instance_id") || q.get("instance_id") === "0" || e.instance_id === Number(q.get("instance_id"))) &&
-        (!name || (q.get("customer_exact") === "1" ? e.customer_name === name : e.customer_name.includes(name))) &&
-        (!q.get("environment") || e.environment === q.get("environment")),
-    );
-    return ok({ items: clone(items), total: items.length, customer_id: name ? CUSTOMER_IDS[name] || 0 : 0 });
   }
   if (path === "customer-envs/remark" && get) {
     const id = Number(q.get("customer_id")),
@@ -686,6 +677,8 @@ export function edAddGovTask(d: Row, me: EdMe): Row {
 export const edEnvironmentsOf = (customer: string): Row[] => clone(ENVS.filter((e) => e.customer_name === customer));
 /** 目标看板（dashboardMock）：版本台账里的全部具体环境 */
 export const edEnvironments = (): Row[] => clone(ENVS);
+/** 版本台账（versionsMock）：直接读写这份环境，任务里选环境、目标看板看到的跟着变 */
+export const edEnvRows = (): Row[] => ENVS;
 /** 演示客户：名称 → 编号 */
 export const edCustomers = (): [string, number][] => Object.entries(CUSTOMER_IDS);
 /** 团队分析（teamMock）：客户负责情况 */
