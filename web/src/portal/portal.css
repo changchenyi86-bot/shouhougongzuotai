@@ -32,8 +32,12 @@
   color: var(--text-2);
   white-space: nowrap;
 }
+/* 任务类型：客户服务青绿、增值服务主色，两类都要一眼分得出 */
+.pt-tag.customer_service, .pt-tag.value_added { font-size: 12px; font-weight: 500; padding: 1px 8px; }
+.pt-tag.customer_service { background: var(--teal-soft); color: var(--teal); }
 .pt-tag.value_added { background: var(--accent-soft); color: var(--accent-text); }
-.pt-score { font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pt-score { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pt-layout .tk-li-who { color: var(--text-2); }
 .pt-more-li { display: flex; justify-content: center; padding: 8px 0 !important; cursor: default !important; }
 .pt-more-li:hover { background: none !important; }
 
@@ -44,6 +48,33 @@
 .tk-status.pt-completed { background: var(--ok-soft); color: var(--ok); }
 
 /* 详情 */
+.pt-task-d .tk-d-title h3 { font-size: 18px; }
+.pt-task-d .tk-d-meta { gap: 8px 14px; }
+.pt-task-d .tk-d-meta .pt-tag { font-size: 12.5px; padding: 2px 9px; }
+.pt-meta-main { color: var(--text); font-weight: 500; }
+.pt-task-d .tk-d-scroll { container-type: inline-size; }
+.pt-task-d .tk-d-scroll > * { max-width: 1080px; }
+.pt-note { margin: 14px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--teal-soft); color: var(--teal); font-size: 13px; line-height: 1.6; }
+/* 基本信息：名称在上、值在下，一格一项 */
+.pt-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px 24px;
+  margin: 14px 0 0;
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.pt-facts > div { min-width: 0; }
+.pt-facts dt { margin-bottom: 4px; font-size: 12.5px; color: var(--text-2); }
+.pt-facts dd { margin: 0; font-size: 14px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.pt-fact-empty { font-weight: 400; color: var(--text-3); }
+@container (max-width: 560px) { .pt-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 14px 16px; } }
+.pt-task-d .tk-sec { margin-top: 24px; }
+.pt-task-d .tk-sec h4 { font-size: 14px; }
+.pt-task-d .tk-sec h4::before { content: ""; flex: none; width: 3px; height: 14px; margin-right: -2px; border-radius: 2px; background: var(--primary-bg); }
+.pt-task-d .tk-log li b { font-weight: 600; color: var(--text); }
 .pt-anchor { position: relative; display: inline-flex; }
 .pt-picker { left: 0; right: auto; }
 .pt-picker .people button { padding: 6px 8px; }
@@ -52,8 +83,7 @@
 .tk-d-scroll > .tk-warn:first-child, .tk-d-scroll > .tk-hint:first-child { margin-top: 12px; }
 .pt-by { margin-left: 10px; font-size: 12px; }
 .pt-projects { display: flex; flex-wrap: wrap; gap: 6px; }
-.pt-projects .chip { font-family: var(--mono); }
-.pt-projects .chip small { font-family: var(--font); }
+.pt-projects .chip { font-variant-numeric: tabular-nums; }
 .tk-log li.pt-done::before { background: var(--ok); }
 
 /* 弹窗：完成、阻塞、发布表单 */
