@@ -1,0 +1,194 @@
+"""接入的企业微信号都不在的群：消息照存，不开会话、不分人、不生成建议、列表里不显示（12-08）。"""
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+
+from app import db, reach, routing
+from app.config import settings
+from app.ingest import save_message
+from app.models import Channel, Conversation, Message, Suggestion, SuggestionStatus, SyncCursor
+from app.schemas import MessageIn
+from tests.test_routing import _member
+from tests.test_sending import AUTH
+
+CUSTOMER = "wmAbCdEfGhIjKlMnOpQrStUvWxYz012345"
+OTHER = "wmZyXwVuTsRqPoNmLkJiHgFeDcBa543210"
+FAN = "PingTai-XiaoFan"  # 还没接入的号
+T0 = datetime.now(timezone.utc) - timedelta(hours=1)
+_n = iter(range(10_000))
+
+
+@pytest.fixture
+def agents(client, monkeypatch):
+    """两台发送电脑：登录数帆小易（XiaoYi）、平台-小数（pingtai）。"""
+    monkeypatch.setattr(settings, "send_agent_token", "test-token")
+    for agent, account in (("客服电脑1", "XiaoYi"), ("客服电脑2", "pingtai")):
+        r = client.post("/api/agent/heartbeat", headers=AUTH, json={"agent_id": agent, "wecom_ready": True})
+        assert r.status_code == 200
+        assert client.patch(f"/api/send/agents/{agent}", json={"account_id": account}).status_code == 200
+    return client
+
+
+def _msg(client, group, tolist, sender=CUSTOMER, name=None):
+    """会话存档进来的一条群消息：tolist 是收到这条的群成员（None 表示报文里没有 tolist）。"""
+    n = next(_n)
+    raw = {"msgid": f"{group}-{n}", "action": "send", "from": sender, "roomid": group}
+    if tolist is not None:
+        raw["tolist"] = tolist
+    r = client.post("/api/messages", json={
+        "channel": "wecom", "external_id": f"{group}-{n}", "group_id": group, "group_name": name,
+        "is_external_group": True, "sender_id": sender, "content": f"问题{n}",
+        "sent_at": (T0 + timedelta(seconds=n)).isoformat(), "raw": raw,
+    })
+    assert r.status_code == 201, r.text
+
+
+def _groups(c, **params):
+    return {g["group_id"]: g for g in c.get("/api/groups", params=params).json()}
+
+
+def _directory(c):
+    return {g["group_id"] for g in c.get("/api/groups/directory").json()}
+
+
+def _conv(group):
+    with db.SessionLocal() as s:
+        return s.scalar(select(Conversation).where(Conversation.group_id == group)
+                        .order_by(Conversation.opened_at.desc()).limit(1))
+
+
+def _suggestions(group):
+    with db.SessionLocal() as s:
+        return list(s.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id)
+                              .where(Message.group_id == group)))
+
+
+def test_group_without_our_accounts_is_stored_but_not_shown_or_assigned(agents):
+    _member(agents, "姜瑜", "BI 组")
+    # 只有还没接入的平台-小帆和 WangSong 在的群（客户自己建的群，查不到群名）
+    _msg(agents, "wrFan", [FAN, "WangSong", OTHER])
+    _msg(agents, "wrFan", [FAN, "WangSong", CUSTOMER], sender=OTHER)
+    # 有数帆小易的群照常
+    _msg(agents, "wrOurs", ["XiaoYi", "YiYongJie", OTHER], name="长安汽车-网易-BI-支持")
+
+    assert len(agents.get("/api/messages", params={"group_id": "wrFan"}).json()) == 2  # 消息照存
+    assert _conv("wrFan") is None and _suggestions("wrFan") == []  # 不开会话、不生成建议
+    groups = _groups(agents)  # 管理员看全部，也看不到
+    assert "wrFan" not in groups and groups["wrOurs"]["assignee"]["name"] == "姜瑜"
+    assert "wrFan" not in _groups(agents, view="todo") and "wrFan" not in _groups(agents, view="unassigned")
+    assert "wrFan" not in _directory(agents) and "wrOurs" in _directory(agents)
+
+    # 把数帆小易拉进群：再来消息就照常显示、按规则分
+    _msg(agents, "wrFan", [FAN, "WangSong", "XiaoYi", OTHER])
+    assert _groups(agents)["wrFan"]["assignee"]["name"] == "姜瑜"
+    assert len(_suggestions("wrFan")) == 1
+    assert "wrFan" in _directory(agents)
+
+
+def test_our_account_speaking_counts_as_in_group(agents):
+    _msg(agents, "wrSpoke", ["WangSong", CUSTOMER], sender="pingtai")  # 平台-小数自己发的，tolist 里没有它
+    assert "wrSpoke" in _groups(agents)
+
+
+def test_new_account_shows_its_groups_at_once(agents):
+    _msg(agents, "wrFan", [FAN, OTHER])
+    assert "wrFan" not in _groups(agents)
+    # 平台-小帆接成发送号（第三台发送电脑）：不用等新消息
+    r = agents.post("/api/agent/heartbeat", headers=AUTH, json={"agent_id": "客服电脑3", "wecom_ready": True})
+    assert r.status_code == 200
+    assert "wrFan" in _groups(agents)  # 还没认出登录的号：判断不了，照旧显示
+    assert agents.patch("/api/send/agents/客服电脑3", json={"account_id": FAN}).status_code == 200
+    assert "wrFan" in _groups(agents)
+
+
+def test_account_removed_from_group_ends_open_conversation(agents):
+    _member(agents, "姜瑜", "BI 组")
+    _msg(agents, "wrLeft", ["XiaoYi", OTHER])
+    assert _conv("wrLeft").assignee_id is not None
+    # 数帆小易被移出群后客户又发了消息
+    _msg(agents, "wrLeft", ["WangSong", OTHER])
+    conv = _conv("wrLeft")
+    assert conv.ended_at is not None and conv.ended_by == reach.ENDED_BY and conv.closed_count == 1
+    sug = _suggestions("wrLeft")
+    assert [s.status for s in sug] == [SuggestionStatus.CLOSED] and sug[0].note == reach.NOTE
+    assert "wrLeft" not in _groups(agents)
+
+
+def test_cannot_judge_keeps_old_behavior(client, monkeypatch):
+    _member(client, "姜瑜", "BI 组")
+    # 还没有发送电脑：判断不了
+    _msg(client, "wrA", [FAN, OTHER])
+    assert _groups(client)["wrA"]["assignee"]["name"] == "姜瑜"
+    # 有发送电脑、还没认出登录的号：也判断不了
+    monkeypatch.setattr(settings, "send_agent_token", "test-token")
+    assert client.post("/api/agent/heartbeat", headers=AUTH, json={"agent_id": "pc1", "wecom_ready": True}).status_code == 200
+    _msg(client, "wrB", [FAN, OTHER])
+    assert _groups(client)["wrB"]["assignee"] is not None
+    # 认出号以后，报文里没有 tolist 的群（联调假数据等）照旧显示
+    assert client.patch("/api/send/agents/pc1", json={"account_id": "XiaoYi"}).status_code == 200
+    _msg(client, "wrC", None)
+    assert "wrC" in _groups(client)
+    # 判断不了时分出去的 wrB：处理人还在处理，先留着；群里再来消息时才结束、不再显示
+    assert _groups(client)["wrB"]["assignee"] is not None
+    _msg(client, "wrB", [FAN, OTHER])
+    assert "wrB" not in _groups(client) and _conv("wrB").ended_by == reach.ENDED_BY
+
+
+def test_feishu_and_single_chat_untouched(agents):
+    r = agents.post("/api/messages", json={
+        "channel": "feishu", "external_id": "f1", "group_id": "oc_1", "group_name": "飞书群", "is_external_group": True,
+        "sender_id": "ou_customer", "content": "你好", "sent_at": T0.isoformat(), "raw": {"tolist": [FAN]}})
+    assert r.status_code == 201
+    assert "oc_1" in _groups(agents)
+    with db.SessionLocal() as s:
+        assert not reach.unreachable(s, Channel.WECOM, f"single:XiaoYi:{CUSTOMER}")
+
+
+def _seed_old(group, tolist, assignee=None):
+    """上线前就开着的会话：消息和建议直接写库（不走入库时的判断）。"""
+    with db.SessionLocal() as s:
+        msg, _ = save_message(s, MessageIn(channel=Channel.WECOM, external_id=f"old-{group}", group_id=group,
+                                           sender_id=CUSTOMER, content="还在吗", sent_at=T0,
+                                           raw={"from": CUSTOMER, "tolist": tolist}))
+        s.add(Suggestion(message_id=msg.id, status=SuggestionStatus.READY, content="您好"))
+        s.add(Conversation(channel=Channel.WECOM, group_id=group, opened_at=T0,
+                           assignee_id=uuid.UUID(assignee) if assignee else None))
+        s.commit()
+
+
+def test_release_once_ends_existing_conversations(agents):
+    jy, _ = _member(agents, "姜瑜", "BI 组")
+    _seed_old("wrOld", [FAN, "WangSong"], assignee=jy)
+    _seed_old("wrKeep", ["XiaoYi"], assignee=jy)
+    _seed_old("wrWait", [FAN])  # 没分出去的
+    with db.SessionLocal() as s:
+        assert routing.assign_waiting(s) == 0  # 没接入的群不分
+        assert reach.release_once(s) == 2
+        assert reach.release_once(s) == 0  # 只跑一次
+    assert _conv("wrOld").ended_by == reach.ENDED_BY and _conv("wrWait").ended_at is not None
+    assert _conv("wrKeep").ended_at is None
+    assert [x.status for x in _suggestions("wrOld")] == [SuggestionStatus.CLOSED]
+    assert [x.status for x in _suggestions("wrKeep")] == [SuggestionStatus.READY]
+
+
+def test_release_once_waits_when_accounts_unknown(client, monkeypatch):
+    monkeypatch.setattr(settings, "send_agent_token", "test-token")
+    assert client.post("/api/agent/heartbeat", headers=AUTH, json={"agent_id": "pc1", "wecom_ready": True}).status_code == 200
+    _seed_old("wrOld", [FAN])
+    with db.SessionLocal() as s:
+        assert reach.release_once(s) == 0
+        assert s.get(SyncCursor, reach.RELEASE_KEY) is None  # 没记「跑过」，认出号后下次启动再跑
+    assert _conv("wrOld").ended_at is None
+
+
+def test_offline_agent_still_counts(agents):
+    """发送电脑停了好几天（超过「忘掉」的天数）：它的号所在的群照常显示，不因为电脑停了就不见。"""
+    _msg(agents, "wrMid", ["pingtai", OTHER])
+    with db.SessionLocal() as s:
+        from app.models import SendAgent
+        s.get(SendAgent, "客服电脑2").last_seen = datetime.now(timezone.utc) - timedelta(days=30)
+        s.commit()
+    assert "wrMid" in _groups(agents)
