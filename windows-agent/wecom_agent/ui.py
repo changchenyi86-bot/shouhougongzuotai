@@ -72,6 +72,9 @@ LONG_TEXT = 12  # 去掉空白、符号后至少这么多字才按长消息放�
 MENU_ANCHORS = {"复制", "转发", "多选", "收藏", "删除", "引用", "另存为", "翻译", "回复"}  # 右键菜单里常见的项
 RECALL_TOOLBAR_HEIGHT = 0.06  # 输入框上方工具栏占窗口高度的比例；真机可调
 RECALL_IMAGE_SCORE = 0.85  # 图片匹配阈值；真机可调
+IMAGE_STEP = 1.08  # 找图片时粗找：每次把原图放大这个倍数再比
+IMAGE_PEAKS = 2  # 粗找没对上时，最像的几个宽度附近逐个像素细找
+IMAGE_PROMISING = 0.4  # 粗找分数低于这个的宽度不值得细找（附近也不会有峰）
 # 点了「撤回」后可能弹出的小窗里要点的按钮：二次确认，或第一次撤回时只出一次的说明
 # （「你可以撤回24小时内发送的消息（旧版本不支持此功能）」，点「我知道了」后才真正撤回）
 RECALL_CONFIRM_BUTTONS = ("撤回", "确定", "我知道了", "知道了")
@@ -95,6 +98,9 @@ QUOTE_MENU = ("引用",)  # 右键菜单里引用那一项（企业微信 5.0：
 # 不用再翻（12-07 中粮信托：第 1 屏就有、却没认出来，白翻了 20 屏、54 秒）。分隔线只到分钟，再留 2 分钟余量
 SEPARATOR_MARGIN = 180
 SEPARATOR_SPAN = (0.2, 0.65)  # 时间分隔线在聊天区正中：中点要落在识字范围宽度的这一段里（右边可能带着群成员栏）
+# 找图片时不识字；为了认出时间分隔线，没找到的那屏只认这一竖条（比整屏快）。碰到竖条左右边的字不算：那是气泡里被截断的话
+SEPARATOR_STRIP = (0.1, 0.75)
+SPOT_MARGIN = 24  # 右键前复查：要点的那条消息上下左右各多看这么多像素，这一块没变就照常点
 
 
 def _now() -> datetime:
@@ -795,6 +801,35 @@ def changed_box(a, b) -> tuple[int, int, int, int] | None:
     return diff.getbbox()
 
 
+def image_widths(limit: int, peak: int | None = None) -> list[int]:
+    """找图片时要把原图缩到哪些宽度去比。
+
+    peak 不给：从 40 像素起每次放大 IMAGE_STEP 的粗找。给了 peak：这个宽度前后各一步之内逐个像素细找。
+    真机 12-07 东北证券：624×114 的截图在聊天里显示成 482 像素宽，只有 479~485 这几个宽度分数过得了门槛
+    （差 3 个像素就掉到 0.85 以下），粗找挨着的两步 467（0.62）和 504（0.55）正好把它跨过去了。
+    """
+    if peak is not None:
+        return [w for w in range(int(peak / IMAGE_STEP), min(limit, round(peak * IMAGE_STEP)) + 1) if w >= 40]
+    out, width = [], 40
+    while width <= limit:
+        out.append(width)
+        width = max(width + 1, round(width * IMAGE_STEP))
+    return out
+
+
+def spot_still(box, a, b, location) -> bool:
+    """box 这块的两张截图里，要点的那条消息（屏幕坐标 location）连同上下左右 SPOT_MARGIN 像素是不是一模一样。
+    往上挤了一条、往下滚了一点，这一块都会变；只有别处变了才算这条没动。"""
+    if a.size != b.size:
+        return False
+    width, height = a.size
+    area = (max(0, location[0] - box[0] - SPOT_MARGIN), max(0, location[1] - box[1] - SPOT_MARGIN),
+            min(width, location[2] - box[0] + SPOT_MARGIN), min(height, location[3] - box[1] + SPOT_MARGIN))
+    if area[2] <= area[0] or area[3] <= area[1]:
+        return False
+    return same_pixels(a.crop(area), b.crop(area))
+
+
 class Ocr:
     """离线识字（RapidOCR，不联网）。模型在发送程序启动时加载好（约 1~2 秒），不占第一条消息的时间。"""
 
@@ -931,6 +966,7 @@ class WeComDriver:
         self._search_moved = True  # 输入群名后搜索区有没有过变化
         self._recall_seen: list[OcrLine] = []  # 找消息（撤回、引用）时最后一屏识别到的文字（没找到时写进日志）
         self._pages_seen: list[str] = []  # 找消息时每一屏从哪条到哪条（没找到时写进日志，看翻屏有没有漏）
+        self._image_best: float | None = None  # 找图片时这一屏最像的那块有多像（找的不是图片时为 None）
         # 各个聊天上次找消息后停在往上多少格（发送程序启动后还没找过的聊天按最远算），下次只要往下滚这么多就回到最新消息
         self._left_up: dict[tuple[str, bool], int] = {}
         self._pressed = False
@@ -1527,7 +1563,7 @@ class WeComDriver:
                 location, frame = self._find_up(
                     box, locate, lambda: self._ensure_front(rect, area),
                     (lambda n: save_screen(f"recall-page{n}")) if self.cfg.recall_debug else None,
-                    chat=(group_name, bool(single)), sent_at=local_time(sent_at))
+                    chat=(group_name, bool(single)), sent_at=local_time(sent_at), image=kind == "图片")
                 self._mark(f"查找{label}")
                 if frame is None:
                     raise UIError("聊天记录一直在滚动，没法确定要撤回的消息在哪，未撤回")
@@ -1656,13 +1692,15 @@ class WeComDriver:
             if timing := self.timing():
                 log.info("撤回用时%s", timing)
 
-    def _find_up(self, box, locate, before_page=None, shot=None, chat=None, sent_at: datetime | None = None):
+    def _find_up(self, box, locate, before_page=None, shot=None, chat=None, sent_at: datetime | None = None,
+                 image: bool = False):
         """从最新消息往上一屏一屏地找。每屏等画面停稳再认（企业微信滚动有动画，没停稳就点会点到别的消息）。
 
         每次翻 page_notches 格，比聊天区矮、相邻两屏有重叠，不会有消息夹在两屏之间看不到。
         before_page()：每屏认之前做的检查；shot(n)：第 n 屏没找到时留截图（排查用）。
         chat：(群名, 是不是单聊)，记下这次往上翻了多少格，下次在这个聊天里找时往下滚够就行。
         sent_at：要找的消息是什么时候发的（本机时间）；某屏看到更早的时间分隔线就不再往上翻。
+        image：找的是图片（以图找图，不识字）；这时为了看时间分隔线，只认聊天区正中那一竖条的字。
         返回 (位置, 那一屏的截图)；没找到返回 (None, 最后一屏)；画面一直在动返回 (None, None)。
         """
         step = max(1, int(getattr(self.cfg, "page_notches", 3) or 3))
@@ -1699,16 +1737,26 @@ class WeComDriver:
                         return None, frame
                 else:
                     still, last = 0, frame
-                    self._recall_seen = []
+                    self._recall_seen, self._image_best = [], None
                     location = locate(frame)
                     if location:
                         if page >= 6:  # 原来最多看 6 屏；记一下翻到第几屏才找到，看 20 屏够不够、慢了多少
                             log.info("找消息：往上翻到第 %d 屏才找到", page + 1)
                         return location, frame
-                    self._pages_seen.append(f"第{page + 1}屏 {self._page_brief(self._recall_seen)}")
+                    lines = self._recall_seen
+                    if image:
+                        # 找图片是以图找图、不识字，所以这屏不是「没认出字」；记一下最像的那块有多像。
+                        # 为了还能看到时间分隔线，只认聊天区正中那一竖条的字
+                        # （12-07 东北证券：引用图片，图就在第 1 屏却没对上，又白翻了 19 屏、42 秒）
+                        best = "" if self._image_best is None else f"（最像 {self._image_best:.2f}）"
+                        brief = f"图片没对上{best}"
+                        lines = self._separator_lines(box, frame) if sent_at is not None else []
+                    else:
+                        brief = self._page_brief(lines)
+                    self._pages_seen.append(f"第{page + 1}屏 {brief}")
                     if shot:
                         shot(page + 1)
-                    passed = self._older_separator(box, self._recall_seen, sent_at)
+                    passed = self._older_separator(box, lines, sent_at)
                     if passed:
                         log.info("找消息：第 %d 屏有时间分隔线「%s」，比要找的消息早，再往上都是更早的消息，不再往上翻",
                                  page + 1, passed)
@@ -1741,6 +1789,18 @@ class WeComDriver:
                 return ln.text
         return None
 
+    def _separator_lines(self, box, frame) -> list[OcrLine]:
+        """只认聊天区正中一竖条（SEPARATOR_STRIP）里的字，用来看有没有时间分隔线。
+        碰到竖条左右边的字不要：那是左右两边气泡里被竖条截断的话，截出来的半句可能正好像「14:00」。"""
+        width = box[2] - box[0]
+        left, right = int(SEPARATOR_STRIP[0] * width), int(SEPARATOR_STRIP[1] * width)
+        if right - left < 2:
+            return []
+        strip = (box[0] + left, box[1], box[0] + right, box[3])
+        lines = self.ocr.read(strip, image=frame.crop((left, 0, right, frame.size[1])))
+        edge = 4
+        return [ln for ln in lines if ln.x0 > strip[0] + edge and ln.x1 < strip[2] - edge]
+
     def _find_pages(self) -> int:
         """找消息时最多看几屏：config.ini [ui] find_pages，没写或写错用 FIND_PAGES。"""
         try:
@@ -1759,15 +1819,33 @@ class WeComDriver:
 
     def _recheck(self, box, frame, location, locate):
         """右键前再看一眼：画面还和找到时一样就用原来的位置；变了（还在滚动、来了新消息）就等停稳重新找，
-        最多 3 次。找不准返回 None。"""
+        最多 3 次。找不准返回 None。
+
+        画面别处变了、要点的那条消息和它上下一圈没变，也照常点：消息还在原地，点不错。
+        真机 12-07 中鼎立天（客服电脑2）：三次复查画面都变了、三次找到的位置一模一样，最后没引用上；
+        那段时间群里没有新消息，截图里也没有动图，最可能是滚动条停下后淡出这类和消息无关的变化。"""
         for attempt in range(3):
-            if not differs(self._grab(box)[0], frame):
+            now = self._grab(box)[0]
+            if not differs(now, frame):
                 return location
+            changed = changed_box(frame, now)
+            if spot_still(box, frame, now, location):
+                log.info("找消息：右键前画面有变化（在 %s），要点的那条和它上下没变，照常点",
+                         self._box_text(box, changed))
+                return location
+            log.info("找消息：右键前画面变了（在 %s），等停稳重新找", self._box_text(box, changed))
             frame = self._settled(box) if attempt < 2 else None
             location = locate(frame) if frame is not None else None
             if not location:
                 return None
         return location
+
+    @staticmethod
+    def _box_text(box, changed) -> str:
+        """日志里写变化的范围（换成屏幕坐标）。"""
+        if not changed:
+            return "看不出哪里"
+        return f"({box[0] + changed[0]},{box[1] + changed[1]})-({box[0] + changed[2]},{box[1] + changed[3]})"
 
     def _wheel(self, notches: int) -> None:
         """滚轮滚几格：正数往上（看更早的消息），负数往下。一格发一次，不依赖程序怎么处理一次滚多格。"""
@@ -1803,9 +1881,15 @@ class WeComDriver:
         if source is None or source.shape[0] < 2 or source.shape[1] < 2:
             return None
         screen = cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
-        best, result, width = RECALL_IMAGE_SCORE, None, 40
-        while width <= screen.shape[1] // 2:
+        limit = screen.shape[1] // 2
+        scored: dict[int, tuple[float, tuple[int, int, int, int] | None]] = {}
+
+        def look(width: int) -> float:
+            """把原图缩到这么宽，在聊天区里找最像的一块：返回有多像（0~1），顺便记下在哪。"""
+            if width in scored:
+                return scored[width][0]
             height = round(width * source.shape[0] / source.shape[1])
+            score, spot = -1.0, None
             if 1 < height <= screen.shape[0]:
                 template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)
                 if np.std(template) > 1:
@@ -1816,12 +1900,21 @@ class WeComDriver:
                     else:
                         scores[:, int(screen.shape[1] * OWN_LEFT):] = -1
                     _, score, _, point = cv2.minMaxLoc(scores)
-                    if score >= best:
-                        best = score
-                        result = (box[0] + point[0], box[1] + point[1],
-                                  box[0] + point[0] + width, box[1] + point[1] + height)
-            width = max(width + 1, round(width * 1.08))
-        return result
+                    spot = (box[0] + point[0], box[1] + point[1],
+                            box[0] + point[0] + width, box[1] + point[1] + height)
+            scored[width] = (score, spot)
+            return score
+
+        coarse = image_widths(limit)
+        if max((look(w) for w in coarse), default=-1.0) < RECALL_IMAGE_SCORE:
+            # 粗找没对上：峰可能窄得正好夹在两步中间，像一点的那几个宽度前后各一步之内逐个像素再看
+            for peak in [w for w in sorted(coarse, key=lambda w: -scored[w][0])[:IMAGE_PEAKS]
+                         if scored[w][0] >= IMAGE_PROMISING]:
+                for width in image_widths(limit, peak):
+                    look(width)
+        score, spot = max(scored.values(), key=lambda s: s[0], default=(-1.0, None))
+        self._image_best = max(score, 0.0)
+        return spot if score >= RECALL_IMAGE_SCORE else None
 
     # ---- 引用 ----
 
@@ -1852,7 +1945,8 @@ class WeComDriver:
         compose = self._compose_box(rect)
         locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
         location, frame = self._find_up(box, locate, shot=lambda n: self._quote_shot(f"quote-page{n}"),
-                                        chat=(name, bool(self._single)), sent_at=local_time(quote.sent_at))
+                                        chat=(name, bool(self._single)), sent_at=local_time(quote.sent_at),
+                                        image=kind == "image")
         self._mark("查找引用的消息")
         if frame is None:
             return "聊天记录一直在滚动，没法确定原消息的位置"
