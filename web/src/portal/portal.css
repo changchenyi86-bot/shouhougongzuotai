@@ -57,13 +57,52 @@
 .tk-log li.pt-done::before { background: var(--ok); }
 
 /* 弹窗：完成、阻塞、发布表单 */
-.dialog.pt-small-dialog { max-width: 440px; }
+.dialog.tk-dialog.pt-small-dialog { max-width: 440px; }
 .pt-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-2); }
 .pt-field input[type="datetime-local"] { height: 34px; padding: 0 10px; font-size: 13.5px; color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--panel); }
 .pt-field-err { margin: -4px 0 0; font-size: 12.5px; }
 .pt-tip { margin: 0; font-size: 13px; }
 
+/* 发布任务：分成几块，标题和按钮固定、中间滚动 */
 .dialog.pt-form-dialog { max-width: 720px; }
+.dialog.tk-dialog.pt-sections { max-width: 720px; padding: 0; gap: 0; overflow: hidden; }
+.dialog .pt-form-head { margin: 0; padding: 20px 24px 4px; }
+.pt-form-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 24px; }
+.pt-form-foot { display: flex; flex-direction: column; gap: 8px; padding: 12px 24px 16px; border-top: 1px solid var(--border); }
+.pt-form-foot .dialog-actions { margin-top: 0; }
+.pt-sec { padding: 16px 0 20px; }
+.pt-sec + .pt-sec { border-top: 1px solid var(--border); }
+.pt-sec > h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--text); }
+.pt-sec > h4::before { content: ""; flex: none; width: 3px; height: 14px; border-radius: 2px; background: var(--primary-bg); }
+.pt-sec > h4 small { font-size: 12px; font-weight: 400; color: var(--text-3); }
+.pt-sub { font-size: 12px; color: var(--text-3); line-height: 1.5; }
+.pt-sub .link { margin: 0; font-size: 12px; }
+.pt-label > span:first-child { display: inline-flex; gap: 2px; align-items: baseline; }
+/* 两三个里选一个：一排分段按钮，选中的浮起来 */
+.pt-seg { display: flex; gap: 4px; padding: 3px; border-radius: var(--radius-sm); background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); }
+.dialog .pt-seg button {
+  flex: 1;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 3px);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background .15s, color .15s, box-shadow .15s;
+}
+.dialog .pt-seg button:hover { color: var(--text); }
+.dialog .pt-seg button.on { background: var(--panel); color: var(--accent-text); font-weight: 600; box-shadow: 0 0 0 1px var(--border-strong), 0 1px 2px rgba(16, 16, 24, .08); }
+.dialog .pt-seg button:focus-visible { box-shadow: var(--focus-ring); }
+.pt-opts.pt-groups { flex-direction: column; align-items: flex-start; gap: 8px; }
+.pt-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.pt-opts.pt-projects-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.dialog .pt-opts.pt-projects-pick button { justify-content: flex-start; align-items: center; height: 36px; min-width: 0; border-radius: var(--radius-sm); }
+.dialog .pt-opts.pt-projects-pick button b { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
+.dialog .pt-opts.pt-projects-pick button small { flex: 1; min-width: 0; max-width: none; text-align: left; }
+.pt-sec button.link.pt-more { margin: 8px 0 0; font-size: 12.5px; }
+.pt-loose-head { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 8px; }
 .pt-form-dialog .tk-form label > span:first-child { display: inline-flex; gap: 2px; align-items: baseline; }
 .pt-form-dialog input[type="date"], .pt-form-dialog input[type="number"] {
   height: 34px;
@@ -80,28 +119,43 @@
 .pt-span3 { grid-column: 1 / -1; }
 .pt-hint { margin: -4px 0 0; font-size: 12px; color: var(--text-3); line-height: 1.6; }
 .pt-hint .link { margin: 0 0 0 6px; font-size: 12px; }
+.pt-missing { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--warn); line-height: 1.6; }
+.pt-missing .link { height: auto; margin: 0 0 0 4px; padding: 0; font-size: 12px; font-weight: 500; }
 .pt-field-row { display: flex; flex-direction: column; gap: 6px; }
 .pt-label { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 12.5px; color: var(--text-2); }
 .pt-label small { font-size: 12px; }
 .pt-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 可多选的选项：没选是灰底，选中是主色描边、带勾 */
 .dialog .pt-opts button {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
   height: 30px;
   padding: 0 12px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   border-radius: 999px;
-  background: var(--panel);
+  background: var(--hover);
   color: var(--text-2);
   font: inherit;
   font-size: 13px;
   line-height: 28px;
   cursor: pointer;
-  transition: background .12s, border-color .12s, color .12s;
+  transition: background .15s, border-color .15s, color .15s;
 }
-.dialog .pt-opts button:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
-.dialog .pt-opts button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.dialog .pt-opts button:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+.dialog .pt-opts button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600; box-shadow: inset 0 0 0 .5px var(--accent); }
+.dialog .pt-opts button.on:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
+.dialog .pt-opts button.on::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  margin-left: -2px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6l4.5-5' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6l4.5-5' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .dialog .pt-opts button small { font-size: 11.5px; font-weight: 400; color: var(--text-3); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dialog .pt-opts button:disabled { opacity: .4; cursor: not-allowed; }
 .pt-none { margin: 0; font-size: 12.5px; }
@@ -110,6 +164,12 @@
 @media (max-width: 900px) {
   .pt-layout { height: auto; }
   .pt-span2 { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  .dialog .pt-form-head { padding: 16px 16px 4px; }
+  .pt-form-body { padding: 0 16px; }
+  .pt-form-foot { padding: 12px 16px; }
+  .pt-sections .tk-form { grid-template-columns: 1fr; }
 }
 
 .pt-form-dialog input:disabled,

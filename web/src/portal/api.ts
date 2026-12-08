@@ -77,7 +77,7 @@ export function fetchPortalMe(fresh = false): Promise<PortalUser> {
   return meCache;
 }
 
-export const rolesOf = (u: PortalUser | null) =>
+export const rolesOf = (u: Pick<PortalUser, "role"> | null) =>
   (u?.role ?? "")
     .split(",")
     .map((r) => r.trim())

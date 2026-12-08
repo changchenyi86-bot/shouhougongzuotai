@@ -867,11 +867,19 @@ let projects = PROJECT_SEEDS.map((p, index) => {
   const customer = CUSTOMERS.find(c => c.id === p.customer)!;
   return {
     id: index + 1, source_id: null, project_no_oa: `DEMO-${String(index + 1).padStart(4, "0")}`,
-    simple_name: customer.name, project_name: p.name, company_name: customer.name, create_time: day(-360),
-    is_agent: p.agent, sign_type: p.sign, product_lines: p.lines, closing_standard: p.closing,
+    simple_name: customer.name as string, project_name: p.name as string, company_name: customer.name as string, create_time: day(-360),
+    is_agent: p.agent, sign_type: p.sign, product_lines: p.lines as string, closing_standard: p.closing as string,
     closing_time: p.closed ? day(p.closed) : "", maintenance_months: p.months, remark: ""
   };
 });
+// 还没对应到客户的项目（真实数据里有不少）：发布任务时收在「没对应客户的项目」里
+for (const [i, name] of ["示例数据中台维保服务", "示例驱动数据平台维保", "示例集团 BI 订阅续费"].entries()) {
+  projects.push({
+    id: projects.length + 1, source_id: null, project_no_oa: `DEMO-${String(900 + i)}`,
+    simple_name: "", project_name: name, company_name: "", create_time: day(-200 + i * 30),
+    is_agent: "否", sign_type: "复购", product_lines: "", closing_standard: "", closing_time: "", maintenance_months: 12, remark: ""
+  });
+}
 let tasks = TASK_SEEDS.map((t, index) => {
   const project = projects.find(p => p.simple_name === CUSTOMERS[t.customer - 1].name
     && p.product_lines.includes(t.product)) ?? projects.find(p => p.simple_name === CUSTOMERS[t.customer - 1].name)!;

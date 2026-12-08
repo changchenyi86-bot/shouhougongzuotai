@@ -346,7 +346,7 @@ export const fetchCodes = () =>
 /* ---------- 权限 ---------- */
 
 /** 新建、修改、删除客户，维护项目关联：超级管理员、管理员、客户中心管理员 */
-export const isCustomerAdmin = (u: PortalUser | null) =>
+export const isCustomerAdmin = (u: Pick<PortalUser, "role"> | null) =>
   rolesOf(u).some((r) => r === "super_admin" || r === "admin" || r === "customer_center_admin");
 
 /* ---------- 口径 ---------- */
