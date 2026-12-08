@@ -2,6 +2,7 @@
 // 字段、口径、校验照旧系统 frontend/app/ops/work-tasks 搬过来，同事用起来和旧系统一样。
 import { portalGet, portalSend, rolesOf, type PortalUser } from "../api";
 import { listCustomers, normProduct, owners } from "../customers/api";
+import type { Governance } from "./governance/api";
 
 /* ---------- 数据 ---------- */
 
@@ -106,19 +107,7 @@ export interface CompletionPayload {
   customer_complaint?: boolean;
   complaint_note?: string;
 }
-export interface GovernanceTarget {
-  kind: "customer" | "environment" | "common";
-  customer_name: string;
-  environment: string;
-  excluded: boolean;
-}
-export interface Governance {
-  id: number;
-  title: string;
-  status: string;
-  owner: string;
-  targets: GovernanceTarget[];
-}
+export type { Governance, GovernanceTarget } from "./governance/api";
 export interface DailyReportResult {
   created: number;
   failed: number;

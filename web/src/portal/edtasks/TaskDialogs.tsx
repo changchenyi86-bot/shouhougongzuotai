@@ -287,7 +287,7 @@ export function TaskDetail({
             {task.status === "completed" ? <Info label="完成日期">{completionText(task)}</Info> : <Info label="计划截止">{deadline}</Info>}
             {Boolean(task.governance_id) && (
               <Info label="关联运维治理">
-                <a href={governanceURL(task.governance_id)} target="_blank" rel="noreferrer">
+                <a href={governanceURL(task.governance_id)}>
                   #{task.governance_id} {task.governance_title || "查看治理事项"}
                 </a>
               </Info>

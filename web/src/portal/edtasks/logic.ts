@@ -14,6 +14,7 @@ import {
   type WorkTask,
   type WorkTaskType,
 } from "./api";
+import { GOV_HOME, govHash } from "./governance/api";
 
 /* ---------- 本地偏好（草稿、视图、最近填写） ---------- */
 
@@ -39,7 +40,9 @@ export function savePref(key: string, value: unknown) {
 /* ---------- 还没搬进工作台的页面：去旧系统 ---------- */
 
 export const oldURL = (path: string) => OLD_PORTAL + path;
-export const governanceURL = (id?: number) => oldURL(`/ops/work-tasks?tab=governance${id ? `&governance_id=${id}` : ""}`);
+/** 运维治理已搬进工作台：打开某项治理，或带着来源（任务、跟进记录、故障、高频问题）新建 */
+export const governanceURL = (id?: number) => (id ? `#ed-tasks/governance/${id}` : "#ed-tasks/governance");
+export const newGovernanceURL = (source: ImprovementSource) => govHash({ ...GOV_HOME, source });
 export const versionsURL = (instanceId?: string | number) =>
   oldURL(instanceId ? `/ops/work-tasks/versions?tab=ledger&instance_id=${instanceId}` : "/ops/work-tasks/versions");
 export function improvementSourceLabel(s: ImprovementSource) {
@@ -62,6 +65,11 @@ const MOVED: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^\/ops\/work-tasks\?tab=incidents&incident_id=(\d+)$/, (m) => `#ed-tasks/incidents/${m[1]}`],
   [/^\/ops\/work-tasks\?tab=incidents&record=retro&retro_id=(\d+)$/, (m) => `#ed-tasks/retro/${m[1]}`],
   [/^\/ops\/work-tasks\?tab=incidents(?:&record=(complaints|retro))?$/, (m) => `#ed-tasks/${m[1] || "incidents"}`],
+  [/^\/ops\/work-tasks\?tab=governance&governance_view=block-history$/, () => "#ed-tasks/block-history"],
+  [/^\/ops\/work-tasks\?tab=governance&governance_id=(\d+)(&confirm=mine)?$/, (m) => `#ed-tasks/governance/${m[1]}${m[2] ? "/mine" : ""}`],
+  [/^\/ops\/work-tasks\?tab=governance&governance_source_(task|retrospective|incident)=(\d+)$/, (m) => `#ed-tasks/governance/new/${m[1] === "retrospective" ? "retro" : m[1]}/${m[2]}`],
+  [/^\/ops\/work-tasks\?tab=governance&governance_source_issue=(.+)$/, (m) => newGovernanceURL({ issue: new URLSearchParams(`v=${m[1]}`).get("v") || "" })],
+  [/^\/ops\/work-tasks\?tab=governance$/, () => "#ed-tasks/governance"],
 ];
 export function edLink(path: string): { href: string; here: boolean } {
   for (const [re, to] of MOVED) {

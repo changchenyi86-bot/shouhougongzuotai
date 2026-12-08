@@ -4,7 +4,7 @@ import { BookOpen, Check, ExternalLink, Search } from "lucide-react";
 import Modal from "../../duty/Modal";
 import PeopleInput from "../../PeopleInput";
 import { fmtDate, type WorkTask } from "../api";
-import { governanceURL, oldURL } from "../logic";
+import { governanceURL, newGovernanceURL } from "../logic";
 import {
   FOLLOW_UP_MODES,
   RECORD_ENVS,
@@ -614,7 +614,7 @@ export function SummaryEditor({ incidentId = 0, reviewId = 0, onSaved, onShareTo
             </div>
           ))}
           {governances.map((g) => (
-            <a key={g.id} className="ic-gov" href={governanceURL(g.id)} target="_blank" rel="noreferrer">
+            <a key={g.id} className="ic-gov" href={governanceURL(g.id)}>
               治理 #{g.id} · {g.title}
             </a>
           ))}
@@ -628,7 +628,7 @@ export function SummaryEditor({ incidentId = 0, reviewId = 0, onSaved, onShareTo
       {record.id > 0 && record.source === "incident" && (
         <details className="ic-others">
           <summary>涉及其他客户？</summary>
-          <a href={oldURL(`/ops/work-tasks?tab=governance&governance_source_retrospective=${record.id}`)} target="_blank" rel="noreferrer">
+          <a href={newGovernanceURL({ retrospective_id: record.id })}>
             发起治理，排查其他客户是否受到影响 →
           </a>
         </details>

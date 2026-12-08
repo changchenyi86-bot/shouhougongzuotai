@@ -1,5 +1,6 @@
 // 演示模式：ED运维任务的虚构数据。认领、完成、阻塞、转派、编辑、删除、批量新建、日常填报照旧系统的规则简化着算。
 import { MockHttpError } from "./httpError";
+import { govPickList, govTitle } from "./governanceMock";
 
 type Row = Record<string, any>;
 export type EdMe = { id: number; name: string; role: string; org_group: string };
@@ -83,30 +84,6 @@ const REMARKS: Record<string, string> = {
   "3:数开平台": "生产环境堡垒机需要客户运维陪同登录；升级前要给客户发变更方案。",
   "5:数开平台": "月底结账期间（每月 28 日到次月 2 日）不做任何变更。",
 };
-
-const GOVERNANCE: Row[] = [
-  {
-    id: 41,
-    title: "HDFS 小文件治理",
-    status: "in_progress",
-    owner: "胡耀民",
-    targets: [
-      { kind: "customer", customer_name: "示例青岚科技", environment: "", excluded: false },
-      { kind: "customer", customer_name: "示例远帆能源", environment: "", excluded: false },
-    ],
-  },
-  { id: 42, title: "调度任务告警阈值统一", status: "not_started", owner: "林涛", targets: [{ kind: "common", customer_name: "", environment: "", excluded: false }] },
-  {
-    id: 43,
-    title: "生产环境证书到期巡检",
-    status: "pending",
-    owner: "李四",
-    targets: [
-      { kind: "environment", customer_name: "示例白露数据", environment: "生产环境", excluded: false },
-      { kind: "environment", customer_name: "示例山川零售", environment: "生产环境", excluded: true },
-    ],
-  },
-];
 
 type Seed = [
   title: string,
@@ -204,6 +181,16 @@ function seed() {
     if (assignee && assignee !== creator) log(id, "claim", assignee, "", at(-5, "09:30"));
     if (status === "blocked") log(id, "block", assignee, t.block_reason, t.blocked_at);
     if (status === "completed") log(id, "complete", assignee, t.outcome_note, t.completed_at);
+  }
+  // 已经解除过的阻塞（阻塞历史里看得到）：[任务标题, 阻塞时间, 原因, 解除时间（空的就是随任务完成结束）]
+  for (const [title, from, reason, to] of [
+    ["Spark 作业 OOM 故障处理", at(-2, "10:05"), "等客户确认能否临时停掉夜间批次。", at(-2, "15:40")],
+    ["测试环境升级到 V10.4.0", at(-6, "14:10"), "客户测试环境磁盘不够，等扩容。", ""],
+  ] as const) {
+    const t = tasks.find((x) => x.title.endsWith(title));
+    if (!t) continue;
+    log(t.id, "block", t.assignee, reason, from);
+    if (to) log(t.id, "unblock", t.assignee, "", to);
   }
   for (const [days, customer, environment, type, title, hours, who] of REPORTS) {
     const id = ++seq;
@@ -312,7 +299,7 @@ function newTask(d: Row, me: EdMe, source: string): Row {
     outcome_note: "",
     outcome_url: "",
     governance_id: d.governance_id || 0,
-    governance_title: GOVERNANCE.find((g) => g.id === d.governance_id)?.title || "",
+    governance_title: govTitle(Number(d.governance_id) || 0),
     source,
     created_by: me.name,
     created_by_id: me.id,
@@ -342,12 +329,6 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
     );
     return ok({ items: clone(items), total: items.length, customer_id: name ? CUSTOMER_IDS[name] || 0 : 0 });
   }
-  if (path === "ops/governance" && get) {
-    const s = (q.get("q") || "").trim();
-    return ok({ items: clone(GOVERNANCE.filter((g) => !s || g.title.includes(s))), total: GOVERNANCE.length });
-  }
-  const gov = path.match(/^ops\/governance\/(\d+)$/);
-  if (gov && get) return ok(clone(GOVERNANCE.find((g) => g.id === Number(gov[1])) ?? fail(404, "Not Found")));
   if (path === "customer-envs/remark" && get) {
     const id = Number(q.get("customer_id")),
       product = q.get("product_type") || "";
@@ -421,7 +402,7 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
     for (const k of ["title", "description", "task_type", "priority", "customer_name", "product_type", "environment", "type_fields", "due_at", "outcome_note", "outcome_url"]) if (k in d) t[k] = d[k];
     if ("actual_hours" in d && t.status === "completed") t.actual_hours = Number(d.actual_hours) || 0;
     t.governance_id = Number(d.governance_id) || 0;
-    t.governance_title = GOVERNANCE.find((g) => g.id === t.governance_id)?.title || "";
+    t.governance_title = govTitle(t.governance_id);
     if (t.status === "published" && assignee) t.status = "in_progress";
     else if (t.status === "in_progress" && !assignee) t.status = "published";
     t.assignee = assignee;
@@ -437,7 +418,7 @@ export function handleEdTasks(path: string, q: URLSearchParams, method: string, 
     if (t.status !== "in_progress") fail(409, "invalid task status transition");
     if (!(Number(d.actual_hours) > 0)) fail(400, "invalid task payload");
     Object.assign(t, { status: "completed", actual_hours: Number(d.actual_hours), outcome_note: d.outcome_note, outcome_url: d.outcome_url || "", completed_at: new Date().toISOString() });
-    if (d.governance_id) Object.assign(t, { governance_id: d.governance_id, governance_title: GOVERNANCE.find((g) => g.id === d.governance_id)?.title || "" });
+    if (d.governance_id) Object.assign(t, { governance_id: d.governance_id, governance_title: govTitle(Number(d.governance_id)) });
     if (d.customer_complaint) t.management = { ...t.management, customer_complaint: true, complaint_note: d.complaint_note || "" };
   } else if (action === "block") {
     if (t.status === "completed" || t.status === "blocked") fail(409, "invalid task status transition");
@@ -483,7 +464,7 @@ export function edBoardSources(kind: string, q: string, limit = 20): Row[] {
         url: `/ops/work-tasks?task_id=${t.id}`,
       }));
   if (kind === "governance")
-    return GOVERNANCE.filter((g) => !s || g.title.includes(s)).map((g) => ({
+    return govPickList(s).map((g) => ({
       suggested_category: "procedure",
       suggested_status: "evolving",
       kind: "governance",
@@ -528,4 +509,36 @@ export function edLinkRetroTask(taskId: number, rt: Row, environment: string) {
   const sources = t!.management?.improvement_sources || [];
   if (!retroOf(t!, rt.id)) t!.management = { ...(t!.management || {}), improvement_sources: [...sources, { retrospective_id: rt.id }] };
   touch(t!);
+}
+
+/* 运维治理用（governanceMock）：取任务、按治理建计划任务、客户环境、阻塞记录 */
+/** 某条任务（不存在或已删除时为空） */
+export function edTask(id: number): Row | undefined {
+  seed();
+  const t = tasks.find((x) => x.id === id);
+  return t ? clone(t) : undefined;
+}
+/** 按条件找任务 */
+export function edTasksWhere(pred: (t: Row) => boolean): Row[] {
+  seed();
+  return clone(tasks.filter(pred));
+}
+/** 治理建计划任务：进行中，负责人、客户、环境、截止都由治理带入 */
+export function edAddGovTask(d: Row, me: EdMe): Row {
+  seed();
+  const t = newTask({ priority: "P3", ...d }, me, "ops");
+  t.status = "in_progress";
+  t.started_at = t.created_at;
+  tasks.push(t);
+  log(t.id, "create", me.name);
+  return clone(t);
+}
+/** 客户的具体环境（版本台账） */
+export const edEnvironmentsOf = (customer: string): Row[] => clone(ENVS.filter((e) => e.customer_name === customer));
+/** 演示客户：名称 → 编号 */
+export const edCustomers = (): [string, number][] => Object.entries(CUSTOMER_IDS);
+/** 阻塞、解除、完成的操作记录，按时间先后 */
+export function edBlockLogs(): Row[] {
+  seed();
+  return clone(logs.filter((l) => ["block", "unblock", "complete"].includes(l.action)).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)));
 }

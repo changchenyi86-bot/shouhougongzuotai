@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import Modal from "../../duty/Modal";
 import { fmtDateTime, type PortalUser } from "../../api";
-import { oldURL } from "../logic";
+import { newGovernanceURL } from "../logic";
 import { EdLink } from "../fields";
 import { CaseForm, RecordForm, Screenshots } from "./BoardForms";
 import {
@@ -357,14 +357,8 @@ function Detail({
                 <button type="button" className="dt-link tb-link-lg" onClick={onShare}>
                   分享到公共信息
                 </button>
-                <a
-                  className="tb-doc-link"
-                  href={oldURL(`/ops/work-tasks?tab=governance&governance_source_issue=${encodeURIComponent(`平台缺陷 #${detail.id}：${detail.title} ${detail.document_url}`)}`)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a className="tb-doc-link" href={newGovernanceURL({ issue: `平台缺陷 #${detail.id}：${detail.title} ${detail.document_url}` })}>
                   发起治理
-                  <ArrowUpRight size={12} aria-hidden="true" />
                 </a>
               </>
             )}

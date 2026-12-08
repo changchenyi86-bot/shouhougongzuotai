@@ -144,24 +144,41 @@ def test_only_merged_parts(client, fake):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
     assert client.delete("/api/portal/ops/changes/7").status_code == 404
     assert client.get("/api/portal/ops/changes/upgrade-stats").status_code == 404
-    # ED运维任务：看、新建计划任务、日常填报、编辑、删除、认领、完成、阻塞、解除阻塞、转派；类型、统计、治理、客户备注只读
+    # ED运维任务：看、新建计划任务、日常填报、编辑、删除、认领、完成、阻塞、解除阻塞、转派；类型、统计、客户备注只读
     for path in ("ops/work-tasks", "ops/work-tasks/9", "ops/work-tasks/9/logs", "ops/work-task-types", "ops/work-task-stats",
-                 "ops/ed-versions/environments", "ops/governance", "ops/governance/4", "customer-envs/remark"):
+                 "ops/ed-versions/environments", "customer-envs/remark"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path
     for path in ("ops/work-tasks/batch", "ops/work-tasks/report", "ops/work-tasks/9/claim", "ops/work-tasks/9/complete",
                  "ops/work-tasks/9/block", "ops/work-tasks/9/unblock", "ops/work-tasks/9/transfer"):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
     assert client.put("/api/portal/ops/work-tasks/9", json={}).status_code == 200
     assert client.delete("/api/portal/ops/work-tasks/9").status_code == 200
-    # 按客户带出运维负责人的接口带环境地址；阻塞历史、协调、改进、开始、单条新建、类型维护、团队分析都还没搬，不转
-    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-tasks/block-history", "ops/work-task-stats/analytics",
+    # 按客户带出运维负责人的接口带环境地址；协调、改进、开始、单条新建、类型维护、团队分析都还没搬，不转
+    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-task-stats/analytics",
                  "ops/work-task-stats/member-load", "ops/ed-versions/pending"):
         assert client.get(f"/api/portal/{path}").status_code == 404, path
-    for path in ("ops/work-tasks", "ops/work-tasks/9/start", "ops/work-task-types", "ops/governance", "ops/ed-versions/changes"):
+    for path in ("ops/work-tasks", "ops/work-tasks/9/start", "ops/work-task-types", "ops/ed-versions/changes"):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
-    for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement", "ops/work-task-types/upgrade", "ops/governance/4"):
+    for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement", "ops/work-task-types/upgrade"):
         assert client.put(f"/api/portal/{path}", json={}).status_code == 404, path
     assert client.put("/api/portal/customer-envs/remark", json={}).status_code == 404
+    # 运维治理：列表、详情、可选客户、具体环境、新建、编辑、确认环境建计划、批量安排、关联已完成工单、移除关联、登记结果、
+    # 保存效果、关闭；阻塞历史只读。按环境列全部客户的接口、旧的按编号直接挂任务、删除都不转
+    for path in ("ops/governance", "ops/governance/4", "ops/governance/customers", "ops/governance/4/environment-options",
+                 "ops/work-tasks/block-history"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/governance", "ops/governance/4/completed-task-links", "ops/governance/4/assign",
+                 "ops/governance/4/confirm-environments", "ops/governance/4/complete"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    for path in ("ops/governance/4", "ops/governance/4/results", "ops/governance/4/evaluation"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.request("DELETE", "/api/portal/ops/governance/4/task-links", json={}).status_code == 200
+    assert client.get("/api/portal/ops/governance/environments").status_code == 404
+    assert client.get("/api/portal/ops/governance/4/logs").status_code == 404
+    for path in ("ops/governance/4/task-links", "ops/governance/customers", "ops/governance/4"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.delete("/api/portal/ops/governance/4").status_code == 404
+    assert client.put("/api/portal/ops/governance", json={}).status_code == 404
     # 平台缺陷、公共信息：看、登记、编辑、追加案例、已读、通知运维组、挑关联记录；没有删除，别的路径不转
     for path in ("ops/team-board", "ops/team-board/12", "ops/team-board/sources", "ops/team-board/source"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path
