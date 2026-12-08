@@ -369,8 +369,10 @@ def test_separator_time():
              "１４：３２": datetime(2026, 12, 7, 14, 32)}
     for text, when in cases.items():
         assert separator_time(text, now) == when, text
-    for text in ["折线图14:32", "14:32到", "12月32日 10:00", "25:00", "14:3", "", "董沁"]:
+    for text in ["折线图14:32", "14:32到", "12月32日 10:00", "25:00", "14:3", "", "董沁",
+                 "00:06", "03:15"]:  # 小时补 0 的是视频、语音时长（真机 12-08 中意人寿：视频的「00:06」）
         assert separator_time(text, now) is None, text
+    assert separator_time("9:31", now) == datetime(2026, 12, 7, 9, 31)
 
 
 def test_recall_matching_file_name():

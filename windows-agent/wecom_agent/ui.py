@@ -19,8 +19,9 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import (drop_at_alias, find_file_name, find_text_block, find_title, find_contact_title,
-                                  match_contact, match_contact_truncated, _visual_rows, match_title, match_truncated,
+from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
+                                  find_contact_title, match_contact, match_contact_truncated, _visual_rows,
+                                  match_title, match_truncated,
                                   group_row, message_text, normalize, quote_target, recent_seen, remark_title,
                                   separator_time)
 from wecom_agent.mention import Mention
@@ -75,6 +76,11 @@ RECALL_IMAGE_SCORE = 0.85  # 图片匹配阈值；真机可调
 IMAGE_STEP = 1.08  # 找图片时粗找：每次把原图放大这个倍数再比
 IMAGE_PEAKS = 2  # 粗找没对上时，最像的几个宽度附近逐个像素细找
 IMAGE_PROMISING = 0.4  # 粗找分数低于这个的宽度不值得细找（附近也不会有峰）
+IMAGE_FLAT = 1  # 缩好的图明暗差（标准差）不到这么多：几乎一片空白，比不出来
+# 引用图片后核对输入框里的缩略图：只露出卡片最下面一截（真机 12-08 约 44 像素），只拿最下面这么多像素去比
+BAR_TAIL = 30
+BAR_STEP = 1.05  # 输入框里的缩略图比聊天里的大、缩放比也不一样，峰很窄：粗找每步放大 5%（再细找）
+BAR_PEAKS = 3
 # 点了「撤回」后可能弹出的小窗里要点的按钮：二次确认，或第一次撤回时只出一次的说明
 # （「你可以撤回24小时内发送的消息（旧版本不支持此功能）」，点「我知道了」后才真正撤回）
 RECALL_CONFIRM_BUTTONS = ("撤回", "确定", "我知道了", "知道了")
@@ -820,19 +826,19 @@ def changed_box(a, b) -> tuple[int, int, int, int] | None:
     return diff.getbbox()
 
 
-def image_widths(limit: int, peak: int | None = None) -> list[int]:
+def image_widths(limit: int, peak: int | None = None, step: float = IMAGE_STEP) -> list[int]:
     """找图片时要把原图缩到哪些宽度去比。
 
-    peak 不给：从 40 像素起每次放大 IMAGE_STEP 的粗找。给了 peak：这个宽度前后各一步之内逐个像素细找。
+    peak 不给：从 40 像素起每次放大 step 倍的粗找。给了 peak：这个宽度前后各一步之内逐个像素细找。
     真机 12-07 东北证券：624×114 的截图在聊天里显示成 482 像素宽，只有 479~485 这几个宽度分数过得了门槛
     （差 3 个像素就掉到 0.85 以下），粗找挨着的两步 467（0.62）和 504（0.55）正好把它跨过去了。
     """
     if peak is not None:
-        return [w for w in range(int(peak / IMAGE_STEP), min(limit, round(peak * IMAGE_STEP)) + 1) if w >= 40]
+        return [w for w in range(int(peak / step), min(limit, round(peak * step)) + 1) if w >= 40]
     out, width = [], 40
     while width <= limit:
         out.append(width)
-        width = max(width + 1, round(width * IMAGE_STEP))
+        width = max(width + 1, round(width * step))
     return out
 
 
@@ -1885,8 +1891,11 @@ class WeComDriver:
             found = find_text_block(lines, value, reach_right=box[0] + OWN_RIGHT * width)
         return found
 
-    def _locate_image(self, box, frame, path, own: bool = True):
-        """在消息区对图片缩略图做多尺度匹配。own：只找自己这边（右侧）发的；False：只找别人（左侧）发的。"""
+    def _locate_image(self, box, frame, path, own: bool | None = True, tail: int | None = None,
+                      step: float = IMAGE_STEP, peaks: int = IMAGE_PEAKS):
+        """在消息区对图片缩略图做多尺度匹配。own：只找自己这边（右侧）发的；False：只找别人（左侧）发的；
+        None：不分左右（核对输入框里引用条的缩略图）。tail：只拿缩好的图最下面这么多像素去找（上面被挡住时）；
+        step、peaks：粗找每步放大几倍、没对上时在最像的几个宽度附近细找。"""
         try:
             import cv2
             import numpy as np
@@ -1901,36 +1910,50 @@ class WeComDriver:
             return None
         screen = cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
         limit = screen.shape[1] // 2
-        scored: dict[int, tuple[float, tuple[int, int, int, int] | None]] = {}
+        side = int(screen.shape[1] * OWN_LEFT)
+        scored: dict[tuple, tuple[float, tuple[int, int, int, int] | None]] = {}
 
-        def look(width: int) -> float:
-            """把原图缩到这么宽，在聊天区里找最像的一块：返回有多像（0~1），顺便记下在哪。"""
-            if width in scored:
-                return scored[width][0]
+        def look(width: int, near: tuple[int, int, int, int] | None = None) -> float:
+            """把原图缩到这么宽，在聊天区（给了 near 就只在它附近）找最像的一块：返回有多像（0~1），顺便记下在哪。"""
+            key = (width, near)
+            if key in scored:
+                return scored[key][0]
             height = round(width * source.shape[0] / source.shape[1])
             score, spot = -1.0, None
-            if 1 < height <= screen.shape[0]:
-                template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)
-                if np.std(template) > 1:
-                    scores = cv2.matchTemplate(screen, template, cv2.TM_CCOEFF_NORMED)
+            if tail and height > tail:
+                shown = tail
+            else:
+                shown = height
+            x0, y0 = 0, 0
+            area = screen
+            if near is not None:  # 细找：只在粗找找到的位置附近找，快得多
+                margin = SPOT_MARGIN + width // 10
+                x0, y0 = max(0, near[0] - margin), max(0, near[1] - margin)
+                area = screen[y0:near[1] + shown + margin, x0:near[0] + width + margin]
+            if 1 < shown <= area.shape[0] and width <= area.shape[1]:
+                template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)[height - shown:]
+                if np.std(template) > IMAGE_FLAT:
+                    scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
                     # 左边缘必须在要找的那一侧：撤回绝不选左边别人发的图，引用别人的图也不选右边自己发的
                     if own:
-                        scores[:, :int(screen.shape[1] * OWN_LEFT)] = -1
-                    else:
-                        scores[:, int(screen.shape[1] * OWN_LEFT):] = -1
+                        scores[:, :max(0, side - x0)] = -1
+                    elif own is not None:
+                        scores[:, max(0, side - x0):] = -1
                     _, score, _, point = cv2.minMaxLoc(scores)
-                    spot = (box[0] + point[0], box[1] + point[1],
-                            box[0] + point[0] + width, box[1] + point[1] + height)
-            scored[width] = (score, spot)
+                    spot = (box[0] + x0 + point[0], box[1] + y0 + point[1],
+                            box[0] + x0 + point[0] + width, box[1] + y0 + point[1] + shown)
+            scored[key] = (score, spot)
             return score
 
-        coarse = image_widths(limit)
+        coarse = image_widths(limit, step=step)
         if max((look(w) for w in coarse), default=-1.0) < RECALL_IMAGE_SCORE:
-            # 粗找没对上：峰可能窄得正好夹在两步中间，像一点的那几个宽度前后各一步之内逐个像素再看
-            for peak in [w for w in sorted(coarse, key=lambda w: -scored[w][0])[:IMAGE_PEAKS]
-                         if scored[w][0] >= IMAGE_PROMISING]:
-                for width in image_widths(limit, peak):
-                    look(width)
+            # 粗找没对上：峰可能窄得正好夹在两步中间。像一点的那几个宽度，在它找到的位置附近、前后各一步之内逐个像素再看
+            for peak in [w for w in sorted(coarse, key=lambda w: -scored[(w, None)][0])[:peaks]
+                         if scored[(w, None)][0] >= IMAGE_PROMISING]:
+                spot = scored[(peak, None)][1]
+                near = (spot[0] - box[0], spot[1] - box[1], spot[2] - box[0], spot[3] - box[1])
+                for width in image_widths(limit, peak, step):
+                    look(width, near)
         score, spot = max(scored.values(), key=lambda s: s[0], default=(-1.0, None))
         self._image_best = max(score, 0.0)
         return spot if score >= RECALL_IMAGE_SCORE else None
@@ -2058,8 +2081,9 @@ class WeComDriver:
             now = self._grab(compose)[0]
             if differs(now, base):
                 time.sleep(0.15)  # 引用条出来后稍等它画完再识字
-                seen = [ln for ln in self.ocr.read(compose) if normalize(ln.text) not in base_texts]
-                if self._looks_quoted(seen, quote):
+                shot = self._grab(compose)[0]
+                seen = [ln for ln in self.ocr.read(compose, image=shot) if normalize(ln.text) not in base_texts]
+                if self._looks_quoted(seen, quote, (compose, shot)):
                     return seen
             if time.monotonic() >= deadline:
                 log.info("引用：点「引用」后输入框里新出现的字：%s（和要引用的那条对不上）",
@@ -2095,20 +2119,30 @@ class WeComDriver:
             log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的消息", *found)
         return found
 
-    def _looks_quoted(self, lines: list[OcrLine], quote) -> bool:
-        """引用条上的原话（文件名）对得上要引用的那条。
+    def _looks_quoted(self, lines: list[OcrLine], quote, seen=None) -> bool:
+        """引用条上的原话（文件名）对得上要引用的那条。seen：(输入框那块的位置, 截图)，引用图片时比画面用。
 
         引用条只显示原话、不显示是谁发的；企业微信自动加的「@名字」那行不算（名字对上说明不了引用对了），
         只把它记下来，填回复时不再重复 @ 这个人。
         """
-        if quote.msg_type == "image":
-            def check(text: str) -> bool:
-                return "图片" in text
+        def joined(rows: list[OcrLine]) -> str:
+            return drop_at_alias(message_text("".join(ln.text for ln in sorted(rows, key=lambda ln: (ln.y0, ln.x0)))))
 
-            def partly(rows: list[OcrLine]) -> bool:
-                return False
+        if quote.msg_type == "image":
+            # 图片的引用条是一张缩略图，上面没有「图片」两个字，认出的字是图里的字或者什么都没有
+            # （真机 12-08 嗨学网、中意人寿-数仓AI：引用对了，却因为认不出「图片」被当成对不上删掉）。
+            # 拿原图在输入框那块里比画面，对上了才算；以「@」开头的那行是企业微信自动加的 @
+            ats = [ln for ln in lines if normalize(ln.text).startswith("@")]
+            ok = "图片" in joined([ln for ln in lines if ln not in ats]) or (
+                seen is not None and self._bar_image(seen[0], seen[1], quote))
+            if ok and ats:
+                self._quote_at = normalize(ats[0].text)[1:] or None
+            return ok
         else:
             full = drop_at_alias(message_text(quote.content if quote.msg_type == "text" else quote.filename or ""))
+            # 原话每一段（按换行分）的结尾：引用条只显示长消息的最后一段时，看到的是某一段的结尾
+            ends = [full] + [drop_at_alias(message_text(part))
+                             for part in (quote.content if quote.msg_type == "text" else "").split("\n")]
             target = drop_at_alias(message_text(quote_target(quote.content) if quote.msg_type == "text"
                                                 else quote.filename or ""))
             head = target[:QUOTE_CHECK]
@@ -2124,21 +2158,23 @@ class WeComDriver:
 
             def partly(rows: list[OcrLine]) -> bool:
                 """引用条只显示了原话的一部分（真机 12-04：末尾截断成「..」、长消息只显示其中一段）：
-                看得到的那段在原话里也算——截断的至少 QUOTE_TRUNCATED 个字且是原话开头，其余至少 QUOTE_CHECK 个字。
+                看得到的那段在原话里也算——截断的至少 QUOTE_TRUNCATED 个字且是原话开头；是原话某一段的结尾也至少
+                QUOTE_TRUNCATED 个字（真机 12-08 思摩尔：72 个字的消息，引用条只有「度怎么在中间的位置」）；
+                其余至少 QUOTE_CHECK 个字，识字认错一两个字也算（真机 12-08 三花：「CLI」认成「CLl」）。
                 短消息（不超过 QUOTE_EXACT 个字）不这样放宽。"""
                 if len(full) <= QUOTE_EXACT:
                     return False
-                for ln in rows:
-                    seen = drop_at_alias(message_text(ln.text))
-                    cut = seen.rstrip(".…。·")
-                    if cut != seen and len(cut) >= QUOTE_TRUNCATED and full.startswith(cut):
+                texts = [ln.text for ln in rows] + ([joined(rows)] if len(rows) > 1 else [])
+                for raw in texts:
+                    shown = drop_at_alias(message_text(raw))
+                    cut = shown.rstrip(".…。·")
+                    if cut != shown and len(cut) >= QUOTE_TRUNCATED and full.startswith(cut):
                         return True
-                    if len(cut) >= QUOTE_CHECK and cut in full:
+                    if len(cut) >= QUOTE_TRUNCATED and any(e.endswith(shown) for e in ends if e):
+                        return True
+                    if len(cut) >= QUOTE_CHECK and (cut in full or close_inside(cut, full)):
                         return True
                 return False
-
-        def joined(rows: list[OcrLine]) -> str:
-            return drop_at_alias(message_text("".join(ln.text for ln in sorted(rows, key=lambda ln: (ln.y0, ln.x0)))))
 
         ats = [ln for ln in lines if normalize(ln.text).startswith("@")]
         at = ats
@@ -2154,6 +2190,20 @@ class WeComDriver:
         if ok and at:
             self._quote_at = normalize(at[0].text)[1:] or None
         return ok
+
+    def _bar_image(self, compose, shot, quote) -> bool:
+        """引用图片时输入框里那张缩略图是不是要引用的那张：拿原图在输入框那块里比画面（和找图片同一个阈值）。
+
+        真机 12-08 中意人寿-数仓AI：缩略图是整张原图缩小（1585×274 缩成宽 696，比聊天里的大），但输入框只露出
+        卡片最下面约 44 像素，上面被工具栏挡住；整张去比最高 0.49，只拿最下面一段比 0.98~0.99。
+        所以只拿缩好的图最下面 BAR_TAIL 像素去比；峰同样很窄（差 1 个像素掉到 0.91），粗找步子放小些、再在附近逐个像素细找。"""
+        path = getattr(quote, "image", None)
+        if not path:
+            return False
+        found = self._locate_image(compose, shot, path, own=None, tail=BAR_TAIL, step=BAR_STEP, peaks=BAR_PEAKS)
+        log.info("引用：输入框里%s要引用的那张图（最像 %.2f）", "找到了" if found else "没找到",
+                 self._image_best or 0.0)
+        return found is not None
 
     def _skip_auto_at(self, content: str, at: list[Mention]) -> tuple[str, list[Mention]]:
         """引用别人的消息时企业微信已经在输入框里 @ 了他：回复开头要是也 @ 他，这一个不再重复打。"""
