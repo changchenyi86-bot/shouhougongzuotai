@@ -175,7 +175,7 @@ def _free_names(session: Session) -> dict[str, Staff]:
 def list_accounts(session: Session = Depends(get_session)) -> list[SsoAccountOut]:
     """用公司账号登录过、或管理员绑定过的账号；没绑定的排在前面。"""
     rows = session.scalars(select(SsoAccount).order_by(SsoAccount.staff_id.is_(None).desc(),
-                                                       SsoAccount.last_login_at.desc().nulls_last(),
+                                                       SsoAccount.last_login_at.is_(None), SsoAccount.last_login_at.desc(),
                                                        SsoAccount.subject))
     free = _free_names(session)
     return [_out(session, a, free) for a in rows]

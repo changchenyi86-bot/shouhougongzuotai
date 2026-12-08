@@ -9,20 +9,196 @@
 
 import logging
 import math
+import threading
+import time
 import uuid
+import weakref
 
-from sqlalchemy import select, text
+import numpy as np
+
+from sqlalchemy import event, func, literal_column, select, text
 from sqlalchemy.orm import Session
 
 from app.ai import embedding
 from app.ai.embedding import EmbeddingError
 from app.ai.knowledge import BRANCHES, KnowledgeItem, search_query
 from app.config import settings
-from app.models import CandidateStatus, KnowledgeCandidate, Message, QaEntry, Suggestion, SuggestionStatus
+from app.models import CandidateStatus, EvalCase, KnowledgeCandidate, Message, QaEntry, Suggestion, SuggestionStatus
 
 log = logging.getLogger(__name__)
 
 REPLIED = (SuggestionStatus.ADOPTED, SuggestionStatus.EDITED)
+_vector_lock = threading.RLock()
+_vector_cache = weakref.WeakKeyDictionary()
+_SESSION_CHANGES = '_vector_cache_transaction_changes'
+_SESSION_COMMITS = '_vector_cache_committed_transactions'
+
+
+def _record_change(session, model, inserted=False):
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    if transaction is None:
+        return
+    kind = 'qa' if model is QaEntry else 'eval'
+    bind = session.get_bind(mapper=model)
+    changes = session.info.setdefault(_SESSION_CHANGES, {}).setdefault(transaction, {})
+    key = (bind, kind)
+    changes[key] = max(changes.get(key, 0), 1 if inserted else 2)
+
+
+@event.listens_for(Session, 'after_flush')
+def _vector_after_flush(session, flush_context):
+    for obj in session.new:
+        if isinstance(obj, (QaEntry, EvalCase)):
+            _record_change(session, type(obj), inserted=True)
+    for obj in session.dirty:
+        if isinstance(obj, (QaEntry, EvalCase)) and session.is_modified(obj, include_collections=False):
+            _record_change(session, type(obj))
+    for obj in session.deleted:
+        if isinstance(obj, (QaEntry, EvalCase)):
+            _record_change(session, type(obj))
+
+
+@event.listens_for(Session, 'do_orm_execute')
+def _vector_bulk_write(state):
+    if (state.is_insert or state.is_update or state.is_delete) and state.bind_mapper is not None:
+        model = state.bind_mapper.class_
+        if model in (QaEntry, EvalCase):
+            if state.session.get_transaction() is None and state.session.autobegin:
+                state.session.begin()
+            _record_change(state.session, model, inserted=state.is_insert)
+
+
+def _invalidate_committed(changes):
+    with _vector_lock:
+        for (bind, kind), severity in changes.items():
+            cache = _vector_cache.get(bind)
+            if not cache:
+                continue
+            for key in list(cache):
+                if key[0] != kind:
+                    continue
+                if severity == 1:
+                    cache[key]['invalidated'] = True
+                else:
+                    del cache[key]
+
+
+@event.listens_for(Session, 'after_commit')
+def _vector_after_commit(session):
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    if transaction is None:
+        return
+    session.info.setdefault(_SESSION_COMMITS, set()).add(transaction)
+    if transaction.parent is None:
+        _invalidate_committed(session.info.get(_SESSION_CHANGES, {}).get(transaction, {}))
+
+
+@event.listens_for(Session, 'after_transaction_end')
+def _vector_transaction_end(session, transaction):
+    changes = session.info.get(_SESSION_CHANGES, {})
+    committed = session.info.get(_SESSION_COMMITS, set())
+    child_changes = changes.pop(transaction, {})
+    if transaction in committed:
+        committed.discard(transaction)
+        if transaction.parent is not None and child_changes:
+            parent_changes = changes.setdefault(transaction.parent, {})
+            for key, severity in child_changes.items():
+                parent_changes[key] = max(parent_changes.get(key, 0), severity)
+    if not changes:
+        session.info.pop(_SESSION_CHANGES, None)
+    if not committed:
+        session.info.pop(_SESSION_COMMITS, None)
+
+
+def _has_uncommitted_changes(session, bind, kind):
+    return any((bind, kind) in changes for changes in session.info.get(_SESSION_CHANGES, {}).values())
+
+
+def _vector_snapshot(session, kind, group, model):
+    """Compare a cheap fingerprint; use ID differences to prove an append is safe."""
+    bind = session.get_bind()
+    if kind == 'qa':
+        present = (literal_column('qa_entries.embedding_present') == 1 if bind.dialect.name == 'mysql'
+                   else QaEntry.embedding.is_not(None))
+        where = (QaEntry.source == group, QaEntry.model == model, present)
+        id_col, time_col = QaEntry.id, QaEntry.created_at
+        columns = (QaEntry.id, QaEntry.message_id, QaEntry.suggestion_id,
+                   QaEntry.candidate_id, QaEntry.branch, QaEntry.embedding)
+    else:
+        where = (EvalCase.set_name == group, EvalCase.active.is_(True), EvalCase.embedding_model == model)
+        id_col, time_col = EvalCase.id, func.coalesce(EvalCase.updated_at, EvalCase.added_at)
+        columns = (EvalCase.id, EvalCase.embedding)
+    key = (kind, group, model)
+
+    def load_all(fingerprint):
+        records = session.execute(select(*columns).where(*where)).all()
+        ids = frozenset(r.id for r in records)
+        records = [r for r in records if r.embedding is not None]
+        if records:
+            matrix = np.asarray([r.embedding for r in records], dtype=np.float32)
+            norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+            np.divide(matrix, norms, out=matrix, where=norms != 0)
+        else:
+            matrix = np.empty((0, 0), dtype=np.float32)
+        rows = (tuple((r.id, r.message_id, r.suggestion_id, r.candidate_id, r.branch) for r in records)
+                if kind == 'qa' else tuple(r.id for r in records))
+        return {'fingerprint': fingerprint, 'ids': ids, 'rows': rows, 'matrix': matrix,
+                'loaded_at': time.monotonic(), 'invalidated': False}
+
+    def fingerprint():
+        return tuple(session.execute(select(func.count(id_col), func.max(time_col)).where(*where)).one())
+
+    # Uncommitted rows are visible only in this transaction; never publish them to the shared cache.
+    if _has_uncommitted_changes(session, bind, kind):
+        result = load_all(fingerprint())
+        return result['rows'], result['matrix']
+
+    with _vector_lock:
+        cache = _vector_cache.setdefault(bind, {})
+        cached = cache.get(key)
+        current = fingerprint()
+        expired = cached is not None and time.monotonic() - cached['loaded_at'] >= max(0, settings.vector_cache_max_age_seconds)
+        if cached is None or expired:
+            cached = load_all(current)
+        elif cached['fingerprint'] != current or cached['invalidated']:
+            old_count, _ = cached['fingerprint']
+            if current[0] > old_count:
+                ids = frozenset(session.scalars(select(id_col).where(*where)))
+                if len(ids) == current[0] and cached['ids'].issubset(ids):
+                    new_ids = ids - cached['ids']
+                    rows, matrix = list(cached['rows']), cached['matrix']
+                    pending = list(new_ids)
+                    records = []
+                    for offset in range(0, len(pending), 1000):
+                        records.extend(session.execute(select(*columns).where(*where, id_col.in_(pending[offset:offset + 1000]))).all())
+                    if len(records) == len(new_ids):
+                        records = [record for record in records if record.embedding is not None]
+                        if records:
+                            additions = np.asarray([record.embedding for record in records], dtype=np.float32)
+                            norms = np.linalg.norm(additions, axis=1, keepdims=True)
+                            np.divide(additions, norms, out=additions, where=norms != 0)
+                            matrix = np.vstack((matrix, additions)) if len(matrix) else additions
+                        for record in records:
+                            rows.append((record.id, record.message_id, record.suggestion_id, record.candidate_id, record.branch)
+                                        if kind == 'qa' else record.id)
+                        cached = {'fingerprint': current, 'ids': ids, 'rows': tuple(rows), 'matrix': matrix,
+                                  'loaded_at': cached['loaded_at'], 'invalidated': False}
+                    else:
+                        cached = load_all(current)
+                else:
+                    cached = load_all(current)
+            else:
+                cached = load_all(current)
+        cache[key] = cached
+        return cached['rows'], cached['matrix']
+
+
+def _cached_vectors(session, source):
+    return _vector_snapshot(session, 'qa', source, settings.embedding_model)
+
+
+def cached_eval_vectors(session, set_name):
+    return _vector_snapshot(session, 'eval', set_name, settings.embedding_model)
 
 
 def _embed(texts: list[str]) -> list[list[float]] | None:
@@ -107,12 +283,28 @@ def _nearest(session: Session, vector: list[float], source: str, exclude: set[uu
              "n": (k * 4 if branches else k) + len(exclude) + len(skip_suggestions) + len(skip_candidates)},
         ).all()
         scored = [(session.get(QaEntry, r.id), float(r.score)) for r in rows]
-    else:  # 测试用的 SQLite：在内存里算
-        entries = session.scalars(
-            select(QaEntry).where(QaEntry.source == source, QaEntry.embedding.is_not(None),
-                                  QaEntry.model == settings.embedding_model)
-        ).all()
-        scored = sorted(((e, _cosine(vector, e.embedding)) for e in entries), key=lambda x: -x[1])
+    else:
+        rows, matrix = _cached_vectors(session, source)
+        if not rows:
+            return []
+        query = np.asarray(vector, dtype=np.float32)
+        norm = np.linalg.norm(query)
+        scores = matrix @ (query / norm) if norm else np.zeros(len(rows), dtype=np.float32)
+        selected = []
+        # 与 pgvector 路径一样先取候选，再应用排除和产品分支过滤。
+        candidate_count = (k * 4 if branches else k) + len(exclude) + len(skip_suggestions) + len(skip_candidates)
+        for i in np.argsort(-scores, kind="stable")[:candidate_count]:
+            row = rows[i]
+            score = float(scores[i])
+            if score < min_score or row[1] in exclude or row[2] in skip_suggestions or row[3] in skip_candidates:
+                continue
+            if branches is not None and row[4] not in (None, "", "通用") and row[4] not in branches:
+                continue
+            selected.append((row[0], score))
+            if len(selected) >= k:
+                break
+        entries = {e.id: e for e in session.scalars(select(QaEntry).where(QaEntry.id.in_([i for i, _ in selected])))}
+        return [(entries[i], score) for i, score in selected if i in entries]
     out = []
     for entry, score in scored:
         if entry is None or score < min_score or entry.message_id in exclude or entry.suggestion_id in skip_suggestions or entry.candidate_id in skip_candidates:

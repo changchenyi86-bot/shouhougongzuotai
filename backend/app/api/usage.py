@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import BigInteger, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.ai.usage import PURPOSES
@@ -128,15 +128,19 @@ def _sums(session: Session, start: datetime, end: datetime, *keys):
 
     12-07 以前把这段时间的每条记录都查成对象在 Python 里逐条加（一周几万条），打开模型用量页要等好几秒，
     还占住后台唯一的处理进程，别人的页面跟着卡。"""
+    def total(expr):
+        # MySQL 的 SUM 返回 Decimal，和 float 单价相乘会报错；在库里转成整数，三种库拿到的都是 int
+        return cast(func.coalesce(func.sum(expr), 0), BigInteger)
+
     cols = (
         func.count().label("calls"),
-        func.coalesce(func.sum(case((TokenUsage.ok.is_(True), 0), else_=1)), 0).label("failed"),
-        func.coalesce(func.sum(case((TokenUsage.estimated.is_(True), 1), else_=0)), 0).label("estimated"),
-        func.coalesce(func.sum(TokenUsage.input_tokens), 0).label("input_tokens"),
-        func.coalesce(func.sum(TokenUsage.output_tokens), 0).label("output_tokens"),
-        func.coalesce(func.sum(TokenUsage.cached_tokens), 0).label("cached_tokens"),
-        func.coalesce(func.sum(case((TokenUsage.cached_tokens < TokenUsage.input_tokens, TokenUsage.cached_tokens),
-                                    else_=TokenUsage.input_tokens)), 0).label("cached_capped"),
+        total(case((TokenUsage.ok.is_(True), 0), else_=1)).label("failed"),
+        total(case((TokenUsage.estimated.is_(True), 1), else_=0)).label("estimated"),
+        total(TokenUsage.input_tokens).label("input_tokens"),
+        total(TokenUsage.output_tokens).label("output_tokens"),
+        total(TokenUsage.cached_tokens).label("cached_tokens"),
+        total(case((TokenUsage.cached_tokens < TokenUsage.input_tokens, TokenUsage.cached_tokens),
+                   else_=TokenUsage.input_tokens)).label("cached_capped"),
     )
     return session.execute(select(*keys, *cols).where(TokenUsage.created_at >= start, TokenUsage.created_at < end)
                            .group_by(*keys)).all()
@@ -169,9 +173,12 @@ def summary(days: int = Query(7, ge=1, le=60), day: date | None = Query(None, de
     per_day: dict[tuple[date, bool], _Acc] = defaultdict(acc)
 
     shown = [today - timedelta(days=days - 1 - i) for i in range(days)]
-    for d in shown:  # 每天按线上/评测、模型汇总（费用按模型单价算）
-        for r in _sums(session, *_day_range(d), TokenUsage.is_eval, TokenUsage.model):
-            per_day[(d, bool(r.is_eval))].add(r)
+    # 每天按线上/评测、模型汇总（费用按模型单价算）：一条查询按北京时间的天分桶，不再一天查一遍
+    # （MySQL 上每遍都要范围扫一次用量表，7 遍比 PostgreSQL 慢一倍多）
+    ends = [_day_range(d)[1] for d in shown]
+    bucket = case(*[(TokenUsage.created_at < end, i) for i, end in enumerate(ends)], else_=len(shown) - 1).label("bucket")
+    for r in _sums(session, _day_range(shown[0])[0], ends[-1], bucket, TokenUsage.is_eval, TokenUsage.model):
+        per_day[(shown[int(r.bucket)], bool(r.is_eval))].add(r)
     # 选中那一天再按用途、模型、群细分
     for r in _sums(session, *_day_range(day), TokenUsage.is_eval, TokenUsage.purpose, TokenUsage.model,
                    TokenUsage.group_name):

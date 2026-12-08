@@ -56,7 +56,7 @@ def overview(session: Session) -> dict:
     items = [{"key": r.key, "group": r.group, "name": r.name, "status": r.shown or r.status, "detail": r.detail,
               "since": r.since, "checked_at": r.checked_at, "notified_at": r.notified_at,
               "notify_count": r.notify_count or 0, "muted": r.key in silent} for r in rows]
-    events = session.scalars(select(AlertEvent).order_by(AlertEvent.created_at.desc()).limit(20)).all()
+    events = session.scalars(select(AlertEvent).order_by(AlertEvent.created_at.desc(), AlertEvent.id.desc()).limit(20)).all()
     drill = monitor.get_setting(session, "drill")
     run = monitor.last_run()
     return {

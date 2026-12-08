@@ -4,7 +4,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, distinct, func, or_, select, update
+from sqlalchemy import case, and_, distinct, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from datetime import datetime, timedelta, timezone
@@ -246,9 +246,8 @@ def list_groups(
             Message.channel, Message.group_id,
             func.max(Message.sent_at).label("last_at"),
             func.count(Message.id).label("total"),
-            func.count(Suggestion.id).filter(
-                or_(Suggestion.status.in_(TODO), Suggestion.send_status.in_(send_queue.NEEDS_ACTION),
-                    and_(Suggestion.status == S.MERGED, lead.status.in_(TODO)))
+            func.count(case((or_(Suggestion.status.in_(TODO), Suggestion.send_status.in_(send_queue.NEEDS_ACTION),
+                    and_(Suggestion.status == S.MERGED, lead.status.in_(TODO))), Suggestion.id))
             ).label("pending"),
         )
         .outerjoin(Suggestion, Suggestion.message_id == Message.id)
