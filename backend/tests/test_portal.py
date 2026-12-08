@@ -91,7 +91,7 @@ def test_forwards_as_the_person(client, fake):
 
 def test_only_merged_parts(client, fake):
     _set_email(client, "lisi@example.com")
-    for path in ("admin/users", "auth/login", "auth/workbench/exchange", "admin/settings", "ops/work-tasks", "tasksx",
+    for path in ("admin/users", "auth/login", "auth/workbench/exchange", "admin/settings", "tasksx",
                  # 存着服务器账号密码、访问地址的环境接口一律不转
                  "customer-envs/3/ndh", "customer-envs/3/bi", "customer-envs/ndh/files/2/download",
                  "customer-envs/bi/files/2/download", "customer-envs/customers/3/details", "customer-envs", "customers/3",
@@ -144,6 +144,24 @@ def test_only_merged_parts(client, fake):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
     assert client.delete("/api/portal/ops/changes/7").status_code == 404
     assert client.get("/api/portal/ops/changes/upgrade-stats").status_code == 404
+    # ED运维任务：看、新建计划任务、日常填报、编辑、删除、认领、完成、阻塞、解除阻塞、转派；类型、统计、治理、客户备注只读
+    for path in ("ops/work-tasks", "ops/work-tasks/9", "ops/work-tasks/9/logs", "ops/work-task-types", "ops/work-task-stats",
+                 "ops/ed-versions/environments", "ops/governance", "ops/governance/4", "customer-envs/remark"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/work-tasks/batch", "ops/work-tasks/report", "ops/work-tasks/9/claim", "ops/work-tasks/9/complete",
+                 "ops/work-tasks/9/block", "ops/work-tasks/9/unblock", "ops/work-tasks/9/transfer"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.put("/api/portal/ops/work-tasks/9", json={}).status_code == 200
+    assert client.delete("/api/portal/ops/work-tasks/9").status_code == 200
+    # 按客户带出运维负责人的接口带环境地址；阻塞历史、协调、改进、开始、单条新建、类型维护、团队分析都还没搬，不转
+    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-tasks/block-history", "ops/work-task-stats/analytics",
+                 "ops/work-task-stats/member-load", "ops/ed-versions/pending"):
+        assert client.get(f"/api/portal/{path}").status_code == 404, path
+    for path in ("ops/work-tasks", "ops/work-tasks/9/start", "ops/work-task-types", "ops/governance", "ops/ed-versions/changes"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
+    for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement", "ops/work-task-types/upgrade", "ops/governance/4"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.put("/api/portal/customer-envs/remark", json={}).status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404

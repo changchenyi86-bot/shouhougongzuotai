@@ -21,13 +21,13 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
     (_R, r"users"),
     (_W, r"ops/tasks(/.+)?"),
-    (_R, r"ops/ed-versions(/history)?"),
+    (_R, r"ops/ed-versions(/history|/environments)?"),
     (_R, r"customer-envs/(customers|remark-history)"),
     ({"GET", "PUT"}, r"customer-envs/workspace"),
     ({"DELETE"}, r"customer-envs/\d+"),
@@ -58,6 +58,15 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"PUT"}, r"ops/changes/\d+"),
     ({"POST"}, r"ops/changes/\d+/(progress|version-confirmation)"),
     (_R, r"ops/change-schedule"),
+    # ED运维任务（含我的待办）：列表、详情、操作记录、新建计划任务、日常填报、编辑、删除、认领、完成、阻塞、解除阻塞、转派；
+    # 类型和统计只读，关联运维治理只读挑选，客户备注只读提醒。按客户带出运维负责人的接口带环境地址，不转（负责人由工作台从客户资料算）
+    (_R, r"ops/work-tasks(/\d+(/logs)?)?"),
+    ({"POST"}, r"ops/work-tasks/(batch|report)"),
+    ({"PUT", "DELETE"}, r"ops/work-tasks/\d+"),
+    ({"POST"}, r"ops/work-tasks/\d+/(claim|complete|block|unblock|transfer)"),
+    (_R, r"ops/work-task-(types|stats)"),
+    (_R, r"ops/governance(/\d+)?"),
+    (_R, r"customer-envs/remark"),
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}
