@@ -22,6 +22,15 @@ CFG = UIConfig(search_x=0.15, search_y=0.05, input_x=0.6, input_y=0.9,
 HEADER = RECT.box(CFG.header_left, CFG.header_top, CFG.header_right, CFG.header_bottom)
 
 
+class Frame(tuple):
+    """假截图：比较起来就是个元组，但也能像 PIL 的图那样裁一块（找图片时只认正中一竖条要裁图）。"""
+
+    size = (700, 592)
+
+    def crop(self, area):
+        return self
+
+
 class FakeChat:
     """模拟企业微信：搜索框、当前打开的群、各群输入框、已发出的消息。"""
 
@@ -100,6 +109,9 @@ class FakeChat:
         # 真机 12-04：右键点在消息里蓝色的「@名字」上不弹菜单；这时按 Esc 企业微信缩进托盘，前台只剩桌面
         self.at_names_dead = False
         self.esc_hides = False
+        self.decor = 0  # 聊天区里和消息无关的东西变了几次（真机：滚动条淡出）
+        # 右键前复查发现画面变了时，要点的那条消息本身是不是也挪了（来了新消息、还在滚动 = 挪了）
+        self.spot_moves = True
 
     def scroll(self, amount):
         if amount > 0:
@@ -330,13 +342,16 @@ class FakeChat:
     def frame(self, box):
         """这块区域现在的样子（代替截图）。"""
         if box == self.at_box:
-            return ("成员列表", self.at_query, tuple(line.text for line in self.at_lines()))
+            return Frame(("成员列表", self.at_query, tuple(line.text for line in self.at_lines())))
         if box == HEADER:
-            return ("标题", self.current)
+            return Frame(("标题", self.current))
         if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：只看输入框里的字和引用条
-            return ("输入框", self.current, repr(self.inputs.get(self.current) or ""), repr(self.quoted.get(self.current)))
-        return (box, self.search, self.current, repr(self.inputs), len(self.sent), repr(self.messages.get(self.current)),
-                repr(self.quoted.get(self.current)), self.offset, repr(self.list_rows))
+            return Frame(("输入框", self.current, repr(self.inputs.get(self.current) or ""),
+                          repr(self.quoted.get(self.current))))
+        # decor：和消息无关的变化（真机：翻屏后滚动条过一会儿淡出）
+        return Frame((box, self.search, self.current, repr(self.inputs), len(self.sent),
+                      repr(self.messages.get(self.current)), repr(self.quoted.get(self.current)), self.offset,
+                      repr(self.list_rows), self.decor))
 
     def message_lines(self, box):
         rows = []
@@ -433,7 +448,8 @@ class FakeChat:
                 self.menu_misses -= 1
                 return [ln for ln in self.menu_lines() if ln.text != "引用"]
             return self.menu_lines()
-        if box[0] == 300 and box[1] >= 80 and box[2] == 1000:
+        # 聊天区：整块，或找图片时只认的正中那一竖条
+        if 300 <= box[0] and box[2] <= 1000 and box[1] >= 80 and box[3] > 600:
             return self.message_lines(box)
         if box == self.popup:
             return self.result_lines()
@@ -480,6 +496,8 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "save_screen", lambda tag, **kw: None)
     monkeypatch.setattr(ui, "differs", lambda a, b: a != b)
     monkeypatch.setattr(ui, "same_pixels", lambda a, b: a == b)
+    # 右键前复查：画面变了时，要点的那条消息和它上下一圈有没有变（假画面裁不出一块来比，按开关走）
+    monkeypatch.setattr(ui, "spot_still", lambda box, a, b, location: not fake.spot_moves)
     # 假时钟：等待不真的花时间，但“最多等多久”的逻辑照常走
     monkeypatch.setattr(ui.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(ui.time, "monotonic", lambda: clock[0])
@@ -714,7 +732,7 @@ def test_quote_message_shown_with_at_alias(chat):
     assert r.ok and r.quote_mode == "native", (r.error, r.warning)
 
 
-def far_quote(chat, monkeypatch, messages, sent_at="2026-12-07T14:32:10"):
+def far_quote(chat, monkeypatch, messages, sent_at="2026-12-07T14:32:10", quote=None):
     """引用一条聊天里认不出来的消息（只看翻到哪一屏停下）。返回 (结果, 往上滚了几格, 日志)。"""
     import logging
     from datetime import datetime
@@ -731,7 +749,8 @@ def far_quote(chat, monkeypatch, messages, sent_at="2026-12-07T14:32:10"):
     old_level = handler.level
     handler.setLevel(logging.INFO)
     try:
-        r = chat.driver.send(G2, "给个远程吧", quote=quote_of("这条在聊天里认不出来", sender="董沁", sent_at=sent_at))
+        r = chat.driver.send(G2, "给个远程吧",
+                             quote=quote or quote_of("这条在聊天里认不出来", sender="董沁", sent_at=sent_at))
     finally:
         handler.removeHandler(catcher)
         handler.setLevel(old_level)
@@ -764,6 +783,36 @@ def test_no_sent_at_keeps_paging(chat, monkeypatch):
     # 旧工作台没给原消息时间：照常翻满
     r, up, _ = far_quote(chat, monkeypatch, [{"kind": "时间", "value": "14:20", "dist": 300}], sent_at=None)
     assert r.quote_mode == "text" and up == 3 * 19
+
+
+def test_image_quote_stops_at_separator(chat, monkeypatch, tmp_path):
+    # 真机 12-07 东北证券：引用图片是以图找图、不识字，所以 0.9.9 的「看到更早的分隔线就停」管不到，
+    # 图就在第 1 屏却没对上、又白翻了 19 屏（42 秒）。现在没对上的那屏只认正中一竖条的字，照样能停
+    image = tmp_path / "图片_14711184.png"
+    image.write_bytes(b"x")
+    chat.messages[G2] = [{"kind": "时间", "value": "14:20", "dist": 300}]
+    tried = []
+
+    def miss(box, frame, path, own=True):  # 以图找图：没对上（返回 None），最像的那块只有 0.62
+        tried.append(path)
+        chat.driver._image_best = 0.62  # 真机东北证券那张就是 0.62
+
+    chat.driver._locate_image = miss
+    r, up, log = far_quote(chat, monkeypatch, chat.messages[G2],
+                           quote=quote_of("[图片]", sender="董沁", kind="image", image=image,
+                                          sent_at="2026-12-07T14:32:10"))
+    assert r.ok and r.quote_mode == "text" and "没找到" in r.warning
+    assert up == 0 and tried == [image] and "第 1 屏有时间分隔线「14:20」" in log
+    assert "图片没对上（最像 0.62）" in log and "没认出字" not in log
+
+
+def test_image_widths_fine_search_covers_narrow_peak(chat):
+    # 真机 12-07 东北证券：624×114 的截图显示成 482 像素宽，只有 479~485 分数过得了 0.85；
+    # 粗找挨着的两步是 467 和 504，正好跨过去。细找要把中间这几个宽度都试到
+    coarse = ui.image_widths(754)
+    assert [w for w in coarse if 470 <= w <= 500] == []
+    fine = ui.image_widths(754, 467)
+    assert set(range(479, 486)) <= set(fine) and min(fine) >= 40 and max(fine) <= 754
 
 
 def test_recall_stops_at_older_separator(chat, monkeypatch):
@@ -1997,6 +2046,19 @@ def test_quote_chat_moves_before_right_click(chat, monkeypatch):
     r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
     assert r.ok and r.quote_mode == "native", (r.error, r.warning)
     assert chat.quote_sent == [(G2, AT + "选条形图组件即可", "条形图怎么做")]
+
+
+def test_quote_only_scrollbar_changed_still_quotes(chat, monkeypatch):
+    # 真机 12-07 中鼎立天：右键前复查连着三次说画面变了，可那段时间群里没有新消息、三次找到的位置一模一样
+    # （最可能是翻屏后滚动条淡出这种和消息无关的变化），结果没引用上。
+    # 现在画面别处变了、要点的那条和它上下一圈没变，就照常点
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.spot_moves = False  # 要引用的那条没挪过
+    monkeypatch.setattr(chat.driver, "_quote_shot",
+                        lambda tag: setattr(chat, "decor", chat.decor + 1) if tag == "quote-found" else None)
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "请清理缓存后重试", "报表导出一直转圈")]
 
 
 @pytest.mark.parametrize("setup,why", [

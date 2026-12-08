@@ -13,7 +13,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app import cards, knowledge_owners
 from app.ai import auto_review, similar, worker
@@ -135,15 +135,20 @@ def list_candidates(
     if author:
         stmt = stmt.where(KnowledgeCandidate.author == author)
     order = KnowledgeCandidate.reviewed_at if view in ("approved", "rejected") else KnowledgeCandidate.created_at
-    stmt = stmt.order_by(order.desc().nulls_last(), KnowledgeCandidate.created_at.desc())
+    stmt = stmt.order_by(order.is_(None), order.desc(), KnowledgeCandidate.created_at.desc())
     seen, where, owners = _visible(session, staff, list(session.scalars(stmt)))
     return [_out(session, c, where, owners) for c, _ in seen[:limit]]
 
 
 @router.get("/candidates/counts", response_model=CandidateCounts)
 def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get_session)) -> CandidateCounts:
-    """只数这个人能看的。pending：分给我审核的（管理员另算没人负责的群）。"""
-    seen, _, _ = _visible(session, staff, list(session.scalars(select(KnowledgeCandidate))))
+    """只数这个人能看的。pending：分给我审核的（管理员另算没人负责的群）。
+
+    只取数数要用的几列：页面每 30 秒数一次，整行带着问答、客户原话、AI 原建议，12-07 每分钟搬 12MB。"""
+    K = KnowledgeCandidate
+    rows = session.scalars(select(K).options(load_only(K.id, K.suggestion_id, K.ticket_id, K.status, K.author,
+                                                       K.auto_state, K.branch)))
+    seen, _, _ = _visible(session, staff, list(rows))
     by_status = dict(Counter(c.status.value for c, _ in seen))
     # 早期版本等回复的人确认的；分级审核后观察中的不用谁确认
     mine = sum(c.status == C.PROPOSED and c.author == staff.name and c.auto_state is None for c, _ in seen)

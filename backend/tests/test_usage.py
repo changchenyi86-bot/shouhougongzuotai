@@ -145,3 +145,18 @@ def test_only_admin_sees_usage(client):
     assert c.post("/api/auth/login", json={"username": "ww", "password": "secret-123"}).status_code == 200
     assert c.get("/api/usage").status_code == 403
     assert c.put("/api/usage/prices/x", json={"input_price": 1, "output_price": 1}).status_code == 403
+
+
+def test_summary_sums_in_database_same_as_per_call(client):
+    """汇总挪到数据库里做：命中缓存超过输入的那条按输入算、估算次数、失败次数和逐条加的结果一样。"""
+    now = datetime.now(timezone.utc)
+    _add(purpose="suggest", model="m1", input_tokens=100, output_tokens=10, cached_tokens=300, created_at=now)
+    _add(purpose="suggest", model="m1", input_tokens=200, output_tokens=20, cached_tokens=50, estimated=True,
+         created_at=now)
+    _add(purpose="duty", model="m1", input_tokens=0, output_tokens=0, ok=False, created_at=now)
+    assert client.put("/api/usage/prices/m1", json={"input_price": 1, "output_price": 2, "cached_price": 0}).status_code == 200
+    online = client.get("/api/usage").json()["online"]
+    assert (online["calls"], online["failed"], online["estimated"]) == (3, 1, 1)
+    assert online["cached_tokens"] == 350 and online["total_tokens"] == 330
+    # 命中缓存按条取小：100 + 50 = 150 免费，其余 150 输入 ×1 + 30 输出 ×2
+    assert online["cost"] == round((150 * 1 + 30 * 2) / 1_000_000, 4)

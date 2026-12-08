@@ -48,3 +48,16 @@ def test_internal_feed_unconfigured_and_missing_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, 'ops_support_db_config_file', '')
     assert anon.get('/internal/ops/support/sync').json()['available'] is False
     assert anon.get('/internal/ops/support/snapshot').status_code == 503
+
+
+def test_gc_debug_is_internal_only(client):
+    import gc
+    from app import gc_watch
+    anon = TestClient(app)
+    r = anon.get('/internal/debug/gc')
+    assert r.status_code == 200
+    body = r.json()
+    assert tuple(body['thresholds']) == gc_watch.THRESHOLDS == gc.get_threshold()  # 启动时已调高门槛
+    assert body['frozen'] > 0 and body['oldest'] >= 0 and len(body['stats']) == 3
+    assert all(isinstance(name, str) and n > 0 for name, n in body['top_types'])
+    assert anon.get('/internal/debug/gc', headers={'X-Forwarded-For': '1.2.3.4'}).status_code == 404

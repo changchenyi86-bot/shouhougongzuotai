@@ -5,6 +5,7 @@
 """
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from app import gc_watch
 from app.api import ops
 
 _PROXY_HEADERS = ('x-forwarded-for', 'forwarded', 'x-real-ip')
@@ -24,5 +25,14 @@ def sync_status():
 
 
 @router.get('/snapshot')
-def snapshot():
-    return ops.snapshot()
+def snapshot(request: Request):
+    return ops.snapshot(request)
+
+
+debug = APIRouter(prefix='/internal/debug', dependencies=[Depends(_direct_only)], include_in_schema=False)
+
+
+@debug.get('/gc')
+def gc_snapshot():
+    """排查一阵一阵卡、内存只涨不降：各代对象数、最老一代里最多的类型（在 demo 本机 curl）。"""
+    return gc_watch.snapshot()

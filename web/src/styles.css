@@ -499,6 +499,25 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
   z-index: 10;
 }
 
+/* 上线了新版网页：顶部居中提示，点了刷新 */
+.new-version {
+  position: fixed;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  background: #17171c;
+  color: #fff;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+  z-index: 20;
+}
+.new-version:hover { background: #2a2a31; }
+.new-version b { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
 /* ============ 会话页 ============ */
 .chat-layout {
   flex: 1;
@@ -1850,6 +1869,38 @@ mark.mention {
 .composer-bar .spacer { flex: 1; }
 .composer-bar button.tool { border-style: dashed; color: var(--text-2); }
 .composer-bar button.primary { min-width: 84px; margin-left: auto; }
+
+/* 表情：按钮上方弹出一格一格的表情，点一个插到光标处 */
+.emoji-pick { position: relative; display: inline-flex; }
+.composer-bar button.emoji-btn { min-width: 0; padding-left: 10px; padding-right: 10px; font-size: 16px; line-height: 1; }
+.emoji-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(8, 36px);
+  gap: 2px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop);
+}
+.composer-bar .emoji-menu button {
+  width: 36px;
+  height: 36px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.composer-bar .emoji-menu button:hover:not(:disabled),
+.composer-bar .emoji-menu button:focus-visible { background: var(--hover); }
 
 /* 发送按钮 + 右侧选择发送快捷键的小箭头，两半拼成一个按钮（渐变风格下颜色连贯） */
 .send-split { position: relative; display: inline-flex; margin-left: auto; }

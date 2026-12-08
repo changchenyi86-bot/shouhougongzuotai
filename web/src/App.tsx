@@ -10,6 +10,8 @@ import StatsPage from "./StatsPage";
 import TeamSettings from "./TeamSettings";
 import UsagePage from "./UsagePage";
 import TicketsPage from "./tickets/TicketsPage";
+import { useVisibleInterval } from "./visible";
+import { reloadToNewVersion, useNewVersion } from "./newVersion";
 import { fetchTicketSummary } from "./tickets/api";
 import OpsHub from "./ops/OpsHub";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
@@ -109,6 +111,7 @@ export default function App() {
   // 发送电脑上的企业微信要扫码：管理员、这个号的手机持有人点顶部的提示（或泡泡里的 #team/scan/<电脑> 链接）直接看二维码
   const [scanFor, setScanFor] = useState<string | null>(scanFromHash);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
+  const newVersion = useNewVersion(); // 上线了新版网页：后台标签页自己刷新，看着的页面顶部提示
 
   const notify = useCallback((text: string) => {
     setToast(text);
@@ -166,12 +169,11 @@ export default function App() {
     return () => window.removeEventListener(AUTH_REQUIRED, out);
   }, []);
 
-  // 角色、分组可能被管理员改了，定时取一次
-  useEffect(() => {
-    if (auth !== "in") return;
-    const t = setInterval(() => fetchMe().then(setMe).catch(() => {}), 60_000);
-    return () => clearInterval(t);
-  }, [auth]);
+  // 角色、分组可能被管理员改了，定时取一次（标签页切到后台时不取，切回来补取）
+  const loadMe = useCallback(() => {
+    fetchMe().then(setMe).catch(() => {});
+  }, []);
+  useVisibleInterval(loadMe, 60_000, auth === "in");
 
   // 知识库角标：等我审核的（AI 拿不准、转人工的）+ 早期版本等我确认的
   const loadCounts = useCallback(() => {
@@ -180,12 +182,7 @@ export default function App() {
       .catch(() => setKnowledgeBadge(0));
   }, []);
 
-  useEffect(() => {
-    if (auth !== "in") return;
-    loadCounts();
-    const timer = setInterval(loadCounts, 30_000);
-    return () => clearInterval(timer);
-  }, [auth, loadCounts]);
+  useVisibleInterval(loadCounts, 30_000, auth === "in");
 
   // 工单红点：分给我还没接的、快超时或已超时的、待回复客户的、客户回了的；组长和管理员加上本组超时的
   const loadTickets = useCallback(() => {
@@ -194,12 +191,7 @@ export default function App() {
       .catch(() => setTicketBadge(0));
   }, []);
 
-  useEffect(() => {
-    if (auth !== "in") return;
-    loadTickets();
-    const timer = setInterval(loadTickets, 20_000);
-    return () => clearInterval(timer);
-  }, [auth, loadTickets]);
+  useVisibleInterval(loadTickets, 20_000, auth === "in");
 
   const openTicket = useCallback((id: string) => {
     setTicketOpen({ id, key: Date.now() });
@@ -220,12 +212,7 @@ export default function App() {
       .catch(() => setSendState(null));
   }, []);
 
-  useEffect(() => {
-    if (auth !== "in") return;
-    loadSendState();
-    const timer = setInterval(loadSendState, 10_000);
-    return () => clearInterval(timer);
-  }, [auth, loadSendState]);
+  useVisibleInterval(loadSendState, 10_000, auth === "in");
 
   useEffect(() => {
     applyTheme(theme);
@@ -367,6 +354,7 @@ export default function App() {
         <div className={`page ${current === "会话" ? "" : "hidden"}`}>
           <Conversations
             me={me}
+            active={current === "会话"}
             canAutoSend={(c) =>
               c === "wecom" ? !!sendState?.ready : c === "feishu" ? !!sendState?.feishu?.ready : !!sendState?.dingtalk?.ready
             }
@@ -390,6 +378,11 @@ export default function App() {
       </main>
       {scanFor && <ScanDialog agentId={scanFor} notify={notify} onClose={closeScan} canView={mayScan} />}
       {toast && <div className="toast">{toast}</div>}
+      {newVersion && (
+        <button className="new-version" onClick={() => reloadToNewVersion()}>
+          工作台有新版本，<b>点这里刷新</b>
+        </button>
+      )}
     </div>
   );
 }
