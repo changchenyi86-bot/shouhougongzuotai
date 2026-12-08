@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -35,6 +35,7 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"POST"}, r"customer-env-licenses/(parse|import/manual)"),
     (_W, r"customers/(tags|project-tags-related)(/\d+)?"),
     (_R, r"customers/maintenance-dynamics/codes"),
+    ({"POST"}, r"issues/search(-feedback)?"),  # 工单页的「EP 历史」：检索和结果反馈
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}

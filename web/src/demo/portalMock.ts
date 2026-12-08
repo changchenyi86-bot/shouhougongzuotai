@@ -1743,7 +1743,59 @@ function handleCustomersAndProjects(path: string, query: URLSearchParams, method
   }
   throw new MockHttpError(404, "Not Found");
 }
+// 工单页「EP 历史」的虚构 EP 工单
+const EP_ISSUES: [string, string, string[], number][] = [
+  ["Task-25481", "【示例星河制造】有数BI 仪表板导出 PDF 后图表空白", ["有数BI", "导出", "仪表板"], 3],
+  ["Task-25417", "【示例云杉物流】数开平台离线任务调度延迟 30 分钟以上", ["数开平台", "调度", "性能"], 6],
+  ["Task-25390", "【示例青岚科技】有数BI 行级权限配置后部分用户看不到数据", ["有数BI", "权限", "行级权限"], 9],
+  ["Task-25302", "【示例远帆能源】数据权限申请审批后中文名显示为空", ["数开平台", "权限申请", "用户"], 14],
+  ["Task-25288", "【示例山川零售】API 发布报错：数据源连接超时", ["数据服务", "API 发布", "数据源"], 17],
+  ["Task-25233", "【示例星河制造】实时计算任务重启后 Kafka 位点回退", ["实时计算", "Kafka", "位点"], 21],
+  ["Task-25196", "【示例云杉物流】有数BI 邮件订阅没有按时发送", ["有数BI", "订阅", "邮件"], 26],
+  ["Task-25140", "【示例青岚科技】数开平台升级后 Hive 表元数据同步失败", ["数开平台", "元数据", "升级"], 33],
+  ["Task-25077", "【示例远帆能源】权限申请单一直停在待审批", ["数开平台", "权限申请", "审批流"], 40],
+  ["Task-24988", "【示例山川零售】有数BI 数据集刷新报错 OOM", ["有数BI", "数据集", "内存"], 48],
+  ["Task-24931", "【示例星河制造】指标平台口径修改后历史数据没有重算", ["指标平台", "口径", "回刷"], 55],
+  ["Task-24870", "【示例云杉物流】API 发布后调用返回 403", ["数据服务", "API 发布", "鉴权"], 63],
+  ["Task-24802", "【示例青岚科技】有数BI 大屏在 4K 屏幕上字体模糊", ["有数BI", "大屏", "显示"], 71],
+  ["Task-24755", "【示例远帆能源】数开平台 License 到期提醒没有发出", ["数开平台", "License", "通知"], 80],
+];
+function handleIssues(path: string, method: string, data: Row): unknown {
+  if (method !== "POST") throw new MockHttpError(404, "Not Found");
+  if (path === "issues/search-feedback") return ok({ ok: true });
+  const q = String(data.query ?? "").trim();
+  if (!q) throw new MockHttpError(400, "query is required");
+  const words = q.toLowerCase().split(/[\s,，、/]+/).filter(Boolean);
+  const hits = EP_ISSUES.map(([id, name, tags, ago]) => {
+    const text = `${name} ${tags.join(" ")}`.toLowerCase();
+    const idHit = words.some((w) => id.toLowerCase().includes(w.replace(/^task-?/, "")) && /\d{3,}/.test(w));
+    // 中文没有空格：整句没命中时，按两个字一段再找
+    let matched = words.filter((w) => text.includes(w));
+    if (!matched.length && !idHit) {
+      const grams = new Set<string>();
+      for (const w of words) for (let i = 0; i + 2 <= w.length; i++) grams.add(w.slice(i, i + 2));
+      matched = [...grams].filter((g) => text.includes(g));
+      if (matched.length < 2) matched = [];
+    }
+    if (!idHit && !matched.length) return null;
+    const score = idHit ? 0.98 : Math.min(0.95, 0.42 + matched.length * 0.11);
+    return {
+      issue_id: id, issue_name: name, issue_url: `https://ep.example.com/issue/${id}`, score, es_score: score * 30,
+      matched_fields: ["issue_name"], matched_keywords: idHit ? [] : matched.slice(0, 8), tags,
+      reason: idHit ? "工单号匹配" : `命中关键词：${matched.slice(0, 4).join("、")}`,
+      source_updated_time: day(-ago).slice(0, 19).replace("T", " "), indexed_at: now(),
+    };
+  }).filter((x): x is NonNullable<typeof x> => !!x).sort((a, b) => b.score - a.score);
+  const size = Number(data.size) || 20, offset = Number(data.offset) || 0;
+  return ok({
+    request_id: `demo-${Date.now()}`, query: q, total: hits.length, rank_window_limited: false, rank_window_total: hits.length,
+    took_ms: 12, items: hits.slice(offset, offset + size),
+  });
+}
 export function handlePortal(path: string, query: URLSearchParams, method: string, data: Record<string, unknown>, me: Me): unknown {
+  if (path.startsWith("issues/")) {
+    return handleIssues(path, method, data);
+  }
   if (path === "auth/me" || path === "users" || path.startsWith("ops/tasks")) {
     return handleTasks(path, query, method, data, me);
   }

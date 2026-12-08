@@ -37,6 +37,8 @@ interface Props {
   onChanged: (d?: TicketDetail) => void;
   onOpenChat: (channel: Channel, groupId: string, reply?: string) => void;
   onOpenTicket: (id: string) => void;
+  /** 拿标题去查 EP 里以前的工单 */
+  onSearchEp: (q: string) => void;
 }
 
 /** 需要写一句原因的流转 */
@@ -55,7 +57,7 @@ const CANDIDATE_LABEL: Record<string, string> = {
   proposed: "已进知识库",
 };
 
-export default function TicketDetailView({ t, me, notify, onBack, onChanged, onOpenChat, onOpenTicket }: Props) {
+export default function TicketDetailView({ t, me, notify, onBack, onChanged, onOpenChat, onOpenTicket, onSearchEp }: Props) {
   const [busy, setBusy] = useState(false);
   // 工单里的截图：点开在当前页面的浮窗里看，可以左右切换
   const viewImage = useImageViewer();
@@ -316,17 +318,16 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
           {can.can_transfer && open && <button ref={transferBtn} className="tk-btn" disabled={busy} aria-expanded={picker === "transfer"} onClick={() => togglePicker("transfer")}>转交</button>}
           {can.can_edit && open && <button ref={collabBtn} className="tk-btn" disabled={busy} aria-expanded={picker === "collab"} onClick={() => togglePicker("collab")}>加协作人</button>}
           {hasGroup && <button className="tk-btn" onClick={() => onOpenChat(t.channel!, t.group_id!)}>跳回聊天</button>}
-          {can.can_edit && (
-            <span ref={moreBox} className="tk-more">
-              <button className="tk-btn" aria-expanded={more} onClick={() => setMore((v) => !v)}>…</button>
-              {more && (
-                <span className="menu" onMouseLeave={() => setMore(false)}>
-                  {!editing && <button onClick={() => { setMore(false); startEdit(); }}>修改工单内容</button>}
-                  {open && <button onClick={() => { setMore(false); setAsk({ kind: "cancel" }); }}>标为重复 / 误建</button>}
-                </span>
-              )}
-            </span>
-          )}
+          <span ref={moreBox} className="tk-more">
+            <button className="tk-btn" aria-expanded={more} onClick={() => setMore((v) => !v)}>…</button>
+            {more && (
+              <span className="menu" onMouseLeave={() => setMore(false)}>
+                <button onClick={() => { setMore(false); onSearchEp(t.title.replace(/【[^】]*】/g, " ").trim() || t.title); }}>查 EP 历史</button>
+                {can.can_edit && !editing && <button onClick={() => { setMore(false); startEdit(); }}>修改工单内容</button>}
+                {can.can_edit && open && <button onClick={() => { setMore(false); setAsk({ kind: "cancel" }); }}>标为重复 / 误建</button>}
+              </span>
+            )}
+          </span>
           {picker === "transfer" && (
             <StaffPicker
               exclude={t.assignee ? [t.assignee.id] : []}

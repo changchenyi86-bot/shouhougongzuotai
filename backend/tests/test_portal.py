@@ -108,6 +108,11 @@ def test_only_merged_parts(client, fake):
     assert client.delete("/api/portal/customer-envs/3").status_code == 200
     assert client.post("/api/portal/customer-env-licenses/import/manual", json={}).status_code == 200
     assert client.put("/api/portal/customers/project-tags-related/4", json={}).status_code == 200
+    assert client.post("/api/portal/issues/search", json={"query": "权限"}).status_code == 200
+    assert client.post("/api/portal/issues/search-feedback", json={}).status_code == 200
+    # 检索索引的状态和重建是旧系统管理员的事，不转
+    assert client.get("/api/portal/issues/search/status").status_code == 404
+    assert client.get("/api/portal/issues/search").status_code == 404
 
 
 def test_rejected_token_is_renewed_once(client, fake):
