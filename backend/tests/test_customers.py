@@ -144,7 +144,7 @@ def test_sync_links_groups_and_builds_profiles(synced):
             {"env": "生产", "version": "V10.0-Update08", "confirmed_at": "2026-11-11"},
             {"env": "测试", "version": None, "confirmed_at": None}]  # 归档的 POC 不要
         assert envs["有数BI"]["instances"] == [{"env": "生产", "version": "LTS_9.22", "confirmed_at": None}]  # 售后系统环境表补的
-        assert envs["有数BI"]["tech_support"] == "陆宣任"
+        assert envs["有数BI"]["tech_support"] is None  # 运维门户里登记的陆宣任不算，任务表里没有就空着
         assert s.get(CustomerProfile, "乙方汽车").companies == ["乙方汽车股份有限公司", "乙方科技有限责任公司"]
         assert s.query(ServiceRecord).count() == 4
 
@@ -374,10 +374,11 @@ def test_task_sheet_is_the_source_for_people_and_maintenance(client, synced):
         # 数据中台：任务表里没有 → 用维保总览补
         assert (bd["status"], bd["next_expire"], bd["source"]) == ("半过期", "2027-03-23", "维保总览")
         envs = {e["product"]: e for e in p.environments}
-        # 技术支持以任务表为准；任务表里没有运维、没有数据中台的，用运维门户补
+        # 技术支持、运维只认任务表；任务表里没有运维、没有数据中台的，空着（运维门户里的胡耀民、楚展航是旧登记，不用）
         assert (envs["有数BI"]["tech_support"], envs["有数BI"]["tech_source"]) == ("宋奔", "任务表")
-        assert (envs["有数BI"]["ops_support"], envs["有数BI"]["ops_source"]) == ("胡耀民", "运维门户")
-        assert (envs["数据中台"]["tech_support"], envs["数据中台"]["tech_source"]) == ("楚展航", "运维门户")
+        assert (envs["有数BI"]["ops_support"], envs["有数BI"]["ops_source"]) == (None, None)
+        assert (envs["数据中台"]["tech_support"], envs["数据中台"]["ops_support"]) == (None, None)
+        assert envs["数据中台"]["instances"]  # 环境、版本照旧显示
         ding = s.get(CustomerProfile, "某金科-丁方银行")  # 同一个群两边名字不同，任务表的数据归到售后系统的简称
         assert ding.maintenance == [{"line": "BI", "label": "有数BI", "status": "在保", "structure": "长期服务任务",
                                      "next_expire": None, "expire": None, "source": "任务表"}]
