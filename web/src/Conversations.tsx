@@ -61,6 +61,7 @@ import { MessageSquarePlus, MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, isColleague, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
+import { matchStaff } from "./staffMatch";
 import { DutyTag, SideChip, doneText, missingSides, mySideOf, waitingOnMe, withSide } from "./Duty";
 import { MentionText } from "./Mentions";
 import { fetchGroupTickets, type TicketBrief } from "./tickets/api";
@@ -846,6 +847,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [who, setWho] = useState<Who>(NOBODY);
   const [transferOpen, setTransferOpen] = useState(false);
   const [colleagues, setColleagues] = useState<Staff[]>([]);
+  const [transferQ, setTransferQ] = useState(""); // 转给同事弹窗里搜人
   const [remind, setRemind] = useState<number | null>(null); // 分给我、还在等回复的群数
   const transferBox = useRef<HTMLDivElement>(null);
   const [moreBefore, setMoreBefore] = useState(false);
@@ -1224,6 +1226,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   // 转给同事：打开时取最新的成员在线情况和手上会话数
   const openTransfer = () => {
     setTransferOpen(true);
+    setTransferQ("");
     fetchStaff()
       .then(setColleagues)
       .catch((e: Error) => notify(`加载同事失败：${e.message}`));
@@ -1564,6 +1567,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const ranked = colleagues
     .filter((s) => s.active && s.id !== who.assignee?.id && s.id !== who.coAssignee?.id)
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
+  const shownPeople = transferQ.trim() ? ranked.filter((s) => matchStaff(s, transferQ)) : ranked;
 
   // 会话结束的分隔线放在结束前的最后一条消息后面；落在已加载范围之外的不显示
   const endsAt = useMemo(() => {
@@ -1838,9 +1842,28 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                         ? "转过去以后由对方处理这次会话，对方的待处理里会出现这个群。还没回复的消息会记为 AI 没答上。"
                         : "这次会话还没分给人，选一个人处理。"}
                     </p>
+                    {ranked.length > 0 && (
+                      <input
+                        className="transfer-search"
+                        type="search"
+                        autoFocus
+                        placeholder="搜名字、拼音或组名"
+                        aria-label="搜同事"
+                        value={transferQ}
+                        onChange={(e) => setTransferQ(e.target.value)}
+                        onKeyDown={(e) => {
+                          // 只剩一个人时回车直接转；好几个人时不猜，免得转错
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing && shownPeople.length === 1 && !busy) {
+                            e.preventDefault();
+                            transfer(shownPeople[0]);
+                          }
+                        }}
+                      />
+                    )}
                     {ranked.length === 0 && <p className="hint">{colleagues.length ? "没有可以转的同事" : "加载中…"}</p>}
+                    {ranked.length > 0 && shownPeople.length === 0 && <p className="hint">没有找到「{transferQ.trim()}」</p>}
                     <ul className="people">
-                      {ranked.map((s) => (
+                      {shownPeople.map((s) => (
                         <li key={s.id}>
                           <button disabled={busy} onClick={() => transfer(s)}>
                             <span className="ava s">
