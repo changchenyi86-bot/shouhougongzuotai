@@ -31,6 +31,7 @@ import type {
 } from "../api";
 import { SEND_HELP } from "../api";
 import { handleCustomers } from "./customerMock";
+import { handlePortal } from "./portalMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
 import { handleRepurchase } from "./repurchaseMock";
@@ -1215,6 +1216,7 @@ function routeFor(groupId: string, agentId: unknown) {
 
 async function handle(path: string, query: URLSearchParams, method: string, body: unknown): Promise<unknown> {
   const data = (body && typeof body === "object" && !(body instanceof FormData) ? body : {}) as Record<string, unknown>;
+  if (path.startsWith("portal/")) return handlePortal(path.slice(7), query, method, data, { name: ME.name, email: ME.email ?? `${ME.username}@example.com`, username: ME.username, role: ME.role }, body);
 
   if (path === "auth/state") return { needs_setup: false, sso_enabled: true, sso_login_url: "/api/auth/sso/login", sso_logout_url: null, password_login: false };
   if (path === "sso/accounts") return SSO_ACCOUNTS;

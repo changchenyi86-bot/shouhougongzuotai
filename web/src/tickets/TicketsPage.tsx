@@ -1,9 +1,10 @@
-// 工单页：左边列表（我的 / 本组 / 待分配 / 全部），右边详情、跟进、提到 EP、结案
+// 工单页：左边列表（我的 / 本组 / 待分配 / 全部），右边详情、跟进、提到 EP、结案；「EP 历史」查 EP 里以前的工单
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchUpdates, type Channel, type Staff } from "../api";
 import { fetchTicket, fetchTickets, ATTENTION_LABEL, type TicketBrief, type TicketDetail, type TicketList, type TicketState, type TicketView } from "./api";
 import TicketDetailView from "./TicketDetail";
 import TicketDialog from "./TicketDialog";
+import EpHistory from "../portal/ep/EpHistory";
 import { PriorityTag, SlaChip, StatusChip, fmtTime } from "./parts";
 import "./tickets.css";
 
@@ -36,6 +37,8 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
   const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [ep, setEp] = useState(false);
+  const [epPreset, setEpPreset] = useState<{ q: string; key: number } | null>(null);
 
   const load = useCallback(() => {
     fetchTickets({ view, state, q: q.trim() || undefined, limit: 200 })
@@ -68,7 +71,10 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
 
   // 从别处点进来：打开那张工单
   useEffect(() => {
-    if (open) setSelected(open.id);
+    if (open) {
+      setEp(false);
+      setSelected(open.id);
+    }
   }, [open]);
 
   // 每 2 秒问一次后台有没有变化（新工单、别人跟进、时限变化），有就刷新列表和当前工单
@@ -113,17 +119,30 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
   const counts = list?.counts;
   const items = list?.items ?? [];
 
+  const tabs = (
+    <div className="tabs group-tabs">
+      {VIEWS.filter((v) => admin || !v.admin).map((v) => (
+        <button
+          key={v.key}
+          className={!ep && view === v.key ? "on" : ""}
+          onClick={() => {
+            setEp(false);
+            setView(v.key);
+          }}
+        >
+          {v.label}
+          {counts && counts[v.key] !== null && counts[v.key]! > 0 && <span className="tab-count">{counts[v.key]}</span>}
+        </button>
+      ))}
+      <button className={ep ? "on" : ""} onClick={() => setEp(true)}>EP 历史</button>
+    </div>
+  );
+  if (ep) return <EpHistory tabs={tabs} notify={notify} preset={epPreset} />;
+
   return (
     <div className={`tk-layout ${selected ? "has-target" : ""}`}>
       <div className="tk-list">
-        <div className="tabs group-tabs">
-          {VIEWS.filter((v) => admin || !v.admin).map((v) => (
-            <button key={v.key} className={view === v.key ? "on" : ""} onClick={() => setView(v.key)}>
-              {v.label}
-              {counts && counts[v.key] !== null && counts[v.key]! > 0 && <span className="tab-count">{counts[v.key]}</span>}
-            </button>
-          ))}
-        </div>
+        {tabs}
         <div className="tk-list-tools">
           <input className="group-search" placeholder="搜编号、标题、客户、EP 单号" value={q} onChange={(e) => setQ(e.target.value)} />
           <button className="tk-btn primary" onClick={() => setCreating(true)}>新建工单</button>
@@ -179,6 +198,10 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
             onChanged={changed}
             onOpenChat={onOpenChat}
             onOpenTicket={setSelected}
+            onSearchEp={(q) => {
+              setEpPreset({ q, key: Date.now() });
+              setEp(true);
+            }}
           />
         )}
       </section>

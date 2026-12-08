@@ -1,0 +1,117 @@
+/* ============ 旧运维门户搬进来的页面（售后任务、客户资料）：版式沿用工单页，这里只补它们自己的部分 ============ */
+
+.pt-layout { height: calc(100vh - 120px); margin-top: 0; }
+
+/* 连不上旧系统、对不上账号 */
+.pt-gate { flex: 1; display: grid; place-items: center; min-height: calc(100vh - 160px); }
+.pt-gate-card {
+  max-width: 460px;
+  padding: 24px 28px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  line-height: 1.7;
+}
+.pt-gate-card h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.pt-gate-card p { margin: 0 0 6px; font-size: 13.5px; }
+.pt-gate-actions { display: flex; gap: 8px; margin-top: 14px; }
+
+/* 列表 */
+.pt-layout .tk-state { flex-wrap: wrap; }
+.pt-layout .tk-state button { flex: none; white-space: nowrap; padding: 0 9px; }
+.tk-list-tools .pt-select { flex: none; height: 34px; padding: 0 6px; font-size: 13px; color: var(--text-2); }
+.pt-li-sub { font-size: 12.5px !important; color: var(--text-2); -webkit-line-clamp: 1 !important; }
+.pt-li-sub .muted { color: var(--text-3); }
+.pt-tag {
+  flex: none;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pt-tag.value_added { background: var(--accent-soft); color: var(--accent-text); }
+.pt-score { font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pt-more-li { display: flex; justify-content: center; padding: 8px 0 !important; cursor: default !important; }
+.pt-more-li:hover { background: none !important; }
+
+/* 任务状态：待认领橙、进行中紫蓝、阻塞红、已完成绿 */
+.tk-status.pt-published { background: var(--warn-soft); color: var(--warn); }
+.tk-status.pt-in_progress { background: var(--accent-soft); color: var(--accent-text); }
+.tk-status.pt-blocked { background: var(--danger-soft); color: var(--danger); }
+.tk-status.pt-completed { background: var(--ok-soft); color: var(--ok); }
+
+/* 详情 */
+.pt-anchor { position: relative; display: inline-flex; }
+.pt-picker { left: 0; right: auto; }
+.pt-picker .people button { padding: 6px 8px; }
+.tk-btn.pt-danger:hover:not(:disabled) { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+.pt-err { margin-top: 12px; background: var(--danger-soft); color: var(--danger); }
+.tk-d-scroll > .tk-warn:first-child, .tk-d-scroll > .tk-hint:first-child { margin-top: 12px; }
+.pt-by { margin-left: 10px; font-size: 12px; }
+.pt-projects { display: flex; flex-wrap: wrap; gap: 6px; }
+.pt-projects .chip { font-family: var(--mono); }
+.pt-projects .chip small { font-family: var(--font); }
+.tk-log li.pt-done::before { background: var(--ok); }
+
+/* 弹窗：完成、阻塞、发布表单 */
+.dialog.pt-small-dialog { max-width: 440px; }
+.pt-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-2); }
+.pt-field input[type="datetime-local"] { height: 34px; padding: 0 10px; font-size: 13.5px; color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--panel); }
+.pt-field-err { margin: -4px 0 0; font-size: 12.5px; }
+.pt-tip { margin: 0; font-size: 13px; }
+
+.dialog.pt-form-dialog { max-width: 720px; }
+.pt-form-dialog .tk-form label > span:first-child { display: inline-flex; gap: 2px; align-items: baseline; }
+.pt-form-dialog input[type="date"], .pt-form-dialog input[type="number"] {
+  height: 34px;
+  padding: 0 10px;
+  font-size: 13.5px;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+.pt-form-dialog input:focus, .pt-field input:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+.pt-req { font-style: normal; color: var(--danger); }
+.pt-span2 { grid-column: span 2; }
+.pt-span3 { grid-column: 1 / -1; }
+.pt-hint { margin: -4px 0 0; font-size: 12px; color: var(--text-3); line-height: 1.6; }
+.pt-hint .link { margin: 0 0 0 6px; font-size: 12px; }
+.pt-field-row { display: flex; flex-direction: column; gap: 6px; }
+.pt-label { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 12.5px; color: var(--text-2); }
+.pt-label small { font-size: 12px; }
+.pt-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.dialog .pt-opts button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 28px;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.dialog .pt-opts button:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+.dialog .pt-opts button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.dialog .pt-opts button small { font-size: 11.5px; font-weight: 400; color: var(--text-3); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog .pt-opts button:disabled { opacity: .4; cursor: not-allowed; }
+.pt-none { margin: 0; font-size: 12.5px; }
+.pt-form-err { margin: 0; font-size: 13px; }
+
+@media (max-width: 900px) {
+  .pt-layout { height: auto; }
+  .pt-span2 { grid-column: 1 / -1; }
+}
+
+.pt-form-dialog input:disabled,
+.pt-form-dialog select:disabled,
+.pt-form-dialog textarea:disabled { background: var(--hover); color: var(--text-2); cursor: not-allowed; }
