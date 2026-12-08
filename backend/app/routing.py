@@ -48,7 +48,7 @@ def current(session: Session, channel: Channel, group_id: str, lock: bool = Fals
 
 def owner_of(session: Session, channel: Channel, group_id: str) -> Staff | None:
     row = session.get(GroupOwner, (channel, group_id))
-    return row.owner if row and row.owner.active else None
+    return row.owner if row and row.owner.can_own else None
 
 
 def open_counts(session: Session) -> dict[uuid.UUID, int]:
@@ -93,7 +93,7 @@ def _pick_without_owner(session: Session, channel: Channel, group_id: str) -> St
     运维组这类不对应产品线的组不在这里挑（它们只接专用发送号所在的群）。"""
     from app import knowledge_owners
 
-    stmt = select(Staff).where(Staff.active.is_(True), Staff.role != Role.ADMIN, Staff.team_id.is_not(None))
+    stmt = select(Staff).where(Staff.active.is_(True), Staff.role == Role.SUPPORT, Staff.team_id.is_not(None))
     team = _line_team(session, channel, group_id)
     if team is not None:
         stmt = stmt.where(Staff.team_id == team.id)
@@ -141,7 +141,7 @@ def account_team(session: Session, channel: Channel, group_id: str) -> Team | No
 def _pick_in_team(session: Session, team: Team) -> Staff | None:
     """专用发送号所在的群、负责人不在这个组：给组里在线、手上最少的人，都不在线先等着。"""
     mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
-                                                Staff.role != Role.ADMIN))
+                                                Staff.role == Role.SUPPORT))
     online = [s for s in mates if auth.is_online(s)]
     return _least_busy(session, online) if online else None
 
@@ -152,7 +152,7 @@ def team_owner(session: Session, channel: Channel, group_id: str, team: Team) ->
     from app import knowledge_owners
 
     row = session.get(GroupTeamOwner, (channel, group_id, team.id))
-    if row is not None and row.owner.active:
+    if row is not None and row.owner.can_own:
         return row.owner
     candidates = [owner_of(session, channel, group_id)]
     line = knowledge_owners.line_of_team(team)
@@ -161,7 +161,7 @@ def team_owner(session: Session, channel: Channel, group_id: str, team: Team) ->
         candidates.append(line_row.owner if line_row else None)
     if team.ops_for_team_id:
         candidates.append(team.lead)
-    return next((s for s in candidates if s is not None and s.active and s.team_id == team.id), None)
+    return next((s for s in candidates if s is not None and s.can_own and s.team_id == team.id), None)
 
 
 def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
@@ -177,14 +177,14 @@ def pick(session: Session, channel: Channel, group_id: str) -> Staff | None:
 
 
 def _pick_for_owner(session: Session, owner: Staff) -> Staff | None:
-    """有负责人：他在线给他；不在线给同组在线、手上最少的人；同组都不在线还是给他（管理员除外）。"""
-    owner_takes = owner.role != Role.ADMIN
+    """有负责人：他在线给他；不在线给同组在线、手上最少的人；同组都不在线还是给他（管理员、开发除外）。"""
+    owner_takes = owner.role == Role.SUPPORT
     if owner_takes and auth.is_online(owner):
         return owner
     if owner.team_id:
         mates = list(session.scalars(
             select(Staff).where(Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id,
-                                Staff.role != Role.ADMIN)
+                                Staff.role == Role.SUPPORT)
         ))
         online = [s for s in mates if auth.is_online(s)]
         # 负责人是管理员时，同组都不在线也照样给同组的人（上线时提醒），不留给管理员
@@ -647,6 +647,8 @@ def invite(session: Session, staff: Staff, channel: Channel, group_id: str, side
     target = session.get(Staff, target_id) if target_id else pick_side(session, conv, side, pair)
     if target_id and (not target or not target.active or side_of(target, pair) != side):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "指定成员不在对应组或已离职")
+    if target_id:
+        auth.not_developer(target)
     if not target:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{pair.ops.name if side == 'ops' else pair.support.name}还没有人")
     if conv.assignee_id and conv.co_assignee_id:

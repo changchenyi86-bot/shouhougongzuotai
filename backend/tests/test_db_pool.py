@@ -15,7 +15,7 @@ def test_login_check_gives_back_the_connection(client):
     cookie = client.cookies.get(auth.COOKIE)
     assert cookie
     with db.SessionLocal() as session:
-        staff = auth.current_staff(wb_session=cookie, session=session)
+        staff = auth.signed_in(wb_session=cookie, session=session)
         # 接口函数还要排队等线程：查完登录信息不能占着连接（事务）等
         assert not session.in_transaction()
         assert staff.name == "李四"

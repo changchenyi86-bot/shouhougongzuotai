@@ -1565,7 +1565,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   // 管理员不接会话（只分配），要接用「转给同事」选自己
   const canTake = who.open && !!who.assignee && !admin && who.assignee.id !== me.id && who.coAssignee?.id !== me.id;
   const ranked = colleagues
-    .filter((s) => s.active && s.id !== who.assignee?.id && s.id !== who.coAssignee?.id)
+    .filter((s) => s.active && s.role !== "developer" && s.id !== who.assignee?.id && s.id !== who.coAssignee?.id)
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
   const shownPeople = transferQ.trim() ? ranked.filter((s) => matchStaff(s, transferQ)) : ranked;
 

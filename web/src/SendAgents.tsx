@@ -64,8 +64,8 @@ export default function SendAgents({ notify }: { notify: (text: string) => void 
       .then(([a, acc, t, s]) => {
         setAgents(a);
         setAccounts(acc);
-        setTeams(t);
-        setPeople(s.filter((x) => x.active));
+        setTeams(t.filter((x) => !x.is_dev)); // 开发组不接群，发送号不归它
+        setPeople(s.filter((x) => x.active && x.role !== "developer")); // 开发看不到扫码，不当手机持有人
       })
       .catch((e: Error) => notify(`加载失败：${e.message}`))
       .finally(() => setLoaded(true));

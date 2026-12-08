@@ -59,7 +59,7 @@ export default function GroupOwners({ notify }: { notify: (text: string) => void
     }
   };
 
-  const active = staff.filter((s) => s.active);
+  const active = staff.filter((s) => s.active && s.role !== "developer"); // 开发不接会话，不当群负责人
   const mixedMissing = groups.filter((g) => g.mixed && (!g.line_owners?.bi || !g.line_owners?.ed)).length;
   const teamOf = (id: string | undefined) => staff.find((s) => s.id === id)?.team?.name;
   const missing = groups.filter((g) => !g.owner).length;

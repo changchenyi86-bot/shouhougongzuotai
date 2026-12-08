@@ -75,9 +75,9 @@ class Owners:
 
     @classmethod
     def load(cls, session: Session) -> "Owners":
-        group = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner)) if o.owner.active}
+        group = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner)) if o.owner.can_own}
         line = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))
-                if o.owner.active}
+                if o.owner.can_own}
         return cls(group, line)
 
     def responsible(self, channel: Channel | None, group_id: str | None, line: str | None) -> Staff | None:
@@ -127,7 +127,8 @@ def infer(session: Session, apply: bool = False) -> list[dict]:
     """给还没设产品线负责人的混合群推断：群负责人所在组那条线就是他；另一条线取这个群里回复最多的、那个组的同事。
 
     返回每个混合群的推断结果；apply=True 时把推断出来的写进库（已设的不动）。"""
-    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True)))}
+    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True),
+                                                                           Staff.role != Role.DEVELOPER))}
     owners = Owners.load(session)
     keys = session.execute(select(Message.channel, Message.group_id).where(Message.is_external_group)
                            .group_by(Message.channel, Message.group_id)).all()
@@ -193,7 +194,8 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
     已经有人手动设好的不动；之前「按现有数据推断」填的，任务表有明确的人就换成任务表的。"""
     from app.models import CustomerGroupLink
 
-    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True)))}
+    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True),
+                                                                           Staff.role != Role.DEVELOPER))}
     by_customer: dict[str, dict[str, set[str]]] = {}
     for a in assignments:
         line = TASK_TEAM_LINE.get(a.get("team"))
@@ -290,7 +292,8 @@ def team_owners_from_tasks(session: Session, ops: list[dict], group_customers: d
     takers = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
                                                            SendAgent.team_id == team.id)))
 
-    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True)))}
+    staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True),
+                                                                           Staff.role != Role.DEVELOPER))}
     by_customer: dict[str, set[str]] = {}
     for a in ops:
         by_customer.setdefault(a["customer"], set()).add(a["owner"])

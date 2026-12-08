@@ -60,6 +60,8 @@ const TEAMS: Team[] = [
   { id: "team-ops", name: "中台运维" },
   // BI 运维：BI 组的运维搭档，共用 BI 的发送号；组长胡耀民是所有 BI 群默认的运维负责人
   { id: "team-bi-ops", name: "BI 运维", lead_id: "u-huyaomin", lead_name: "胡耀民", ops_for_team_id: "team-bi", ops_for_team_name: "BI 组" },
+  // 开发：只看运营看板，不接群
+  { id: "team-dev", name: "开发", is_dev: true },
 ];
 const seen = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 function member(name: string, username: string, role: Staff["role"], team: Team | null, online: boolean, extra: Partial<Staff> = {}): Staff {
@@ -73,8 +75,9 @@ const STAFF: Staff[] = [
   member("陆宣任", "luxuanren", "support", TEAMS[1], false),
   member("胡耀民", "huyaomin", "support", TEAMS[3], true),
   member("林涛", "lintao", "support", TEAMS[3], false),
+  member("周明哲", "zhoumingzhe", "developer", TEAMS[4], false, { sso_subject: "zhoumingzhe", last_seen: seen(40) }),
 ];
-// 演示地址后面加 ?as=jiangyu 等，以技术支持的身份看（只看分给自己的群）
+// 演示地址后面加 ?as=jiangyu 等，以技术支持的身份看（只看分给自己的群）；?as=zhoumingzhe 以开发的身份看（只有运营看板）
 const ME = STAFF.find((x) => x.username === new URLSearchParams(location.search).get("as")) ?? STAFF[0];
 // 用网易账号登录过的公司账号：宋奔的公司账号和工作台账号不一样，等管理员绑定
 const SSO_ACCOUNTS: SsoAccount[] = [
@@ -1216,6 +1219,9 @@ function routeFor(groupId: string, agentId: unknown) {
 
 async function handle(path: string, query: URLSearchParams, method: string, body: unknown): Promise<unknown> {
   const data = (body && typeof body === "object" && !(body instanceof FormData) ? body : {}) as Record<string, unknown>;
+  // 和后台一样：开发只能用运营看板，别的接口 403
+  if (ME.role === "developer" && !path.startsWith("ops/") && !["auth/state", "auth/me", "auth/logout"].includes(path))
+    throw new MockHttpError(403, "开发只能看运营看板");
   if (path.startsWith("portal/")) return handlePortal(path.slice(7), query, method, data, { name: ME.name, email: ME.email ?? `${ME.username}@example.com`, username: ME.username, role: ME.role }, body);
 
   if (path === "auth/state") return { needs_setup: false, sso_enabled: true, sso_login_url: "/api/auth/sso/login", sso_logout_url: null, password_login: false };

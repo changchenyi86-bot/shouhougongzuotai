@@ -48,7 +48,7 @@ def active_staff(session, staff_id):
     member = session.get(Staff, staff_id)
     if member is None or not member.active:
         raise HTTPException(422, "成员不存在或已停用")
-    return member
+    return auth.not_developer(member)  # 开发看不到工单，不能派给他、拉他协作
 
 
 def group_name(session, channel, group_id):

@@ -438,7 +438,7 @@ export default function TicketDialog(props: Props) {
                     <option value={draft.assignee.id}>{draft.assignee.name}</option>
                   )}
                   {staff
-                    .filter((s) => s.active)
+                    .filter((s) => s.active && s.role !== "developer")
                     .map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}

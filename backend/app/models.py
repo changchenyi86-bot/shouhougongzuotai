@@ -333,6 +333,11 @@ class GroupName(Base):
 class Role(str, enum.Enum):
     ADMIN = "admin"  # 管理员：看全部会话，管成员、群负责人和设置
     SUPPORT = "support"  # 技术支持：处理分给自己的会话
+    DEVELOPER = "developer"  # 开发：只看运营看板，不接会话、不接工单，别的页面和接口都进不去
+
+
+# 「开发」分组：开发角色的人放这个组。启动时没有就建上；它不对应产品线、不接群，选组长、运维搭档、发送号时不列出
+DEV_TEAM = "开发"
 
 
 class StaffStatus(str, enum.Enum):
@@ -359,6 +364,10 @@ class Team(Base):
         return self.ops_for_team.name if self.ops_for_team else None
 
     @property
+    def is_dev(self) -> bool:
+        return self.name == DEV_TEAM
+
+    @property
     def lead_name(self) -> str | None:
         return self.lead.name if self.lead else None
 
@@ -383,6 +392,11 @@ class Staff(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     team: Mapped[Team | None] = relationship(lazy="selectin", foreign_keys=[team_id])
     sso_account: Mapped["SsoAccount | None"] = relationship(lazy="selectin", viewonly=True)
+
+    @property
+    def can_own(self) -> bool:
+        """在用、不是开发：能当群负责人、接会话和工单。开发即使还挂着群负责人，也按没设负责人处理。"""
+        return self.active and self.role != Role.DEVELOPER
 
 
 class SsoAccount(Base):

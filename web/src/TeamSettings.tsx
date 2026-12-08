@@ -44,6 +44,10 @@ function lastSeen(iso: string | null) {
 
 function StatusCell({ s, pwOn }: { s: Staff; pwOn: boolean }) {
   if (!s.active) return <span className="st muted">已停用</span>;
+  // 开发不接会话，没有在线、离开之分，只看最近来没来过
+  if (s.role === "developer" && (pwOn || s.sso_subject)) {
+    return <span className="st muted" title="开发只看运营看板，不接会话">{lastSeen(s.last_seen)}</span>;
+  }
   if (!pwOn && !s.sso_subject && s.has_password) {
     return (
       <span className="st muted" title="没绑公司账号、设过密码：平时登录不了，公司登录出故障、服务器上临时打开账号密码登录时才能用">
@@ -197,7 +201,7 @@ function Members({ me, notify }: Props) {
       <input value={d.username} maxLength={64} placeholder={pwOn ? "登录账号" : "工作台账号"} onChange={(e) => set({ ...d, username: e.target.value })} />
     ) : null,
     role: (
-      <select value={d.role} onChange={(e) => set({ ...d, role: e.target.value as Role })}>
+      <select value={d.role} onChange={(e) => set(withRole(d, e.target.value as Role))}>
         {(Object.keys(ROLE_LABEL) as Role[]).map((r) => (
           <option key={r} value={r}>{ROLE_LABEL[r]}</option>
         ))}
@@ -217,6 +221,16 @@ function Members({ me, notify }: Props) {
     ),
   });
 
+  // 选「开发」时分组跟着换成开发组；从开发改回别的角色时，开发组清掉，再自己选组
+  const devTeam = teams.find((t) => t.is_dev);
+  const withRole = (d: Draft, role: Role): Draft => {
+    if (role === "developer" && devTeam) return { ...d, role, team_id: devTeam.id };
+    if (role !== "developer" && devTeam && d.team_id === devTeam.id) return { ...d, role, team_id: "" };
+    return { ...d, role };
+  };
+  // 开发组不接群：组长、运维搭档那张表里不列它
+  const workTeams = teams.filter((t) => !t.is_dev);
+
   const activeCount = staff.filter((s) => s.active).length;
   // 配好单点登录、或者已经有人绑了公司账号时，显示「公司账号」一列
   const showSso = ssoOn || staff.some((s) => s.sso_subject);
@@ -232,7 +246,7 @@ function Members({ me, notify }: Props) {
         <div className="card-head">
           <div>
             <h3>成员 {activeCount} 人</h3>
-            <p className="sub">管理员能管成员和设置、看全部会话；技术支持处理分给自己的会话。负责人不在线时，会话分给同组的人。</p>
+            <p className="sub">管理员能管成员和设置、看全部会话；技术支持处理分给自己的会话；开发只看运营看板，不接会话和工单。负责人不在线时，会话分给同组的人。</p>
           </div>
           {!adding && (
             <button className="primary" onClick={() => { setAdding(EMPTY); setEditing(null); }}>添加成员</button>
@@ -373,7 +387,7 @@ function Members({ me, notify }: Props) {
               </tr>
             </thead>
             <tbody>
-              {teams.map((t) => (
+              {workTeams.map((t) => (
                 <tr key={t.id}>
                   <td>{t.name}</td>
                   <td>
@@ -388,16 +402,16 @@ function Members({ me, notify }: Props) {
                     >
                       <option value="">不设（提醒管理员）</option>
                       {staff
-                        .filter((s) => s.active && (s.team?.id === t.id || s.id === t.lead_id))
+                        .filter((s) => s.active && s.role !== "developer" && (s.team?.id === t.id || s.id === t.lead_id))
                         .map((s) => (
                           <option key={s.id} value={s.id}>{s.name}</option>
                         ))}
                     </select>
                   </td>
                   <td>
-                    {teams.some((x) => x.ops_for_team_id === t.id) ? (
+                    {workTeams.some((x) => x.ops_for_team_id === t.id) ? (
                       <span className="sub">
-                        {teams.filter((x) => x.ops_for_team_id === t.id).map((x) => x.name).join("、")} 是它的运维，共用它的发送号
+                        {workTeams.filter((x) => x.ops_for_team_id === t.id).map((x) => x.name).join("、")} 是它的运维，共用它的发送号
                       </span>
                     ) : (
                     <select
@@ -415,7 +429,7 @@ function Members({ me, notify }: Props) {
                       }}
                     >
                       <option value="">不是</option>
-                      {teams
+                      {workTeams
                         .filter((x) => x.id !== t.id && !x.ops_for_team_id)
                         .map((x) => (
                           <option key={x.id} value={x.id}>{x.name}的运维</option>
