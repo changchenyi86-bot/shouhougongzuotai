@@ -1,9 +1,13 @@
 // 发布、修改售后任务（任务管理员）。字段和校验跟旧系统的发布表单一致：
-// 客户必须是已建的客户；产品多选只能同一组；多个角色会拆成每个角色一条任务；不指定负责人就进待认领。
+// 客户必须是已建的客户（没建的，客户管理员能在这里直接新建）；产品多选只能同一组；多个角色会拆成每个角色一条任务；不指定负责人就进待认领。
 import { useEffect, useMemo, useState } from "react";
-import { fetchPeople, fmtDate, todayBJ, type PortalPerson } from "../api";
+import { fetchPeople, fetchPortalMe, fmtDate, todayBJ, type PortalPerson, type PortalUser } from "../api";
+import { TagDialog } from "../customers/CustomerInfo";
+import { isCustomerAdmin } from "../customers/api";
 import {
   CATEGORY_LABEL,
+  PRODUCT_BI,
+  PRODUCT_PLATFORM,
   ROLES,
   STAGES,
   createTasks,
@@ -74,6 +78,9 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
   const [projects, setProjects] = useState<ProjectRelation[]>([]);
   const [products, setProducts] = useState<string[]>([]);
   const [people, setPeople] = useState<PortalPerson[]>([]);
+  const [me, setMe] = useState<PortalUser | null>(null);
+  const [newCustomer, setNewCustomer] = useState(false);
+  const [moreProjects, setMoreProjects] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -84,9 +91,17 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
     fetchProjects().then(setProjects).catch(() => {});
     fetchProductLines().then(setProducts);
     fetchPeople().then(setPeople).catch(() => {});
+    fetchPortalMe().then(setMe).catch(() => {});
   }, []);
 
   const set = <K extends keyof Fields>(k: K, v: Fields[K]) => setF((x) => ({ ...x, [k]: v }));
+  // 填的客户还没建：客户管理员当场新建（写进旧系统的客户标签），别人请客户管理员在「客户资料」里建
+  const typed = f.customer.trim();
+  const unchanged = editing && typed.toLowerCase() === task!.customer_name.trim().toLowerCase();
+  const missing = !!typed && !unchanged && !!customers && customers.length > 0 && !customers.some((x) => x.toLowerCase() === typed.toLowerCase());
+  const canCreate = isCustomerAdmin(me);
+  const customerAdmins = people.filter(isCustomerAdmin).map((p) => p.name);
+  const askAdmins = `请找客户管理员${customerAdmins.length ? `（${customerAdmins.slice(0, 4).join("、")}）` : ""}在「客户资料」里新建，建好再发布`;
   useEffect(() => setErr(null), [f]); // 改了内容，上次的提示就不对了
   const base = task ? fmtDate(task.created_at) : todayBJ();
   const setStage = (stage: string) => setF((x) => ({ ...x, stage, due: x.dueAuto ? defaultDue(stage, base) : x.due }));
@@ -98,19 +113,36 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
       return { ...x, [k]: on ? x[k].filter((y) => y !== v) : [...x[k], v] };
     });
 
-  // 这家客户的 FPM 项目（客户简称对得上的）
-  const customerProjects = useMemo(() => {
+  // FPM 项目：客户简称对得上的直接列出来；还没对应客户的项目（旧系统也让选）收起来，要用再展开
+  const projectLists = useMemo(() => {
     const c = f.customer.trim();
     const seen = new Set<string>();
-    return projects.filter((p) => {
+    const mine: ProjectRelation[] = [];
+    const loose: ProjectRelation[] = [];
+    for (const p of projects) {
       const no = p.project_no_oa?.trim();
-      if (!no || seen.has(no) || (c && p.simple_name?.trim() && p.simple_name.trim() !== c)) return false;
+      const owner = p.simple_name?.trim();
+      if (!no || seen.has(no) || (owner && owner !== c)) continue;
       seen.add(no);
-      return true;
-    });
+      (owner ? mine : loose).push(p);
+    }
+    return { mine, loose };
   }, [projects, f.customer]);
-  // 已选的项目编号不在列表里（换了客户、项目被删了）也要能看到、能去掉
-  const projectChoices = [...customerProjects.map((p) => p.project_no_oa.trim()), ...f.projects.filter((no) => !customerProjects.some((p) => p.project_no_oa.trim() === no))];
+  const projectName = (no: string) => projects.find((p) => p.project_no_oa?.trim() === no)?.project_name?.trim() ?? "";
+  // 已选的（换了客户、项目被删了、选的是没对应客户的）也要一直看得到、能去掉
+  const shownProjects = [
+    ...projectLists.mine.map((p) => p.project_no_oa.trim()),
+    ...f.projects.filter((no) => !projectLists.mine.some((p) => p.project_no_oa.trim() === no)),
+  ];
+  const looseProjects = projectLists.loose.map((p) => p.project_no_oa.trim()).filter((no) => !f.projects.includes(no));
+  // 产品按能一起选的分成几组摆
+  const productGroups = useMemo(() => {
+    const all = products.length ? products : f.products;
+    const bi = all.filter((p) => PRODUCT_BI.includes(p));
+    const platform = all.filter((p) => PRODUCT_PLATFORM.includes(p));
+    const other = all.filter((p) => !PRODUCT_BI.includes(p) && !PRODUCT_PLATFORM.includes(p));
+    return [bi, platform, other].filter((g) => g.length);
+  }, [products, f.products]);
 
   const groups = useMemo(() => {
     const g = new Map<string, PortalPerson[]>();
@@ -122,11 +154,8 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
   }, [people]);
 
   const check = (): string | null => {
-    const c = f.customer.trim();
-    if (!c) return "请填写客户名称";
-    const unchanged = editing && c.toLowerCase() === task!.customer_name.trim().toLowerCase();
-    if (!unchanged && customers && customers.length > 0 && !customers.some((x) => x.toLowerCase() === c.toLowerCase()))
-      return "这家客户还没建：请从下拉里选已有的客户，或先在旧系统的客户标签里建好再发布";
+    if (!typed) return "请填写客户名称";
+    if (missing) return canCreate ? "这家客户还没建：从下拉里选已有的客户，或点客户名称下面的「新建这家客户」" : `这家客户还没建：${askAdmins}`;
     if (!f.stage) return "请选择客户阶段";
     if (!f.category) return "请选择任务类型";
     if (f.products.length === 0) return "请选择产品";
@@ -177,172 +206,247 @@ export default function TaskForm({ task, onClose, onSaved }: Props) {
     req.catch((e: Error) => setErr(e.message)).finally(() => setSaving(false));
   };
 
+  const projectChip = (no: string) => {
+    const name = projectName(no);
+    const on = f.projects.includes(no);
+    return (
+      <button type="button" key={no} className={on ? "on" : ""} aria-pressed={on} onClick={() => toggle("projects", no)} title={name || undefined}>
+        <b>{no}</b>
+        {name && <small>{name}</small>}
+      </button>
+    );
+  };
+
   return (
     <div className="dialog-mask" onMouseDown={(e) => e.target === e.currentTarget && !saving && onClose()}>
-      <div className="dialog tk-dialog pt-form-dialog" role="dialog" aria-label={editing ? "修改任务" : "发布任务"}>
-        <h3>
+      <div className="dialog tk-dialog pt-form-dialog pt-sections" role="dialog" aria-label={editing ? "修改任务" : "发布任务"}>
+        <h3 className="pt-form-head">
           {editing ? "修改任务" : "发布任务"}
           {editing && <small className="muted">#{task!.id}</small>}
         </h3>
-        <div className="tk-form">
-          <label className="pt-span2">
-            <span>
-              客户名称 <i className="pt-req">*</i>
-            </span>
-            <input list="pt-customers" value={f.customer} onChange={(e) => set("customer", e.target.value)} placeholder={customers ? "输入关键字，从下拉里选" : "加载客户中…"} autoFocus={!editing} />
-            <datalist id="pt-customers">
-              {(customers ?? []).map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-          </label>
-          <label>
-            <span>
-              客户阶段 <i className="pt-req">*</i>
-            </span>
-            <select value={f.stage} onChange={(e) => setStage(e.target.value)}>
-              <option value="">请选择</option>
-              {STAGES.map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>
-              任务类型 <i className="pt-req">*</i>
-            </span>
-            <select value={f.category} onChange={(e) => set("category", e.target.value)}>
-              <option value="">请选择</option>
-              {Object.entries(CATEGORY_LABEL).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>
-              预期结束 <i className="pt-req">*</i>
-            </span>
-            <input type="date" value={f.due} onChange={(e) => setF((x) => ({ ...x, due: e.target.value, dueAuto: false }))} />
-          </label>
-          <label>
-            <span>任务分值</span>
-            <input type="number" min="0" step="0.1" value={f.score} onChange={(e) => set("score", e.target.value)} placeholder="如 0.5" />
-          </label>
-          <p className="pt-span3 pt-hint">
-            {f.category === "customer_service" ? "客户服务任务到预期结束日自然结束，不用点完成。" : "增值服务任务由负责人做完后点「标记完成」。"}
-            预期结束按阶段自动填：售前一个月，非售前一年。
-            {!f.dueAuto && f.stage && (
-              <button type="button" className="link" onClick={() => setF((x) => ({ ...x, due: defaultDue(x.stage, base), dueAuto: true }))}>
-                按阶段重新算
-              </button>
-            )}
-          </p>
-
-          <div className="pt-span3 pt-field-row">
-            <span className="pt-label">
-              产品 <i className="pt-req">*</i>
-              <small className="muted">可多选，但只能同一组（有数BI、知数、指标平台、ChatBI 一组，其余一组）</small>
-            </span>
-            <div className="pt-opts">
-              {(products.length ? products : f.products).map((p) => (
-                <button
-                  type="button"
-                  key={p}
-                  className={f.products.includes(p) ? "on" : ""}
-                  disabled={!productSelectable(f.products, p)}
-                  aria-pressed={f.products.includes(p)}
-                  onClick={() => toggle("products", p)}
-                >
-                  {p}
-                </button>
-              ))}
+        <div className="pt-form-body">
+          <section className="pt-sec">
+            <h4>客户</h4>
+            <div className="tk-form">
+              <label className="pt-span2">
+                <span>
+                  客户名称 <i className="pt-req">*</i>
+                </span>
+                <input list="pt-customers" value={f.customer} onChange={(e) => set("customer", e.target.value)} placeholder={customers ? "输入关键字，从下拉里选" : "加载客户中…"} autoFocus={!editing} />
+                <datalist id="pt-customers">
+                  {(customers ?? []).map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+                {missing && (
+                  <small className="pt-missing">
+                    「{typed}」还没建。
+                    {canCreate ? (
+                      <button type="button" className="link" onClick={() => setNewCustomer(true)}>
+                        新建这家客户
+                      </button>
+                    ) : (
+                      `${askAdmins}。`
+                    )}
+                  </small>
+                )}
+              </label>
+              <div className="pt-field-row">
+                <span className="pt-label">
+                  <span>
+                    客户阶段 <i className="pt-req">*</i>
+                  </span>
+                </span>
+                <div className="pt-seg" role="group" aria-label="客户阶段">
+                  {STAGES.map((st) => (
+                    <button type="button" key={st} className={f.stage === st ? "on" : ""} aria-pressed={f.stage === st} onClick={() => setStage(st)}>
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
+          </section>
 
-          <div className="pt-span3 pt-field-row">
-            <span className="pt-label">
-              任务角色 <i className="pt-req">*</i>
-              {!editing && <small className="muted">两个都选会发两条任务，各自认领</small>}
-            </span>
-            <div className="pt-opts">
-              {ROLES.map((r) => (
-                <button type="button" key={r} className={f.roles.includes(r) ? "on" : ""} aria-pressed={f.roles.includes(r)} onClick={() => toggle("roles", r)}>
-                  {r}
-                </button>
-              ))}
-            </div>
-          </div>
+          <section className="pt-sec">
+            <h4>任务</h4>
+            <div className="tk-form">
+              <div className="pt-field-row">
+                <span className="pt-label">
+                  <span>
+                    任务类型 <i className="pt-req">*</i>
+                  </span>
+                </span>
+                <div className="pt-seg" role="group" aria-label="任务类型">
+                  {Object.entries(CATEGORY_LABEL).map(([k, v]) => (
+                    <button type="button" key={k} className={f.category === k ? "on" : ""} aria-pressed={f.category === k} onClick={() => set("category", k)}>
+                      {v}
+                    </button>
+                  ))}
+                </div>
+                {f.category && (
+                  <small className="pt-sub">{f.category === "customer_service" ? "到预期结束日自然结束，不用点完成" : "负责人做完后点「标记完成」"}</small>
+                )}
+              </div>
+              <label>
+                <span>
+                  预期结束 <i className="pt-req">*</i>
+                </span>
+                <input type="date" value={f.due} onChange={(e) => setF((x) => ({ ...x, due: e.target.value, dueAuto: false }))} />
+                {!f.dueAuto && f.stage ? (
+                  <small className="pt-sub">
+                    <button type="button" className="link" onClick={() => setF((x) => ({ ...x, due: defaultDue(x.stage, base), dueAuto: true }))}>
+                      按客户阶段重新算
+                    </button>
+                  </small>
+                ) : (
+                  <small className="pt-sub">售前默认一个月，非售前一年</small>
+                )}
+              </label>
+              <label>
+                <span>任务分值</span>
+                <input type="number" min="0" step="0.1" value={f.score} onChange={(e) => set("score", e.target.value)} placeholder="如 0.5" />
+              </label>
 
-          {f.roles.map((r) => (
-            <label key={r}>
-              <span>{f.roles.length > 1 ? `${r}负责人` : "负责人"}</span>
-              <select value={f.owners[r] ?? ""} onChange={(e) => set("owners", { ...f.owners, [r]: e.target.value })}>
-                <option value="">不指定，放进待认领</option>
-                {groups.map(([g, ps]) => (
-                  <optgroup key={g} label={g}>
-                    {ps.map((p) => (
-                      <option key={p.id} value={p.name}>
-                        {p.name}
-                      </option>
+              <div className="pt-span3 pt-field-row">
+                <span className="pt-label">
+                  <span>
+                    产品 <i className="pt-req">*</i>
+                  </span>
+                  <small className="muted">可多选，只能在同一组里选</small>
+                </span>
+                <div className="pt-opts pt-groups">
+                  {productGroups.map((g) => (
+                    <div className="pt-group" key={g[0]}>
+                      {g.map((p) => (
+                        <button
+                          type="button"
+                          key={p}
+                          className={f.products.includes(p) ? "on" : ""}
+                          disabled={!productSelectable(f.products, p)}
+                          aria-pressed={f.products.includes(p)}
+                          onClick={() => toggle("products", p)}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-span3 pt-field-row">
+                <span className="pt-label">
+                  <span>
+                    任务角色 <i className="pt-req">*</i>
+                  </span>
+                  {!editing && <small className="muted">两个都选会发两条任务，各自认领</small>}
+                </span>
+                <div className="pt-opts">
+                  {ROLES.map((r) => (
+                    <button type="button" key={r} className={f.roles.includes(r) ? "on" : ""} aria-pressed={f.roles.includes(r)} onClick={() => toggle("roles", r)}>
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {f.roles.map((r) => (
+                <label key={r}>
+                  <span>{f.roles.length > 1 ? `${r}负责人` : "负责人"}</span>
+                  <select value={f.owners[r] ?? ""} onChange={(e) => set("owners", { ...f.owners, [r]: e.target.value })}>
+                    <option value="">不指定，放进待认领</option>
+                    {groups.map(([g, ps]) => (
+                      <optgroup key={g} label={g}>
+                        {ps.map((p) => (
+                          <option key={p.id} value={p.name}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
-                  </optgroup>
-                ))}
-                {/* 原来的负责人已不在旧系统的人员名单里，也要显示出来 */}
-                {f.owners[r] && !people.some((p) => p.name === f.owners[r]) && <option value={f.owners[r]}>{f.owners[r]}</option>}
-              </select>
-            </label>
-          ))}
+                    {/* 原来的负责人已不在旧系统的人员名单里，也要显示出来 */}
+                    {f.owners[r] && !people.some((p) => p.name === f.owners[r]) && <option value={f.owners[r]}>{f.owners[r]}</option>}
+                  </select>
+                </label>
+              ))}
+            </div>
+          </section>
 
           {f.stage === "非售前" && (
-            <div className="pt-span3 pt-field-row">
-              <span className="pt-label">
-                关联 FPM 项目
-                <small className="muted">选填，按客户名称找的项目</small>
-              </span>
-              {projectChoices.length === 0 ? (
-                <p className="muted pt-none">{f.customer.trim() ? "这家客户还没有关联的项目" : "先填客户名称"}</p>
+            <section className="pt-sec">
+              <h4>
+                关联 FPM 项目<small>选填</small>
+              </h4>
+              {shownProjects.length > 0 ? (
+                <div className="pt-opts pt-projects-pick">{shownProjects.map(projectChip)}</div>
               ) : (
-                <div className="pt-opts">
-                  {projectChoices.map((no) => {
-                    const p = customerProjects.find((x) => x.project_no_oa.trim() === no);
-                    return (
-                      <button type="button" key={no} className={f.projects.includes(no) ? "on" : ""} aria-pressed={f.projects.includes(no)} onClick={() => toggle("projects", no)} title={p?.project_name}>
-                        {no}
-                        {p?.project_name && <small>{p.project_name}</small>}
-                      </button>
-                    );
-                  })}
-                </div>
+                <p className="muted pt-none">{typed ? `「${typed}」还没有对应的项目` : "先填客户名称，这里会列出这家客户的项目"}</p>
               )}
-            </div>
+              {looseProjects.length > 0 &&
+                (moreProjects ? (
+                  <>
+                    <p className="pt-sub pt-loose-head">
+                      还没对应客户的项目
+                      <button type="button" className="link" onClick={() => setMoreProjects(false)}>
+                        收起
+                      </button>
+                    </p>
+                    <div className="pt-opts pt-projects-pick">{looseProjects.map(projectChip)}</div>
+                  </>
+                ) : (
+                  <button type="button" className="link pt-more" onClick={() => setMoreProjects(true)}>
+                    还有 {looseProjects.length} 个项目没对应客户，展开选
+                  </button>
+                ))}
+            </section>
           )}
 
-          <label>
-            <span>实际金额（元）</span>
-            <input type="number" min="0" value={f.amount} onChange={(e) => set("amount", e.target.value)} />
-          </label>
-          <label>
-            <span>分摊月数</span>
-            <input type="number" min="0" step="1" value={f.months} onChange={(e) => set("months", e.target.value)} />
-          </label>
-          <span />
-          <label className="wide">
-            <span>备注说明</span>
-            <textarea rows={3} value={f.note} onChange={(e) => set("note", e.target.value)} placeholder="要做什么、注意事项" />
-          </label>
+          <section className="pt-sec">
+            <h4>
+              金额与备注<small>选填</small>
+            </h4>
+            <div className="tk-form">
+              <label>
+                <span>实际金额（元）</span>
+                <input type="number" min="0" value={f.amount} onChange={(e) => set("amount", e.target.value)} />
+              </label>
+              <label>
+                <span>分摊月数</span>
+                <input type="number" min="0" step="1" value={f.months} onChange={(e) => set("months", e.target.value)} />
+              </label>
+              <span />
+              <label className="wide">
+                <span>备注说明</span>
+                <textarea rows={3} value={f.note} onChange={(e) => set("note", e.target.value)} placeholder="要做什么、注意事项" />
+              </label>
+            </div>
+          </section>
         </div>
-        {err && <p className="error pt-form-err">{err}</p>}
-        <div className="dialog-actions">
-          <button className="tk-btn" disabled={saving} onClick={onClose}>
-            取消
-          </button>
-          <button className="tk-btn primary" disabled={saving} onClick={save}>
-            {saving ? "提交中…" : editing ? "保存修改" : "发布"}
-          </button>
+        <div className="pt-form-foot">
+          {err && <p className="error pt-form-err">{err}</p>}
+          <div className="dialog-actions">
+            <button className="tk-btn" disabled={saving} onClick={onClose}>
+              取消
+            </button>
+            <button className="tk-btn primary" disabled={saving} onClick={save}>
+              {saving ? "提交中…" : editing ? "保存修改" : "发布"}
+            </button>
+          </div>
         </div>
       </div>
+      {newCustomer && (
+        <TagDialog
+          tag={null}
+          initialName={typed}
+          onClose={() => setNewCustomer(false)}
+          onSaved={(name) => {
+            setCustomers((xs) => [...new Set([...(xs ?? []), name])].sort((a, b) => a.localeCompare(b, "zh-CN")));
+            set("customer", name);
+            setNewCustomer(false);
+          }}
+        />
+      )}
     </div>
   );
 }

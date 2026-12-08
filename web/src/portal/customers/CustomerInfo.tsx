@@ -83,8 +83,19 @@ export default function CustomerInfo({ row, tag, me, notify, onSaved, onRemoved 
 }
 
 /** 新建或修改客户：名称必填，分组可以选已有的 */
-export function TagDialog({ tag, onClose, onSaved }: { tag: CustomerTag | null; onClose: () => void; onSaved: (name: string) => void }) {
-  const [name, setName] = useState(tag?.name ?? "");
+export function TagDialog({
+  tag,
+  initialName = "",
+  onClose,
+  onSaved,
+}: {
+  tag: CustomerTag | null;
+  /** 新建时预先填好的名称（发布任务时填了个还没建的客户） */
+  initialName?: string;
+  onClose: () => void;
+  onSaved: (name: string) => void;
+}) {
+  const [name, setName] = useState(tag?.name ?? initialName);
   const [group, setGroup] = useState(tag?.group ?? "");
   const [desc, setDesc] = useState(tag?.description ?? "");
   const [all, setAll] = useState<CustomerTag[]>([]);

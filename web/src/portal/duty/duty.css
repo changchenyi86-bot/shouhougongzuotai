@@ -119,7 +119,7 @@
 .dt-swap-st.rejected { background: var(--danger-soft); color: var(--danger); }
 
 /* 某一天 */
-.dialog.dt-day-dialog { max-width: 560px; }
+.dialog.tk-dialog.dt-day-dialog { max-width: 560px; }
 .dt-shift { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--dt-s); border-radius: var(--radius-sm); }
 .dt-shift.t-ops { border-left-color: var(--dt-o); }
 .dt-shift-head { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; }
@@ -135,15 +135,15 @@
 .dt-plain { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.8; }
 
 /* 请假、换班、电话值班、导入 */
-.dialog.dt-leave-dialog { max-width: 600px; }
+.dialog.tk-dialog.dt-leave-dialog { max-width: 600px; }
 .dt-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .dt-form .wide { grid-column: 1 / -1; }
 .dialog-actions .dt-del { margin-right: auto; }
-.dialog.dt-swap-dialog { max-width: 480px; }
+.dialog.tk-dialog.dt-swap-dialog { max-width: 480px; }
 .dt-swap-mine { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--dt-s-bg); font-size: 12.5px; }
 .dt-swap-mine b { font-size: 14px; font-weight: 600; color: var(--text); }
 .dt-their { max-height: 210px; overflow-y: auto; }
-.dialog.dt-phone-dialog { max-width: 620px; }
+.dialog.tk-dialog.dt-phone-dialog { max-width: 620px; }
 .dt-year { display: flex; align-items: center; gap: 4px; }
 .dt-year b { min-width: 72px; text-align: center; font-size: 14px; }
 .dt-phone-rows { display: flex; flex-direction: column; gap: 6px; }
@@ -155,7 +155,7 @@
 .dt-phone-m { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
 .dt-phone-m em { font-style: normal; font-size: 11px; padding: 0 5px; border-radius: 4px; background: var(--warn-soft); color: var(--warn); }
 .dt-dirty-note { margin-right: auto; align-self: center; font-size: 12.5px; }
-.dialog.dt-import-dialog { max-width: 560px; }
+.dialog.tk-dialog.dt-import-dialog { max-width: 560px; }
 .dt-steps { display: flex; flex-direction: column; gap: 12px; margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 1.7; }
 .dt-steps li > span { display: block; margin-bottom: 6px; color: var(--text-2); }
 .dt-steps .tk-btn { display: inline-flex; align-items: center; gap: 6px; }
