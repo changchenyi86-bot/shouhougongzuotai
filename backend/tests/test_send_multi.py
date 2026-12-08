@@ -223,7 +223,7 @@ def test_failure_does_not_silently_switch_teams_and_resend(multi, monkeypatch):
                         json={'agent_id': 'A', 'ok': False, 'nothing_sent': True, 'error': '未发送'})
     assert result.json()['status'] == 'failed'
     with db.SessionLocal() as s:
-        assert '可以改用 B' in s.get(SendTask, uuid.UUID(task['id'])).error
+        assert '可以改用「B」' in s.get(SendTask, uuid.UUID(task['id'])).error
     offline('A')
     r = multi.post(f'/api/suggestions/{sid}/resend')
     assert r.status_code == 409 and r.json()['detail']['code'] == 'confirm_agent'
@@ -276,7 +276,7 @@ def test_group_not_found_does_not_automatically_switch_teams(multi, monkeypatch)
     assert r.json()['status'] == 'failed'
     assert _claim(multi, 'B')['task'] is None
     with db.SessionLocal() as s:
-        assert '可以改用 B' in s.get(SendTask, uuid.UUID(task['id'])).error
+        assert '可以改用「B」' in s.get(SendTask, uuid.UUID(task['id'])).error
 
 
 def test_directory_refreshed_when_account_missing(multi, monkeypatch):
@@ -300,8 +300,8 @@ def test_route_message_names_accounts_outside_group(multi, monkeypatch):
         s.commit()
     offline('B')
     message = multi.get('/api/send/route', params={'channel': 'wecom', 'group_id': GROUP['group_id']}).json()['message']
-    assert message.startswith('还没确认在这个群里的发送号 B 不在线；A 不在这个群的成员名单里')
-    assert '都不在线' not in message
+    assert message.startswith('发消息用的企业微信「B」现在没连上（也还没确认在不在这个群里）；「A」不在这个群的成员名单里')
+    assert '都没连上' not in message
 
 
 def test_directory_fresh_member_ids_refetch_after_a_minute(monkeypatch):
@@ -335,6 +335,20 @@ def test_directory_member_ids_custom_max_age(monkeypatch):
     now[0] += 61
     assert d.member_ids('room') == {'pingtai'}  # 默认还是 10 分钟
     assert d.member_ids('room', max_age=180) == {'pingtai', 'XiaoYi'}
+
+
+def test_rejection_says_screen_locked_in_plain_words(multi):
+    """本组的号连着但屏幕锁了：提示说去电脑上解锁、找谁，不说「发送号」「复制后手动发送」（12-07 用户要求）。"""
+    bi, mid = team(multi, 'BI组'), team(multi, '中台组')
+    assign(multi, 'A', bi); assign(multi, 'B', mid); my_team(bi)
+    r = multi.post('/api/agent/heartbeat', headers=AUTH, json={
+        'agent_id': 'A', 'wecom_ready': False, 'detail': '发送电脑的屏幕已锁定，无法操作企业微信（请设置为不锁屏）'})
+    assert r.status_code == 200
+    offline('B')
+    detail = send(multi)[0].json()['detail']
+    assert detail.startswith('BI组发消息用的企业微信「A」那台电脑屏幕锁了')
+    assert detail.endswith(send_queue.SEND_HELP)
+    assert '发送号' not in detail and '复制' not in detail
 
 
 def test_membership_without_network_uses_cached_list_only(multi, monkeypatch):

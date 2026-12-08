@@ -308,6 +308,25 @@ def keep_full_speed() -> bool:
         return False
 
 
+def keep_awake() -> bool:
+    """发送程序运行期间不让 Windows 因为没人碰就关屏、睡眠（随之锁屏）。成功返回 True。
+
+    12-07 17:10 客服电脑1（插电的笔记本，设置 5 分钟不操作就关屏、睡眠）没人碰就待机锁了屏，
+    发送程序自己的模拟点击挡不住待机，锁屏这 10 分钟工作台发不出去；12-01 到 12-03 也各有一次。
+    ES_CONTINUOUS 只在调用它的线程活着时有效：要在一直跑的主线程里调，程序退出后系统自动恢复原来的电源设置。
+    不改系统设置；人自己按 Win+L 锁屏还是会锁。
+    """
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+        kernel32.SetThreadExecutionState.restype = wintypes.DWORD
+        # ES_CONTINUOUS 一直有效 | ES_SYSTEM_REQUIRED 不睡眠 | ES_DISPLAY_REQUIRED 不关屏
+        return bool(kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002))
+    except Exception:  # noqa: BLE001  设不了照常发送，只是没人碰时可能锁屏
+        log.exception("设置不自动关屏、睡眠失败")
+        return False
+
+
 # ---------------- 窗口 ----------------
 
 DEFAULT_WINDOW_SIZE = (1280, 860)  # UIConfig 里没改过时的窗口大小

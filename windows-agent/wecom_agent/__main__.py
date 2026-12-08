@@ -146,7 +146,7 @@ def _test_files(folder: Path) -> list[Path]:
 
 def cmd_run() -> int:
     from wecom_agent.runner import Runner
-    from wecom_agent.ui import WeComDriver
+    from wecom_agent.ui import WeComDriver, keep_awake
     from wecom_agent.ep import start as start_ep
 
     cfg = config_mod.load()
@@ -163,6 +163,8 @@ def cmd_run() -> int:
     ready, detail = driver.status()
     log.info("企业微信状态：%s", detail)
     log.info("已让系统不给本程序限速" if driver.full_speed else "没能关闭系统对后台程序的限速，识字可能偏慢")
+    # 在主线程里调（下面 Runner.run 一直在主线程跑），程序运行期间一直有效
+    log.info("运行期间电脑不会因为没人碰而关屏、睡眠" if keep_awake() else "没能阻止电脑没人碰时关屏、睡眠，请把电源设置里的关屏、睡眠改成「从不」")
     try:
         started = time.monotonic()
         driver.ocr.warm()  # 提前加载识字模型，第一条消息就不用等

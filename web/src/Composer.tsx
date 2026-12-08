@@ -3,7 +3,7 @@ import {
   adopt,
   attachFromUrl,
   CHANNEL_LABEL,
-  SENDER_OF,
+  SEND_HELP,
   attachmentUrl,
   dismiss,
   fetchMembers,
@@ -186,10 +186,11 @@ type AltAgent = { agentId: string; label: string; message: string };
 /** 会话底部：AI 建议 + 输入框（文字、图片、文件），确认后由发送电脑（企业微信）、机器人（飞书）或工作台的钉钉账号（钉钉）发到群里。 */
 export default function Composer(props: Props) {
   const { channel, groupId, groupName, canAutoSend, focus, onChanged, notify } = props;
-  // 发不了时的说法：企业微信是发送电脑不在线，飞书是机器人没连上，钉钉是工作台的钉钉账号没登录或没连上
+  // 发不了时的说法：企业微信是发消息用的企业微信没连上，飞书是机器人没连上，钉钉是工作台的钉钉账号没登录或没连上。
+  // 同事们不在客户群里，没有「复制后自己发」这条路：发不了就请他们找人（SEND_HELP）
   const app = CHANNEL_LABEL[channel];
   const offline =
-    channel === "feishu" ? "飞书机器人没连上" : channel === "dingtalk" ? "工作台的钉钉账号没连上" : `${SENDER_OF[channel]}不在线`;
+    channel === "feishu" ? "飞书机器人没连上" : channel === "dingtalk" ? "工作台的钉钉账号没连上" : "发消息用的企业微信没连上";
   // 飞书、钉钉由后端按群 id 直接发，不需要群名，也不经过发送电脑
   const direct = channel === "feishu" || channel === "dingtalk";
   const [text, setText] = useState("");
@@ -527,7 +528,7 @@ export default function Composer(props: Props) {
    */
   const takeFiles = (list: File[], from: "input" | "page" | "chat") => {
     if (!canAutoSend) {
-      notify(`${offline}，暂时发不了图片和文件，只能复制文字后到${app}里手动发`);
+      notify(`${offline}，消息发不出去。${SEND_HELP}`);
       return;
     }
     addFiles(list);
@@ -555,7 +556,7 @@ export default function Composer(props: Props) {
   // 之前采纳别的建议带进来的文档截图换掉（自己粘贴、拖进来的图和文件不动）
   const addDocImages = (images: DocImage[], adopting = false) => {
     if (!canAutoSend) {
-      if (!adopting) notify(`${offline}，暂时发不了图片和文件，只能复制文字后到${app}里手动发`);
+      if (!adopting) notify(`${offline}，消息发不出去。${SEND_HELP}`);
       return;
     }
     const urls = new Set(images.map((img) => img.url));
@@ -672,7 +673,7 @@ export default function Composer(props: Props) {
     send();
   };
 
-  // 发送电脑不在线：只能复制文字，到企业微信里手动发
+  // 只复制文字：发得出去时是同事自己要复制；发不出去（没连上）时复制下来，好贴给能帮忙发的人
   const copyOnly = () =>
     run(async () => {
       const content = text.trim();
@@ -683,7 +684,9 @@ export default function Composer(props: Props) {
       notify(
         !ok
           ? "复制失败，请手动选择文字复制"
-          : at.length
+          : !canAutoSend
+            ? `已复制，消息还没发出去。${SEND_HELP}`
+            : at.length
             ? `已复制。粘贴的「@名字」不会提醒对方，要提醒请在${app}里重新打 @ 选人`
             : quote
               ? `已复制。要引用，请在${app}里右键（手机上长按）原消息点「引用」，再粘贴发送`
@@ -751,7 +754,7 @@ export default function Composer(props: Props) {
       }
       return;
     }
-    // 发送电脑不在线时只能复制文字，发送键照常换行
+    // 发不出去（没连上）时发送键照常换行
     if (!canAutoSend) return;
     e.preventDefault();
     if (e.repeat) return;
@@ -1312,7 +1315,7 @@ export default function Composer(props: Props) {
         placeholder={
           canAutoSend
             ? `输入回复，可以粘贴或拖入图片、文件。${sendKey === "enter" ? "Enter 发送，Shift+Enter 换行" : `${MOD}+Enter 发送`}`
-            : `输入回复。${offline}，只能复制文字后到${app}里手动发`
+            : `输入回复。${offline}，消息发不出去。${SEND_HELP}`
         }
         rows={Math.min(8, Math.max(3, text.split("\n").length + 1))}
         onChange={(e) => {
@@ -1491,8 +1494,8 @@ function RouteChip({ route, admin, busy, onPick, single }: {
   const tip = [
     route.team_name ? `按处理这个群的「${route.team_name}」选号。` : "",
     inGroup.length
-      ? `这个群里的发送号：${inGroup
-          .map((a) => `${a.label}${a.team_name ? `（${a.team_name}）` : ""}${a.ready ? "" : " 不在线"}`)
+      ? `这个群里发消息用的企业微信：${inGroup
+          .map((a) => `${a.label}${a.team_name ? `（${a.team_name}）` : ""}${a.ready ? "" : " 没连上"}`)
           .join("、")}`
       : "",
     unsure ? `另有 ${unsure} 个号还不确定在不在这个群里` : "",
@@ -1501,7 +1504,7 @@ function RouteChip({ route, admin, busy, onPick, single }: {
   const sameTeam = route.accounts.filter((a) => a.member !== false && a.team_id === route.team_id);
   return (
     <span className={`send-route ${route.agent ? "" : "off"}`} title={[route.agent ? `由 ${route.agent.label} 发` : route.message, tip].filter(Boolean).join("\n")}>
-      {route.agent ? <>由 <b>{accountOf(route.agent.label)}</b> 发</> : route.confirm ? `${route.team_name ?? "本组"}的号不在线` : inGroup.length ? "群里的发送号都不在线" : "没有能发这个群的号"}
+      {route.agent ? <>由 <b>{accountOf(route.agent.label)}</b> 发</> : route.confirm ? `${route.team_name ?? "本组"}的企业微信没连上` : inGroup.length ? "群里的企业微信都没连上" : "没有能发这个群的企业微信"}
       {admin && sameTeam.length > 1 && (
         <select
           aria-label="这个群的主发送号"

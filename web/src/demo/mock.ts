@@ -29,6 +29,7 @@ import type {
   Suggestion,
   Team,
 } from "../api";
+import { SEND_HELP } from "../api";
 import { handleCustomers } from "./customerMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
@@ -1186,12 +1187,12 @@ function routeOf(groupId: string): SendRoute {
     return { ...base, agent: { agent_id: a.agent_id, label: a.label!, ready: true }, confirm: null, message: null };
   }
   const other = mine.length ? pickFrom(members.filter((a) => a.ready && !mine.includes(a)).reverse()) : undefined;
-  const names = (mine.length ? mine : members).map((a) => a.label).join("、");
+  const names = (mine.length ? mine : members).map((a) => `「${a.label}」`).join("、");
   return {
     ...base,
     agent: null,
     confirm: other ? { agent_id: other.agent_id, label: other.label! } : null,
-    message: mine.length ? `${team?.name}的发送号 ${names} 现在不在线` : `群里的发送号 ${names || "没有"} 都不在线`,
+    message: mine.length ? `${team?.name}发消息用的企业微信${names}现在没连上` : names ? `这个群里发消息用的企业微信${names}都没连上` : "没有能发这个群的企业微信",
   };
 }
 
@@ -1209,7 +1210,7 @@ function routeFor(groupId: string, agentId: unknown) {
       agent_id: route.confirm.agent_id,
       label: route.confirm.label,
     });
-  throw new MockHttpError(409, `${route.message}，请复制后手动发送`);
+  throw new MockHttpError(409, `${route.message}，消息没发出去。${SEND_HELP}`);
 }
 
 async function handle(path: string, query: URLSearchParams, method: string, body: unknown): Promise<unknown> {

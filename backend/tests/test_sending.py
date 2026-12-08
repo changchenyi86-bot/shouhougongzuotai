@@ -102,7 +102,9 @@ def test_agent_auth(sending, monkeypatch):
 def test_rejected_when_offline_or_not_logged_in(sending):
     sid = _msg(sending)
     r = _adopt_send(sending, sid)
-    assert r.status_code == 409 and "不在线" in r.json()["detail"]
+    detail = r.json()["detail"]
+    assert r.status_code == 409 and "没连上" in detail and "消息没发出去" in detail and "@技术支持小易" in detail
+    assert "复制" not in detail and "发送号" not in detail
     _online(sending, ready=False)
     assert _adopt_send(sending, sid).status_code == 409
     assert sending.get("/api/send/status").json()["ready"] is False
@@ -132,7 +134,8 @@ def test_unknown_or_duplicate_group_name(sending):
 def test_only_wecom(sending):
     _online(sending)
     sid = _msg(sending, channel="feishu")
-    assert "渠道" in _adopt_send(sending, sid).json()["detail"]
+    detail = _adopt_send(sending, sid).json()["detail"]
+    assert "飞书机器人没连上" in detail and "复制" not in detail
 
 
 def test_group_hourly_limit(sending, monkeypatch):

@@ -2539,3 +2539,25 @@ def test_recall_in_remarked_group(chat):
     assert r.ok, r.error
     assert chat.recall_order == ["已经在查了"]
 
+
+
+def test_keep_awake_asks_windows_not_to_sleep_or_turn_off_screen(monkeypatch):
+    import ctypes
+
+    calls = []
+
+    class Kernel32:
+        def __init__(self, result):
+            def set_state(flags):
+                calls.append(flags)
+                return result
+
+            self.SetThreadExecutionState = set_state
+
+    fake_types = types.SimpleNamespace(DWORD=ctypes.c_uint32)
+    monkeypatch.setattr(ui, "wintypes", fake_types, raising=False)
+    monkeypatch.setattr(ui.ctypes, "WinDLL", lambda name, use_last_error=False: Kernel32(0x80000000), raising=False)
+    assert ui.keep_awake() is True
+    assert calls == [0x80000003]  # 一直有效 + 不睡眠 + 不关屏
+    monkeypatch.setattr(ui.ctypes, "WinDLL", lambda name, use_last_error=False: Kernel32(0), raising=False)
+    assert ui.keep_awake() is False  # 设不了也不报错，照常发送
