@@ -1508,7 +1508,21 @@ export const clearPrice = (model: string) =>
   call<void>(`/api/usage/prices/${encodeURIComponent(model)}`, { method: "DELETE" });
 
 // ---- 运营看板（只有管理员能看）：智能客服数据由后台每 10 分钟从源表只读同步 ----
-export const fetchOpsSnapshot = () => call<Snapshot>("/api/ops/support/snapshot");
+// 快照有 6.7MB：解析好的留在页面里，切回看板先直接显示；后台再问一次，版本号（ETag）没变就不再读、不再解析
+let opsSnapshot: { etag: string; data: Snapshot } | null = null;
+export const cachedOpsSnapshot = (): Snapshot | null => opsSnapshot?.data ?? null;
+export async function fetchOpsSnapshot(): Promise<Snapshot> {
+  const res = await fetch("/api/ops/support/snapshot");
+  if (!res.ok) throw await failure(res);
+  const etag = res.headers.get("etag");
+  if (etag && opsSnapshot?.etag === etag) {
+    void res.body?.cancel();
+    return opsSnapshot.data;
+  }
+  const data = (await res.json()) as Snapshot;
+  opsSnapshot = etag ? { etag, data } : null;
+  return data;
+}
 export const fetchOpsAnswers = (date: string) => call<Record<string, { text: string; truncated: boolean }>>(`/api/ops/support/answers/${date}`);
 export const fetchOpsSync = () => call<SyncStatus>("/api/ops/support/sync");
 export const startOpsSync = () => post<SyncStatus>("/api/ops/support/sync");
