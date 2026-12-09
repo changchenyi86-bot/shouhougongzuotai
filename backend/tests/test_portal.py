@@ -91,7 +91,7 @@ def test_forwards_as_the_person(client, fake):
 
 def test_only_merged_parts(client, fake):
     _set_email(client, "lisi@example.com")
-    for path in ("admin/users", "auth/login", "auth/workbench/exchange", "admin/settings", "ops/work-tasks", "tasksx",
+    for path in ("admin/users", "auth/login", "auth/workbench/exchange", "admin/settings", "tasksx",
                  # 存着服务器账号密码、访问地址的环境接口一律不转
                  "customer-envs/3/ndh", "customer-envs/3/bi", "customer-envs/ndh/files/2/download",
                  "customer-envs/bi/files/2/download", "customer-envs/customers/3/details", "customer-envs", "customers/3",
@@ -144,6 +144,86 @@ def test_only_merged_parts(client, fake):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
     assert client.delete("/api/portal/ops/changes/7").status_code == 404
     assert client.get("/api/portal/ops/changes/upgrade-stats").status_code == 404
+    # ED运维任务：看、新建计划任务、日常填报、编辑、删除、认领、完成、阻塞、解除阻塞、转派；类型、统计、客户备注只读
+    for path in ("ops/work-tasks", "ops/work-tasks/9", "ops/work-tasks/9/logs", "ops/work-task-types", "ops/work-task-stats",
+                 "ops/ed-versions/environments", "customer-envs/remark"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/work-tasks/batch", "ops/work-tasks/report", "ops/work-tasks/9/claim", "ops/work-tasks/9/complete",
+                 "ops/work-tasks/9/block", "ops/work-tasks/9/unblock", "ops/work-tasks/9/transfer"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.put("/api/portal/ops/work-tasks/9", json={}).status_code == 200
+    assert client.delete("/api/portal/ops/work-tasks/9").status_code == 200
+    # 运维团队分析：团队完成、人员工时与容量、个人逾期明细只读；标记需协调、关联改进任务、新建一条改进任务
+    for path in ("ops/work-task-stats/analytics", "ops/work-task-stats/effort-trend", "ops/work-task-stats/member-load",
+                 "ops/work-task-stats/member-overdue-tasks"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.post("/api/portal/ops/work-tasks", json={}).status_code == 200
+    # 按客户带出运维负责人的接口带环境地址；交付明细（团队分析里没用到）、开始、类型维护不转，统计只能看
+    for path in ("ops/work-tasks/customer-ops-owners", "ops/work-task-stats/delivery-tasks"):
+        assert client.get(f"/api/portal/{path}").status_code == 404, path
+    for path in ("ops/work-tasks/9/start", "ops/work-task-types", "ops/work-task-stats/analytics"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
+    for path in ("ops/work-tasks/9/coordinate", "ops/work-task-types/upgrade", "ops/work-tasks/coordination"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.put("/api/portal/customer-envs/remark", json={}).status_code == 404
+    # 运维治理：列表、详情、可选客户、具体环境、新建、编辑、确认环境建计划、批量安排、关联已完成工单、移除关联、登记结果、
+    # 保存效果、关闭；阻塞历史只读。按环境列全部客户的接口、旧的按编号直接挂任务、删除都不转
+    for path in ("ops/governance", "ops/governance/4", "ops/governance/customers", "ops/governance/4/environment-options",
+                 "ops/work-tasks/block-history"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/governance", "ops/governance/4/completed-task-links", "ops/governance/4/assign",
+                 "ops/governance/4/confirm-environments", "ops/governance/4/complete"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    for path in ("ops/governance/4", "ops/governance/4/results", "ops/governance/4/evaluation"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.request("DELETE", "/api/portal/ops/governance/4/task-links", json={}).status_code == 200
+    assert client.get("/api/portal/ops/governance/environments").status_code == 404
+    assert client.get("/api/portal/ops/governance/4/logs").status_code == 404
+    for path in ("ops/governance/4/task-links", "ops/governance/customers", "ops/governance/4"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.delete("/api/portal/ops/governance/4").status_code == 404
+    assert client.put("/api/portal/ops/governance", json={}).status_code == 404
+    # 平台缺陷、公共信息：看、登记、编辑、追加案例、已读、通知运维组、挑关联记录；没有删除，别的路径不转
+    for path in ("ops/team-board", "ops/team-board/12", "ops/team-board/sources", "ops/team-board/source"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/team-board", "ops/team-board/12/cases", "ops/team-board/12/read", "ops/team-board/12/notify"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.put("/api/portal/ops/team-board/12", json={}).status_code == 200
+    assert client.delete("/api/portal/ops/team-board/12").status_code == 404
+    assert client.put("/api/portal/ops/team-board", json={}).status_code == 404
+    assert client.get("/api/portal/ops/team-board/12/cases").status_code == 404
+    assert client.post("/api/portal/ops/team-board/12/archive", json={}).status_code == 404
+    # 故障与投诉、跟进与方案：只走 ED 范围的接口；没有删除、确认响应、验证、转任务，通用的 ops/incidents 也不转
+    for path in ("ops/ed-incidents", "ops/ed-incidents/metrics", "ops/ed-incidents/3", "ops/ed-retrospectives", "ops/ed-retrospectives/7", "ops/ed-retrospectives/incident/3"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/ed-incidents", "ops/ed-retrospectives/summary", "ops/ed-retrospectives/7/task"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    assert client.put("/api/portal/ops/ed-incidents/3", json={}).status_code == 200
+    assert client.delete("/api/portal/ops/ed-incidents/3").status_code == 404
+    assert client.delete("/api/portal/ops/ed-retrospectives/7").status_code == 404
+    for path in ("ops/ed-incidents/3/acknowledge", "ops/ed-retrospectives", "ops/ed-retrospectives/7/verify", "ops/ed-retrospectives/7/governance", "ops/ed-retrospectives/7/to-task"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.put("/api/portal/ops/ed-retrospectives/7", json={}).status_code == 404
+    assert client.get("/api/portal/ops/incidents").status_code == 404
+    assert client.get("/api/portal/ops/ed-retrospectives/stats").status_code == 404
+    # 版本台账：客户环境版本、变更历史、待核实任务、版本目录都能看；登记变更与核实、归档恢复环境、登记和编辑版本；环境和版本不能删
+    for path in ("ops/ed-versions", "ops/ed-versions/environments", "ops/ed-versions/history", "ops/ed-versions/pending"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    for path in ("ops/ed-versions", "ops/ed-versions/changes"):
+        assert client.post(f"/api/portal/{path}", json={}).status_code == 200, path
+    for path in ("ops/ed-versions/5", "ops/ed-versions/environments/301/archive"):
+        assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
+    for path in ("ops/ed-versions/5", "ops/ed-versions/environments/301"):
+        assert client.delete(f"/api/portal/{path}").status_code == 404, path
+    assert client.put("/api/portal/ops/ed-versions/environments/301", json={}).status_code == 404
+    assert client.post("/api/portal/ops/ed-versions/history", json={}).status_code == 404
+    # 运维目标看板：看板和指标明细只读；旧系统的指标快照、写操作不转
+    for path in ("ops/ed-dashboard", "ops/ed-dashboard/details"):
+        assert client.get(f"/api/portal/{path}").status_code == 200, path
+    assert client.post("/api/portal/ops/ed-dashboard", json={}).status_code == 404
+    assert client.get("/api/portal/ops/kpi/trend").status_code == 404
     # 检索索引的状态和重建是旧系统管理员的事，不转
     assert client.get("/api/portal/issues/search/status").status_code == 404
     assert client.get("/api/portal/issues/search").status_code == 404

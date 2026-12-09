@@ -1,6 +1,13 @@
 import { MockHttpError } from "./httpError";
 import { handleDuty } from "./dutyMock";
 import { handleChanges } from "./changeMock";
+import { handleEdTasks } from "./edMock";
+import { handleGovernance } from "./governanceMock";
+import { handleBoard } from "./boardMock";
+import { handleIncidents } from "./incidentMock";
+import { handleTeamStats } from "./teamMock";
+import { handleDashboard } from "./dashboardMock";
+import { edVersionDirectory, handleVersions } from "./versionsMock";
 type Row = Record<string, any>;
 type Me = {
   name: string;
@@ -848,13 +855,8 @@ const page = (items: Row[], q: URLSearchParams) => {
 const match = (v: unknown, s: string | null) => !s || String(v ?? "").toLowerCase().includes(s.toLowerCase());
 let seq = 1000;
 const next = () => ++seq;
-const versionNames = [
-  "V10.4.0", "V10.3.0", "V10.2.0", "V9.4.0", "V8.3.0", "V8.2.0", "V7.2.0", "V7.0.0"
-];
-const versions = versionNames.map((version, i) => ({
-  id: i + 1, version, notes: "虚构演示版本", enabled: true,
-  customer_ids: [], created_by: "李四", created_by_id: 1, created_at: day(-90), updated_at: day(-90)
-}));
+// ED版本目录和版本台账共用一份（versionsMock）：编号 1–8 依次是 V10.4.0、V10.3.0、V10.2.0、V9.4.0、V8.3.0、V8.2.0、V7.2.0、V7.0.0
+const versions = edVersionDirectory;
 let tags: {
   id: number;
   name: string;
@@ -1584,9 +1586,6 @@ function handleWorkspace(path: string, query: URLSearchParams, method: string, d
       r.customer_id === Number(query.get("customer_id")) && r.product_type === query.get("product_type")
     ), query));
   }
-  if (path === "ops/ed-versions" && isGet) {
-    return ok({ items: versions });
-  }
   if (path === "ops/ed-versions/history" && isGet) {
     return ok(page(versionEvents.filter(e => e.instance_id === Number(query.get("instance_id"))), query));
   }
@@ -1887,6 +1886,21 @@ export function handlePortal(path: string, query: URLSearchParams, method: strin
   }
   if (path.startsWith("ops/changes") || path === "ops/change-schedule") {
     return handleChanges(path, query, method, data, { name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user" });
+  }
+  if (path.startsWith("ops/ed-dashboard")) return handleDashboard(path, query, method);
+  if (path.startsWith("ops/ed-versions")) {
+    const id = people.findIndex((p) => p[1] === me.username) + 1;
+    const edMe = { id, name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user", org_group: "技术支持组" };
+    const handled = handleVersions(path, query, method, data, edMe);
+    if (handled !== undefined) return handled;
+  }
+  if (path.startsWith("ops/work-task") || path.startsWith("ops/governance") || path.startsWith("ops/team-board") || path.startsWith("ops/ed-incidents") || path.startsWith("ops/ed-retrospectives") || path === "customer-envs/remark") {
+    const id = people.findIndex((p) => p[1] === me.username) + 1;
+    const edMe = { id, name: me.name, role: me.role === "admin" ? "super_admin" : me.username === "huyaomin" ? "ops_admin" : "normal_user", org_group: "技术支持组" };
+    if (path.startsWith("ops/ed-incidents") || path.startsWith("ops/ed-retrospectives")) return handleIncidents(path, query, method, data, edMe);
+    if (path.startsWith("ops/work-task-stats/")) return handleTeamStats(path, query, method);
+    if (path.startsWith("ops/governance") || path === "ops/work-tasks/block-history") return handleGovernance(path, query, method, data, edMe);
+    return path.startsWith("ops/team-board") ? handleBoard(path, query, method, data, edMe) : handleEdTasks(path, query, method, data, edMe);
   }
   if (path === "auth/me" || path === "users" || path.startsWith("ops/tasks")) {
     return handleTasks(path, query, method, data, me);

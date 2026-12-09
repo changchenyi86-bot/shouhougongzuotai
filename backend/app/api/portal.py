@@ -21,13 +21,17 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析、版本台账）、运维目标看板、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
     (_R, r"users"),
     (_W, r"ops/tasks(/.+)?"),
-    (_R, r"ops/ed-versions(/history)?"),
+    # 版本台账（ED版本管理）：客户环境版本、变更历史、待核实的升级任务、版本目录；登记版本变更与核实、归档和恢复环境、登记和编辑版本。
+    # 环境只带客户、环境名称、负责人和版本，不含访问地址和账号
+    (_R, r"ops/ed-versions(/history|/environments|/pending)?"),
+    ({"POST"}, r"ops/ed-versions(/changes)?"),
+    ({"PUT"}, r"ops/ed-versions/(\d+|environments/\d+/archive)"),
     (_R, r"customer-envs/(customers|remark-history)"),
     ({"GET", "PUT"}, r"customer-envs/workspace"),
     ({"DELETE"}, r"customer-envs/\d+"),
@@ -58,6 +62,40 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"PUT"}, r"ops/changes/\d+"),
     ({"POST"}, r"ops/changes/\d+/(progress|version-confirmation)"),
     (_R, r"ops/change-schedule"),
+    # ED运维任务（含我的待办）：列表、详情、操作记录、新建计划任务、日常填报、编辑、删除、认领、完成、阻塞、解除阻塞、转派；
+    # 类型和统计只读，客户备注只读提醒。按客户带出运维负责人的接口带环境地址，不转（负责人由工作台从客户资料算）
+    (_R, r"ops/work-tasks(/\d+(/logs)?)?"),
+    ({"POST"}, r"ops/work-tasks/(batch|report)"),
+    ({"PUT", "DELETE"}, r"ops/work-tasks/\d+"),
+    ({"POST"}, r"ops/work-tasks/\d+/(claim|complete|block|unblock|transfer)"),
+    (_R, r"ops/work-task-(types|stats)"),
+    (_R, r"customer-envs/remark"),
+    # 运维团队分析：团队完成、人员工时与容量、个人逾期明细只读；标记需协调、关联改进任务（可顺带新建一条改进任务）
+    (_R, r"ops/work-task-stats/(analytics|effort-trend|member-load|member-overdue-tasks)"),
+    ({"PUT"}, r"ops/work-tasks/\d+/(coordination|improvement)"),
+    ({"POST"}, r"ops/work-tasks"),
+    # 运维治理：治理事项的列表、详情、新建、编辑，可选客户、按客户确认具体环境并建计划任务、批量安排、关联已完成工单、
+    # 移除关联、直接登记结果、保存效果、关闭治理；阻塞历史只读。环境只带名称、负责人、版本，不含访问地址和账号
+    (_R, r"ops/governance(/\d+|/customers|/\d+/environment-options)?"),
+    ({"POST"}, r"ops/governance"),
+    ({"PUT"}, r"ops/governance/\d+(/results|/evaluation)?"),
+    ({"POST"}, r"ops/governance/\d+/(completed-task-links|assign|confirm-environments|complete)"),
+    ({"DELETE"}, r"ops/governance/\d+/task-links"),
+    (_R, r"ops/work-tasks/block-history"),
+    # 平台缺陷、公共信息（旧系统的团队看板）：看、登记、编辑、追加客户案例、已读回执、通知运维组（旧系统站内提醒），挑关联记录
+    (_R, r"ops/team-board(/\d+|/sources|/source)?"),
+    ({"POST"}, r"ops/team-board"),
+    ({"PUT"}, r"ops/team-board/\d+"),
+    ({"POST"}, r"ops/team-board/\d+/(cases|read|notify)"),
+    # 故障与投诉（ED 范围的接口，旧系统服务端固定只看 ED）：故障、投诉的列表、统计、详情、登记、编辑；
+    # 跟进与方案：列表、详情、按故障取总结、保存总结（可顺带建跟进任务）、关联已有任务。没有删除、确认响应、验证、转任务
+    (_R, r"ops/ed-incidents(/metrics|/\d+)?"),
+    ({"POST"}, r"ops/ed-incidents"),
+    ({"PUT"}, r"ops/ed-incidents/\d+"),
+    (_R, r"ops/ed-retrospectives(/\d+|/incident/\d+)?"),
+    ({"POST"}, r"ops/ed-retrospectives/(summary|\d+/task)"),
+    # 运维目标看板：指标、待跟进清单、趋势和指标明细只读。明细只有事项名、客户、环境类型、负责人、状态和时间，不含授权编号
+    (_R, r"ops/ed-dashboard(/details)?"),
 ]]
 REFRESH_BEFORE = 300  # 凭证还剩 5 分钟就换新的
 _HOP = {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding", "keep-alive"}

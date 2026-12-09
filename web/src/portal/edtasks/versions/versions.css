@@ -1,0 +1,62 @@
+/* 版本台账：版面照旧系统 ED版本管理（左上四个页签、右上返回，标题、一行筛选、说明、表格、翻页），颜色、圆角、字体走工作台变量 */
+.vl-page { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.vl-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.vl-top .ic-subnav { flex: 0 1 auto; }
+.vl-back { margin-left: auto; font-size: 13px; }
+.vl-all { font-size: 13px; }
+.vl-page .bc-head .dt-sub { margin-top: 2px; font-size: 13px; color: var(--text-2); }
+
+/* 一行筛选：输入框、下拉、勾选、刷新，窄屏换行 */
+.vl-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vl-filters .bc-input { width: 180px; }
+.vl-filters select.bc-input { width: auto; min-width: 128px; }
+.vl-filters .bc-input.vl-wide { width: 200px; }
+.vl-filters .bc-input.vl-date { width: 160px; }
+.vl-search { width: 360px; max-width: 100%; }
+.vl-filters .dt-check { padding: 0 4px; }
+
+/* 表格 */
+.vl-card { overflow: hidden; }
+.vl-table td { color: var(--text); }
+.vl-table .bc-sub-line { white-space: normal; }
+.vl-strong { font-weight: 500; color: var(--text); }
+.vl-nowrap { white-space: nowrap; }
+.vl-env { min-width: 150px; }
+.vl-small { font-size: 12.5px; }
+.vl-mono { font-family: var(--mono); font-size: 13px; letter-spacing: 0; }
+.vl-version { white-space: nowrap; }
+.vl-none { font-family: inherit; color: var(--text-3); }
+.vl-note { min-width: 220px; max-width: 360px; font-size: 12px; line-height: 1.6; color: var(--text-2) !important; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vl-notes { min-width: 200px; max-width: 460px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2) !important; }
+.vl-task { display: flex; margin-bottom: 4px; text-decoration: none; }
+.vl-task-cell { min-width: 240px; max-width: 420px; }
+.vl-task-title { color: var(--accent-text); font-weight: 500; text-decoration: none; overflow-wrap: anywhere; }
+.vl-task-title:hover { text-decoration: underline; }
+.vl-id { font-variant-numeric: tabular-nums; }
+.vl-acts { display: flex; flex-wrap: wrap; gap: 6px 14px; white-space: nowrap; }
+.vl-acts .dt-link { font-size: 12.5px; }
+.vl-acts .dt-link:disabled { opacity: .5; cursor: default; text-decoration: none; }
+.vl-state { padding: 40px 16px !important; text-align: center; color: var(--text-2) !important; font-size: 13px; }
+.vl-inline { display: inline; margin: 0 2px; font-size: inherit; vertical-align: baseline; }
+.vl-page-no { min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+.vl-pending-note { font-size: 13px; }
+.vl-quiet-note { font-size: 12.5px; }
+
+/* 弹窗 */
+.vl-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.vl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.vl-current { padding: 8px 12px; border-radius: var(--radius-sm); background: var(--dt-fill); color: var(--text-2); font-size: 13px; }
+.vl-current .vl-mono { color: var(--text); }
+.vl-scope { display: flex; flex-direction: column; gap: 8px; }
+.vl-scope-list { display: flex; flex-direction: column; gap: 6px; max-height: 192px; overflow-y: auto; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+.vl-scope-list .dt-check { color: var(--text); font-size: 13px; }
+.vl-history-modal .dt-modal-body { display: flex; flex-direction: column; gap: 12px; }
+.vl-history { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+@media (max-width: 760px) {
+  .vl-back { margin-left: 0; }
+  .vl-filters > * { flex: 1 1 150px; }
+  .vl-filters .bc-input, .vl-filters select.bc-input, .vl-filters .bc-input.vl-wide, .vl-filters .bc-input.vl-date, .vl-search { width: 100%; }
+  .vl-filters .dt-check, .vl-filters .tk-btn { flex: 0 0 auto; }
+  .vl-grid { grid-template-columns: 1fr; }
+}
