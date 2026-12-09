@@ -57,7 +57,7 @@ import CustomerCard from "./CustomerCard";
 import { ImageGallery } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
-import { MessageSquarePlus, MessageSquareQuote } from "lucide-react";
+import { ArrowDown, MessageSquarePlus, MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, isColleague, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
@@ -894,6 +894,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   );
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true); // 停在最底部时，图片加载完撑高了页面也保持在底部
+  // 往上翻聊天记录时右下角出「回到最新」（12-09 胡耀民提）：seenId 是翻上去前看到的最后一条，之后来的算新消息
+  const [away, setAway] = useState(false);
+  const [seenId, setSeenId] = useState<string | null>(null);
   const scrollPlan = useRef<{ kind: "bottom" } | { kind: "keep"; height: number; top: number } | null>(null);
 
   // 后台的变化版本号：version 全局（群列表用），group 是当前群的（聊天记录、工单用）。下面每 2 秒问一次
@@ -1010,6 +1013,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setWho(NOBODY);
     setSingle(null);
     setFocusId(null);
+    setAway(false);
+    setSeenId(null);
     setLoading(true);
     fetchConversation(target.channel, target.group_id)
       .then((c) => {
@@ -1988,7 +1993,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 ref={listRef}
                 onScroll={(e) => {
                   const el = e.currentTarget;
-                  stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+                  const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  stick.current = gap < 60;
+                  // 翻上去超过一屏的三分之一才出「回到最新」，回到底部就收起、新消息数清零
+                  const up = gap > Math.max(200, el.clientHeight / 3);
+                  setAway(up);
+                  const last = items[items.length - 1]?.message.id ?? null;
+                  setSeenId((prev) => (gap < 60 ? null : (prev ?? last)));
                 }}
                 onLoadCapture={() => {
                   const el = listRef.current;
@@ -2182,6 +2193,28 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       onEdit={(text) => editTask(t, text)}
                     />
                   ))}
+                {(away || moreAfter) && items.length > 0 && (() => {
+                  // 翻上去以后来的消息条数（翻着的时候不会自动跳下去，这里提示一下）
+                  const at = seenId ? items.findIndex((i) => i.message.id === seenId) : -1;
+                  const fresh = at >= 0 ? items.length - 1 - at : 0;
+                  return (
+                    <div className="jump-latest">
+                      <button
+                        className={fresh > 0 ? "has-new" : ""}
+                        title="回到最新的消息"
+                        onClick={() => {
+                          const el = listRef.current;
+                          // 记录没加载到最新（从远处跳过来的）：重新打开这个群，显示最新的消息
+                          if (moreAfter || !el) return target && setTarget({ ...target });
+                          el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                        }}
+                      >
+                        <ArrowDown size={14} aria-hidden />
+                        {fresh > 0 ? `${fresh} 条新消息` : "回到最新"}
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             </ImageGallery>
             {proposal && (

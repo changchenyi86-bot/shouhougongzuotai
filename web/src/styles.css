@@ -796,6 +796,28 @@ input.group-search {
 .chat-head .name-edit button { flex: none; white-space: nowrap; }
 
 .chat-list { flex: 1; overflow-y: auto; padding: 12px 20px 20px; background: var(--sunken); }
+/* 往上翻时右下角的「回到最新」：贴在聊天区底部，不占位置 */
+.jump-latest { position: sticky; bottom: 0; height: 0; display: flex; justify-content: flex-end; z-index: 3; pointer-events: none; }
+.jump-latest button {
+  position: absolute;
+  bottom: 4px;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 12.5px;
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.jump-latest button:hover { background: var(--hover); color: var(--text); }
+.jump-latest button.has-new { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.jump-latest button.has-new:hover { background: var(--accent-hover); color: var(--on-accent); }
 .load-more {
   display: block;
   margin: 4px auto 12px;
