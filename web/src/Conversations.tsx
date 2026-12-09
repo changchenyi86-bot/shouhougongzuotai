@@ -70,6 +70,7 @@ import type { TicketSource } from "./tickets/api";
 import Modal from "./portal/duty/Modal";
 import { useVisibleInterval } from "./visible";
 import { allDrafts } from "./draft";
+import ChatSearch from "./ChatSearch";
 import UpgradeDialog from "./upgrades/UpgradeDialog";
 import UpgradeDetail, { StageChip } from "./upgrades/UpgradeDetail";
 import { fetchUpgrade, fetchUpgradeAccess, isOpen, listUpgrades, planWindow, refreshUpgrade, type Upgrade, type UpgradeAccess } from "./upgrades/api";
@@ -194,6 +195,15 @@ function day(iso: string) {
 const hm = (iso: string) => new Date(iso).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 const ms = (iso: string) => new Date(iso).getTime();
 const groupKey = (g: ChatTarget) => `${g.channel}:${g.group_id}`;
+
+/** 查找后跳到的那条：滚到中间，闪一下底色 */
+function flashRow(row: HTMLElement) {
+  row.scrollIntoView({ block: "center" });
+  row.classList.remove("flash");
+  void row.offsetWidth; // 连着点同一条也重新闪
+  row.classList.add("flash");
+  window.setTimeout(() => row.classList.remove("flash"), 2400);
+}
 
 function shortTime(iso: string) {
   const d = new Date(iso);
@@ -898,6 +908,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [away, setAway] = useState(false);
   const [seenId, setSeenId] = useState<string | null>(null);
   const scrollPlan = useRef<{ kind: "bottom" } | { kind: "keep"; height: number; top: number } | null>(null);
+  const pendingJump = useRef<string | null>(null); // 查找里点的那条：聊天记录换成它前后的消息后滚过去
 
   // 后台的变化版本号：version 全局（群列表用），group 是当前群的（聊天记录、工单用）。下面每 2 秒问一次
   const seen = useRef<{ version: string | null; group: string | null; groupKey: string | null }>({
@@ -1060,6 +1071,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   }, [loadCard]);
 
   useLayoutEffect(() => {
+    const jump = pendingJump.current;
+    if (jump) {
+      pendingJump.current = null;
+      const row = document.getElementById(`m-${jump}`);
+      if (row) flashRow(row);
+      else notify("这条是工作台发出的消息，显示在发出记录里");
+    }
     const el = listRef.current;
     const plan = scrollPlan.current;
     if (!el || !plan) return;
@@ -1090,6 +1108,31 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       setMoreBefore(c.has_more_before);
     } catch (e) {
       if (openSeq.current === seq) notify(`加载失败：${(e as Error).message}`);
+    }
+  };
+
+  /** 查找聊天记录时点了一条：已经显示着就滚过去，没加载到就换成它前后的消息（往下有「回到最新」） */
+  const jumpTo = async (id: string) => {
+    const seq = openedSeq();
+    if (!target || seq === null) return;
+    const row = document.getElementById(`m-${id}`);
+    if (row) return flashRow(row);
+    try {
+      const c = await fetchConversation(target.channel, target.group_id, { anchor: id, limit: 60 });
+      if (openSeq.current !== seq) return;
+      pendingJump.current = id;
+      stick.current = false;
+      scrollPlan.current = null;
+      setItems(c.items);
+      setOutbox(c.outbox);
+      setEnds(c.ends);
+      setStarts(c.starts ?? []);
+      setTakes(c.takeovers ?? []);
+      setJoins(c.joins ?? []);
+      setMoreBefore(c.has_more_before);
+      setMoreAfter(c.has_more_after);
+    } catch (e) {
+      if (openSeq.current === seq) notify(`跳转失败：${(e as Error).message}`);
     }
   };
 
@@ -1854,6 +1897,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               )}
               <WhoChip who={who} me={me} lastEnd={openCount === 0 ? ends[ends.length - 1] : undefined} />
               <div className="head-actions" ref={transferBox}>
+                <ChatSearch
+                  key={groupKey(target)}
+                  channel={target.channel}
+                  groupId={target.group_id}
+                  onJump={jumpTo}
+                  onOpen={() => setTransferOpen(false)}
+                />
                 {canTake && (
                   <button
                     disabled={busy}

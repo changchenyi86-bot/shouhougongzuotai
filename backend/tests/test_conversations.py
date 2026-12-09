@@ -189,3 +189,34 @@ def test_updates_group_version_only_changes_with_that_group(client):
 def test_updates_requires_login(client):
     client.cookies.clear()
     assert client.get("/api/updates").status_code == 401
+
+
+def _search(client, **params):
+    r = client.get("/api/conversation/search", params={"channel": "wecom", "group_id": "wrA", **params})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_search_by_words_sender_and_day(client):
+    """群里查找聊天记录（12-09 胡耀民提）：按关键字、谁说的、哪天（北京时间），从新到旧。"""
+    _msg(client, 1, content="报表导出 Excel 超时")
+    _msg(client, 2, sender="zhangsan", content="导出超时我们看一下")
+    _msg(client, 3, content="好的")
+    _msg(client, 4, content="今天又导出失败了 100%", minutes=60 * 24)  # 第二天（北京时间 11-20 16:04）
+    _msg(client, 5, group="wrB", content="别的群里的导出")
+    # 什么条件都没给：只给说过话的人，最近说过话的在前
+    empty = _search(client)
+    assert empty["hits"] == [] and [s["sender_id"] for s in empty["senders"]] == [CUSTOMER, "zhangsan"]
+    assert empty["senders"][0]["count"] == 3
+    hits = _search(client, q="导出")
+    assert [h["content"] for h in hits["hits"]] == ["今天又导出失败了 100%", "导出超时我们看一下", "报表导出 Excel 超时"]
+    assert not hits["has_more"]
+    assert [h["content"] for h in _search(client, q="excel")["hits"]] == ["报表导出 Excel 超时"]  # 不分大小写
+    assert [h["content"] for h in _search(client, q="100%")["hits"]] == ["今天又导出失败了 100%"]  # % 不当通配符
+    assert _search(client, q="%")["hits"][0]["content"] == "今天又导出失败了 100%"
+    assert [h["content"] for h in _search(client, q="导出", sender_id="zhangsan")["hits"]] == ["导出超时我们看一下"]
+    day1 = _search(client, start="2026-11-19", end="2026-11-19")
+    assert [h["content"] for h in day1["hits"]] == ["好的", "导出超时我们看一下", "报表导出 Excel 超时"]
+    assert [h["content"] for h in _search(client, start="2026-11-20")["hits"]] == ["今天又导出失败了 100%"]
+    capped = _search(client, q="导出", limit=2)
+    assert len(capped["hits"]) == 2 and capped["has_more"]

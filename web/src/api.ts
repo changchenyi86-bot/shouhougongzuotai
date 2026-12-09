@@ -839,6 +839,32 @@ export function fetchConversation(
   return call(`/api/conversation?${qs}`);
 }
 
+/** 群里说过话的人（查找聊天记录时按人筛） */
+export interface SenderOption {
+  sender_id: string;
+  name: string;
+  count: number;
+}
+
+export interface ConversationSearch {
+  /** 查到的消息，从新到旧 */
+  hits: Message[];
+  /** 还有更早的没列出来 */
+  has_more: boolean;
+  senders: SenderOption[];
+}
+
+/** 在一个群的聊天记录里查找：关键字、谁说的、哪几天（北京时间的日期 YYYY-MM-DD）。一个条件都没给时只返回说过话的人 */
+export function searchConversation(
+  channel: Channel,
+  groupId: string,
+  opts: { q?: string; sender_id?: string; start?: string; end?: string } = {},
+): Promise<ConversationSearch> {
+  const qs = new URLSearchParams({ channel, group_id: groupId });
+  for (const k of ["q", "sender_id", "start", "end"] as const) if (opts[k]) qs.set(k, opts[k]!);
+  return call(`/api/conversation/search?${qs}`);
+}
+
 // ---------- 登录、成员 ----------
 
 /** developer：开发，只看运营看板，不接会话、不接工单 */

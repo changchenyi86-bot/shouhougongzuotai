@@ -1534,6 +1534,33 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     };
   }
 
+  if (path === "conversation/search") {
+    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(query.get("channel") ?? "", query.get("group_id") ?? ""));
+    const msgs = (r?.items ?? []).map((i) => i.message);
+    const count = new Map<string, { name: string; count: number; last: string }>();
+    for (const m of msgs) {
+      const c = count.get(m.sender_id) ?? { name: m.sender_name ?? m.sender_id, count: 0, last: m.sent_at };
+      c.count += 1;
+      if (m.sent_at > c.last) c.last = m.sent_at;
+      count.set(m.sender_id, c);
+    }
+    const senders = [...count.entries()]
+      .sort((a, b) => b[1].last.localeCompare(a[1].last))
+      .map(([sender_id, c]) => ({ sender_id, name: c.name, count: c.count }));
+    const q = (query.get("q") ?? "").trim().toLowerCase();
+    const who = query.get("sender_id");
+    const start = query.get("start");
+    const end = query.get("end");
+    if (!q && !who && !start && !end) return { hits: [], has_more: false, senders };
+    const day = (iso: string) => new Date(new Date(iso).getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+    const hits = msgs
+      .filter((m) => !q || m.content.toLowerCase().includes(q) || (m.attachment?.filename ?? "").toLowerCase().includes(q))
+      .filter((m) => !who || m.sender_id === who)
+      .filter((m) => (!start || day(m.sent_at) >= start) && (!end || day(m.sent_at) <= end))
+      .reverse();
+    return { hits: hits.slice(0, 50), has_more: hits.length > 50, senders };
+  }
+
   if (path === "conversation/members") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(query.get("channel") ?? "", query.get("group_id") ?? ""));
     return r && !r.group.single ? membersOf(r) : []; // 单聊没有 @
