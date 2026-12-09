@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import case, and_, distinct, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from app import knowledge_owners, mentions, quotes, reach, routing, send_queue
 from app.ai import duty, products, reflow, worker
@@ -18,7 +18,8 @@ from app.db import get_session
 from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationJoin, ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
                         Message, MessageType, SendStatus, SendTask,
                         Staff, Suggestion, SuggestionStatus)
-from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationStartOut, DirectoryGroupOut, EndIn,
+from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
+                         DirectoryGroupOut, EndIn, SenderOption,
                          GroupNameIn, GroupNameOut, GroupOut, LineOwnerIn,
                          InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, StaffBrief, SuggestionOut,
                          TakeoverOut, TakeOverResult, ConversationJoinOut, InviteIn)
@@ -680,6 +681,51 @@ def conversation(
     rows, more = _page(session, base, "before", pivot(before) if before else None, limit)
     return ConversationOut(items=[_item(*r) for r in rows], has_more_before=more, has_more_after=bool(before),
                            **extra)
+
+
+BEIJING = timezone(timedelta(hours=8))
+
+
+@router.get("/conversation/search", response_model=ConversationSearchOut)
+def search_conversation(
+    channel: Channel,
+    group_id: str,
+    q: str = Query("", max_length=100, description="关键字：消息文字或文件名里有这几个字"),
+    sender_id: str | None = Query(None, max_length=128, description="只看这个人说的"),
+    start: date | None = Query(None, description="从这天起（北京时间，含当天）"),
+    end: date | None = Query(None, description="到这天止（北京时间，含当天）"),
+    limit: int = Query(50, ge=1, le=200),
+    staff: Staff = Depends(current_staff),
+    session: Session = Depends(get_session),
+) -> ConversationSearchOut:
+    """在一个群的聊天记录里查找（12-09 胡耀民提）：按关键字、谁说的、哪几天。从新到旧最多 limit 条；
+    一个条件都没给时只返回群里说过话的人（给页面的下拉框用），不列消息。点查到的消息用 /conversation?anchor= 跳过去。"""
+    routing.ensure_access(session, staff, channel, group_id)
+    in_group = (Message.channel == channel, Message.group_id == group_id)
+    last = func.max(Message.sent_at)
+    senders = [
+        SenderOption(sender_id=sid, name=(name or sid), count=n)
+        for sid, name, n, _ in session.execute(
+            select(Message.sender_id, func.max(Message.sender_name), func.count(Message.id), last)
+            .where(*in_group).group_by(Message.sender_id).order_by(last.desc()).limit(300)
+        )
+    ]
+    words = q.strip().lower()
+    if not (words or sender_id or start or end):
+        return ConversationSearchOut(hits=[], has_more=False, senders=senders)
+    stmt = select(Message).outerjoin(Attachment, Attachment.id == Message.attachment_id).where(*in_group)
+    if words:
+        stmt = stmt.where(or_(func.lower(Message.content).contains(words, autoescape=True),
+                              func.lower(Attachment.filename).contains(words, autoescape=True)))
+    if sender_id:
+        stmt = stmt.where(Message.sender_id == sender_id)
+    if start:
+        stmt = stmt.where(Message.sent_at >= datetime.combine(start, time(), BEIJING).astimezone(timezone.utc))
+    if end:
+        stmt = stmt.where(Message.sent_at < datetime.combine(end + timedelta(days=1), time(), BEIJING).astimezone(timezone.utc))
+    rows = list(session.scalars(stmt.order_by(Message.sent_at.desc(), Message.id.desc()).limit(limit + 1)))
+    return ConversationSearchOut(hits=[MessageOut.model_validate(m) for m in rows[:limit]], has_more=len(rows) > limit,
+                                 senders=senders)
 
 
 def _ends(session: Session, channel: Channel, group_id: str, limit: int = 100) -> list[ConversationEndOut]:

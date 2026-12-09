@@ -591,6 +591,20 @@ class ConversationOut(BaseModel):
     started_by: str | None = Field(default=None, description="进行中的会话是技术支持主动发起的：谁发起的")
 
 
+class SenderOption(BaseModel):
+    """群里说过话的人（查找聊天记录时按人筛）。"""
+
+    sender_id: str
+    name: str
+    count: int = Field(description="在这个群里发过几条")
+
+
+class ConversationSearchOut(BaseModel):
+    hits: list[MessageOut] = Field(description="查到的消息，从新到旧")
+    has_more: bool = Field(description="还有更早的没列出来（缩小范围再查）")
+    senders: list[SenderOption] = Field(default=[], description="群里说过话的人，最近说过话的在前")
+
+
 class LineOwnerIn(BaseModel):
     channel: Channel
     group_id: str = Field(max_length=128)
