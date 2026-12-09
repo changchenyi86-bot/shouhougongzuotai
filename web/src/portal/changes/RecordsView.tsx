@@ -1,4 +1,4 @@
-// 变更记录页签：筛选、列表、详情、更新进度、核实版本、新建和编辑，流程和旧系统一样
+// 任务记录页签：筛选、列表、详情、更新进度、核实版本、新建和编辑，流程和旧系统一样
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { PortalError, type PortalUser } from "../api";
@@ -313,7 +313,7 @@ export default function RecordsView({ me, notify, jump }: { me: PortalUser; noti
     setFormOpen(false);
     setDetail(null);
     detailSeq.current++;
-    notify("变更记录已保存");
+    notify("运维任务已保存");
   };
   const submitProgress = async (body: Record<string, unknown>) => {
     if (!progressTarget || !(await mutate(() => saveProgress(progressTarget.id, body)))) return;
@@ -361,7 +361,7 @@ export default function RecordsView({ me, notify, jump }: { me: PortalUser; noti
     <div className="dt-view bc-view">
       <div className="bc-head">
         <div>
-          <h2 className="bc-h2">变更记录</h2>
+          <h2 className="bc-h2">任务记录</h2>
           <p className="dt-sub">记录变更窗口、执行方案、进度和环境版本依据。</p>
         </div>
         <div className="bc-head-btns">
@@ -393,7 +393,7 @@ export default function RecordsView({ me, notify, jump }: { me: PortalUser; noti
           <input
             type="text"
             className="bc-input bc-search"
-            aria-label="搜索变更"
+            aria-label="搜索运维任务"
             value={filters.keyword}
             onChange={(e) => applyFilter({ keyword: e.target.value })}
             placeholder="搜索客户、单号、版本、标题或备注"
@@ -533,7 +533,7 @@ export default function RecordsView({ me, notify, jump }: { me: PortalUser; noti
       <section className="dt-card bc-table-card">
         <div className="bc-table-top">
           <span className="dt-small dt-muted">
-            点击客户查看变更详情
+            点击客户查看任务详情
             {refreshing && (
               <span role="status" className="bc-loading-mark">
                 加载中…
@@ -561,7 +561,7 @@ export default function RecordsView({ me, notify, jump }: { me: PortalUser; noti
               <table className="bc-table">
                 <thead>
                   <tr>
-                    <th className="bc-sticky-l">客户 / 变更</th>
+                    <th className="bc-sticky-l">客户 / 任务</th>
                     <th>进度</th>
                     <th>执行人</th>
                     {COLUMNS.filter(([k]) => visible.includes(k)).map(([k, label]) => (
@@ -619,13 +619,13 @@ export default function RecordsView({ me, notify, jump }: { me: PortalUser; noti
         {loading && !items.length && (
           <div className="tk-loading bc-table-loading">
             <span className="spinner" />
-            正在读取变更记录…
+            正在读取运维任务…
           </div>
         )}
         {!loading && !items.length && !error && (
           <div className="dt-empty">
-            <strong className="bc-empty-title">没有符合条件的变更记录</strong>
-            <p className="dt-small">可调整筛选条件，或新建一条变更记录。</p>
+            <strong className="bc-empty-title">没有符合条件的运维任务</strong>
+            <p className="dt-small">可调整筛选条件，或新建一条运维任务。</p>
           </div>
         )}
       </section>

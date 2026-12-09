@@ -320,7 +320,7 @@ function BIVersionView({ v }: { v?: BIVersion }) {
       {ok ? <span className="cu-mono cu-ver">{v!.version}</span> : <span className="muted">{v?.reason_code === "no_evidence" ? "暂无版本记录" : "版本待核实"}</span>}
       {(ok || v?.reason_code !== "no_evidence") && (
         <small className="muted cu-src">
-          {ok ? `${v?.basis || "已确认版本"}${v?.source_at ? ` · ${fmtDateTime(v.source_at).slice(0, 10)}` : ""}` : v?.reason || "由 BI 变更记录同步"}
+          {ok ? `${v?.basis || "已确认版本"}${v?.source_at ? ` · ${fmtDateTime(v.source_at).slice(0, 10)}` : ""}` : v?.reason || "由 BI 运维任务同步"}
         </small>
       )}
       {v?.planned_version && (

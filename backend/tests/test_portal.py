@@ -133,7 +133,7 @@ def test_only_merged_parts(client, fake):
     assert client.delete("/api/portal/duty/leave/5").status_code == 200
     assert client.get("/api/portal/duty-calendar").status_code == 404
     assert client.post("/api/portal/duty/swap/5/approve").status_code == 404
-    # BI 变更管理：看、新建、编辑、更新进度、核实版本；旧系统的提交审批、开始、结束、回滚这些流程接口不转
+    # BI 运维任务：看、新建、编辑、更新进度、核实版本；旧系统的提交审批、开始、结束、回滚这些流程接口不转
     for path in ("ops/changes", "ops/changes/7", "ops/change-schedule"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path
     assert client.post("/api/portal/ops/changes", json={}).status_code == 200

@@ -21,7 +21,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 变更管理、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析、版本台账）、运维目标看板、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 运维任务、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析、版本台账）、运维目标看板、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -56,7 +56,7 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"admin/duty/(template|swap/pending)"),
     ({"POST"}, r"admin/duty/(shift|leave|import|auto-schedule)"),
     ({"DELETE"}, r"admin/duty/(shift|leave)/\d+"),
-    # BI 变更管理：变更记录的查看、新建、编辑、更新进度、核实环境版本，排期与版本看板
+    # BI 运维任务（旧系统叫 BI 变更管理）：任务记录的查看、新建、编辑、更新进度、核实环境版本，排期与版本看板
     (_R, r"ops/changes(/\d+)?"),
     ({"POST"}, r"ops/changes"),
     ({"PUT"}, r"ops/changes/\d+"),

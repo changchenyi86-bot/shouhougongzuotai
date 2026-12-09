@@ -36,7 +36,7 @@ const ICONS: Record<string, string> = {
   值班排班: "M7 3v3M17 3v3M4 9h16M5.5 5h13A1.5 1.5 0 0 1 20 6.5v12a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-12A1.5 1.5 0 0 1 5.5 5zM8 13h2M14 13h2M8 16.5h2",
   目标看板: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
   ED运维任务: "M9 5H7.5A1.5 1.5 0 0 0 6 6.5v13A1.5 1.5 0 0 0 7.5 21h9a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 16.5 5H15M9.5 3h5a.5.5 0 0 1 .5.5V6a.5.5 0 0 1-.5.5h-5A.5.5 0 0 1 9 6V3.5a.5.5 0 0 1 .5-.5zM9 13.5l2 2 4-4",
-  BI变更管理: "M12 16V8M8.5 11.5 12 8l3.5 3.5M5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13A1.5 1.5 0 0 1 5.5 4z",
+  BI运维任务: "M12 16V8M8.5 11.5 12 8l3.5 3.5M5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13A1.5 1.5 0 0 1 5.5 4z",
   知识库: "M4 5a2 2 0 0 1 2-2h5v18H6a2 2 0 0 1-2-2zM13 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5z",
   采纳统计: "M4 19h16M7 16v-4M12 16V8M17 16v-6",
   评测: "M9 4h6M10 4v5.5L5.2 17.4A1.7 1.7 0 0 0 6.7 20h10.6a1.7 1.7 0 0 0 1.5-2.6L14 9.5V4M7.5 14h9",
@@ -50,14 +50,14 @@ const ICONS: Record<string, string> = {
     "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35M15.5 4.6a3 3 0 0 1 0 5.8",
 };
 
-type Page = "会话" | "工单" | "售后任务" | "客户资料" | "值班排班" | "目标看板" | "ED运维任务" | "BI变更管理" | "知识库" | "采纳统计" | "评测" | "内部导航" | "运营看板" | "模型用量" | "团队设置";
-const PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI变更管理", "知识库", "采纳统计", "评测", "内部导航", "运营看板", "模型用量", "团队设置"];
-const MAIN_PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI变更管理", "知识库", "采纳统计", "评测", "内部导航"];
+type Page = "会话" | "工单" | "售后任务" | "客户资料" | "值班排班" | "目标看板" | "ED运维任务" | "BI运维任务" | "知识库" | "采纳统计" | "评测" | "内部导航" | "运营看板" | "模型用量" | "团队设置";
+const PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI运维任务", "知识库", "采纳统计", "评测", "内部导航", "运营看板", "模型用量", "团队设置"];
+const MAIN_PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI运维任务", "知识库", "采纳统计", "评测", "内部导航"];
 const ADMIN_PAGES: Page[] = ["运营看板", "模型用量", "团队设置"];
 // 开发：只有运营看板（不接会话、不接工单，别的页面后台也不让进）
 const DEV_PAGES: Page[] = ["运营看板"];
 const SOON = ["积分排名"];
-const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 目标看板: "#ed-dashboard", ED运维任务: "#ed-tasks", BI变更管理: "#bi-changes", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
+const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 目标看板: "#ed-dashboard", ED运维任务: "#ed-tasks", BI运维任务: "#bi-changes", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
 
 /** 地址对应哪一页；认不出的返回 null */
 function pageOfHash(hash: string): Page | null {
@@ -430,7 +430,7 @@ export default function App() {
         {current === "值班排班" && <DutyPage />}
         {current === "目标看板" && <DashboardPage />}
         {current === "ED运维任务" && <EdTasksPage notify={notify} />}
-        {current === "BI变更管理" && <ChangesPage notify={notify} />}
+        {current === "BI运维任务" && <ChangesPage notify={notify} />}
         {current === "内部导航" && <NavPage notify={notify} />}
         {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}

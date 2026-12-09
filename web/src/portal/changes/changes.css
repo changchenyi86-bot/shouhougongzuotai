@@ -1,4 +1,4 @@
-/* ============ BI 变更管理：布局、文字照旧系统（白卡片、页签、表格两侧固定、月历加当日安排），颜色走工作台两套风格的变量 ============ */
+/* ============ BI 运维任务：布局、文字照旧系统（白卡片、页签、表格两侧固定、月历加当日安排），颜色走工作台两套风格的变量 ============ */
 .bc-page { display: flex; flex-direction: column; gap: 16px; }
 .bc-view { gap: 16px; }
 .bc-gap { margin-bottom: 16px !important; }
@@ -9,7 +9,7 @@
 .bc-sub-line.faint { color: var(--text-3); }
 .bc-strong { font-weight: 600; color: var(--text); }
 
-/* 页签：变更记录 / 排期与版本看板 */
+/* 页签：任务记录 / 排期与版本看板 */
 .bc-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); flex: none; }
 .bc-tabs button { margin-bottom: -1px; padding: 8px 16px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; transition: color .15s, border-color .15s; }
 .bc-tabs button:hover { color: var(--text); }
@@ -33,7 +33,7 @@
 .bc-input:focus, .bc-sel select:focus, .bc-month input:focus, .bc-search-box input:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
 .bc-input::placeholder, .bc-search-box input::placeholder { color: var(--text-3); }
 
-/* ---------- 变更记录 ---------- */
+/* ---------- 任务记录 ---------- */
 .bc-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .bc-h2 { font-size: 17px; font-weight: 600; line-height: 1.5; color: var(--text); }
 .bc-head .dt-sub { margin-top: 2px !important; }

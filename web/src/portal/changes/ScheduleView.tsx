@@ -709,7 +709,7 @@ function InventoryDetail({ item, onSelect }: { item: Inventory; onSelect: (r: Ch
         依据编号：<span className="bc-num">{item.evidence.change_id}</span>
       </p>
       <div>
-        <h4 className="bc-h4">全部变更记录 · {item.history.length} 项</h4>
+        <h4 className="bc-h4">全部运维任务 · {item.history.length} 项</h4>
         <div className="bc-inv-history">
           {item.history.map((r) => (
             <button key={r.change_id} type="button" onClick={() => onSelect(r)}>

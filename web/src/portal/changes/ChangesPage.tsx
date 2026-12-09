@@ -1,4 +1,4 @@
-// BI 变更管理：和旧系统一样分「变更记录」「排期与版本看板」两个页签，样子、按钮、弹窗都照旧系统，同事不用改习惯
+// BI 运维任务（旧系统叫「BI变更管理」）：和旧系统一样分「任务记录」「排期与版本看板」两个页签，样子、按钮、弹窗都照旧系统，同事不用改习惯
 import { useCallback, useEffect, useState } from "react";
 import { fetchPortalMe, type PortalUser } from "../api";
 import PortalGate from "../PortalGate";
@@ -16,7 +16,7 @@ export default function ChangesPage({ notify }: { notify: (text: string) => void
   const [me, setMe] = useState<PortalUser | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(() => (localStorage.getItem(KEY) === "schedule" ? "schedule" : "records"));
-  // 看板上点「前往记录处理 / 核实版本」：切到变更记录并打开那一条
+  // 看板上点「前往记录处理 / 核实版本」：切到任务记录并打开那一条
   const [jump, setJump] = useState<{ record: Change; key: number } | null>(null);
   const pick = (t: Tab) => {
     setTab(t);
@@ -31,14 +31,14 @@ export default function ChangesPage({ notify }: { notify: (text: string) => void
   }, []);
   useEffect(loadMe, [loadMe]);
 
-  if (!me) return <PortalGate what="BI变更管理" oldPath="/ops/change-mgmt" error={gateError} onRetry={loadMe} />;
+  if (!me) return <PortalGate what="BI运维任务" oldPath="/ops/change-mgmt" error={gateError} onRetry={loadMe} />;
 
   return (
     <div className="dt-page bc-page">
-      <div className="bc-tabs" role="tablist" aria-label="BI变更管理">
+      <div className="bc-tabs" role="tablist" aria-label="BI运维任务">
         {(
           [
-            ["records", "变更记录"],
+            ["records", "任务记录"],
             ["schedule", "排期与版本看板"],
           ] as const
         ).map(([t, label]) => (
