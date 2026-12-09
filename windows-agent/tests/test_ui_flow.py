@@ -2692,6 +2692,51 @@ def test_look_alike_header_still_checked(chat, monkeypatch):
     assert "标题不是它" in r.error
 
 
+# ---- 真机 12-09 海澜集团（客服电脑2）：搜索结果里「澜」认成「润」，点开的就是这个群；可最近的长消息刚好在可视区上面，
+# 屏上只有图片和「收到」，三次核对都没对上、没发，提示还说成「设了备注」 ----
+
+HAILAN = "海澜集团-网易-BD-支持"
+HL_RECENT = ["@蒹葭 麻烦下载下这些升级包，放到服务器上", "收到"]
+
+
+def misread_hailan(chat, monkeypatch, dist):
+    chat.popup = POPUP
+    chat.groups[HAILAN] = 21
+    chat.messages[HAILAN] = [{"kind": "文字", "value": HL_RECENT[0], "own": False, "dist": dist},
+                             {"kind": "文字", "value": "收到", "own": False, "dist": 0}]
+    original = chat.ocr
+
+    def ocr(box, image=None, like=None):
+        lines = original(box, image, like)
+        if box != chat.popup and box != HEADER:
+            return lines
+        return [OcrLine(ln.text.replace("澜", "润"), ln.x0, ln.y0, ln.x1, ln.y1) for ln in lines]
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+
+
+def test_misread_group_checks_older_pages_then_sends(chat, monkeypatch):
+    scrolls = []
+    misread_hailan(chat, monkeypatch, dist=900)  # 不在最新一屏，往上翻一两屏就看得到
+    original = chat.driver.gui.scroll
+    monkeypatch.setattr(chat.driver.gui, "scroll", lambda amount: (scrolls.append(amount), original(amount)))
+    r = chat.driver.send(HAILAN, "已经下载好了", recent=HL_RECENT)
+    assert r.ok, r.error
+    assert chat.sent == [(HAILAN, "已经下载好了")]
+    assert any("识字认成了「海润集团-网易-BD-支持」（群名只差一两个字" in note for note in chat.driver._notes)
+    assert any(amount > 0 for amount in scrolls)  # 往上翻过
+    assert chat.offset == 0  # 核对完滚回了最新消息
+
+
+def test_misread_group_not_sent_when_older_pages_differ_either(chat, monkeypatch):
+    misread_hailan(chat, monkeypatch, dist=9000)  # 往上几屏都看不到：照样不发
+    r = chat.driver.send(HAILAN, "已经下载好了", recent=HL_RECENT)
+    assert not r.ok and r.reason == "group_not_found" and r.nothing_sent and chat.sent == []
+    assert "只差一两个字，多半是识字认错了" in r.error and "设了备注" not in r.error
+    assert f"往上看了 {ui.REMARK_PAGES} 屏" in r.error
+    assert chat.offset == 0
+
+
 def test_remarked_group_with_time_on_the_right(chat):
     # 设了备注的群右边带着时间：照样按备注点开核对
     remarked(chat)

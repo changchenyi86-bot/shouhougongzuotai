@@ -61,6 +61,15 @@ def look_alike(shown: str, name: str) -> bool:
     return a != b and fold_glyphs(a) == fold_glyphs(b)
 
 
+def near_miss(shown: str, name: str, most: int = 2) -> bool:
+    """shown 和 name 一样长、只差一两个字：多半是识字认错了字（真机 12-09 客服电脑2：「海澜集团」认成「海润集团」），
+    不是这个号给群设了备注。只用来决定提示怎么说；点开后照样要核对最近的聊天才发（也可能真有名字只差一个字的别的群）。"""
+    a, b = fold_glyphs(fold_punct(shown.strip())), fold_glyphs(fold_punct(name.strip()))
+    if a == b or len(a) != len(b) or len(b) < 6:
+        return False
+    return sum(x != y for x, y in zip(a, b)) <= most
+
+
 def normalize(text: str) -> str:
     """全角转半角、统一横线、英文转小写、去掉空白。OCR 对这些识别不稳定，群名和识别结果按同样规则处理后再比较。"""
     text = unicodedata.normalize("NFKC", text).translate(_DASHES).lower()
