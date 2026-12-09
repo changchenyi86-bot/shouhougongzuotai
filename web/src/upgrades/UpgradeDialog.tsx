@@ -1,0 +1,470 @@
+// 会话里「提交升级」的弹窗：群、客户资料、任务表、聊天里能带出的都带出，技术支持补目标版本、原因这些，提交给 BI 运维审批。
+// 被退回的申请也用它改了再提。
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Channel } from "../api";
+import Modal from "../portal/duty/Modal";
+import { envLabel, listCustomers, normProduct, type InstanceSummary, type ProductSummary } from "../portal/customers/api";
+import { fmtDateTime } from "../portal/api";
+import { RISK_LABELS } from "../portal/changes/api";
+import {
+  STANDARD_PLAN,
+  createUpgrade,
+  prefillUpgrade,
+  updateUpgrade,
+  type Upgrade,
+  type UpgradeForm,
+  type UpgradePrefill,
+} from "./api";
+import "../tickets/tickets.css";
+import "../portal/portal.css";
+import "../portal/duty/duty.css";
+import "../portal/changes/changes.css";
+import "./upgrades.css";
+
+const ENVIRONMENTS = ["生产环境", "测试环境", "灾备环境"];
+
+type Candidate = InstanceSummary & { customer_env_id: number; customer_id: number };
+
+/** 这家客户有数BI下没归档的具体环境 */
+function candidatesOf(details: ProductSummary[]): Candidate[] {
+  const found = new Map<number, Candidate>();
+  for (const d of details)
+    for (const i of d.workspace?.instances ?? []) if (!i.archived) found.set(i.id, { ...i, customer_env_id: d.id, customer_id: d.customer_id });
+  return [...found.values()];
+}
+
+/** 环境里已确认的版本；没确认的不填，让技术支持自己写 */
+const confirmedVersion = (c?: Candidate) => (c?.bi_version?.status === "confirmed" && c.bi_version.version ? c.bi_version.version : "");
+
+function emptyForm(channel: Channel, groupId: string): UpgradeForm {
+  return {
+    channel,
+    group_id: groupId,
+    customer_name: "",
+    customer_id: 0,
+    environment: "",
+    customer_env_id: 0,
+    environment_instance_id: 0,
+    environment_name: "",
+    business_line: "",
+    system_name: "有数BI",
+    current_version: "",
+    target_version: "",
+    detail: "",
+    customer_quote: "",
+    source_message_ids: [],
+    expected_time_note: "",
+    expected_start: null,
+    expected_end: null,
+    script_upgrade: "否",
+    risk_level: "low",
+    risk_control: "",
+    impact_scope: "",
+    ...STANDARD_PLAN,
+  };
+}
+
+const formOf = (u: Upgrade): UpgradeForm => ({
+  channel: u.channel,
+  group_id: u.group_id,
+  customer_name: u.customer_name,
+  customer_id: u.customer_id,
+  environment: u.environment,
+  customer_env_id: u.customer_env_id,
+  environment_instance_id: u.environment_instance_id,
+  environment_name: u.environment_name,
+  business_line: u.business_line,
+  system_name: u.system_name,
+  current_version: u.current_version,
+  target_version: u.target_version,
+  detail: u.detail,
+  customer_quote: u.customer_quote,
+  source_message_ids: u.source_message_ids,
+  expected_time_note: u.expected_time_note,
+  expected_start: u.expected_start,
+  expected_end: u.expected_end,
+  script_upgrade: u.script_upgrade,
+  risk_level: u.risk_level,
+  risk_control: u.risk_control,
+  impact_scope: u.impact_scope,
+  execute_steps: u.execute_steps,
+  rollback_condition: u.rollback_condition,
+  rollback_plan: u.rollback_plan,
+  verify_method: u.verify_method,
+});
+
+function check(f: UpgradeForm): string {
+  if (!f.customer_name.trim()) return "请填写客户";
+  if (!ENVIRONMENTS.includes(f.environment)) return "请选择生产、测试或灾备环境";
+  if (!f.current_version.trim()) return "请填写当前版本（客户资料里没有已确认的版本，要问一下运维或客户）";
+  if (!f.target_version.trim()) return "请填写要升到哪个版本";
+  if (!f.detail.trim()) return "请写一句为什么升、改什么";
+  if (!f.execute_steps.trim() || !f.rollback_condition.trim() || !f.rollback_plan.trim() || !f.verify_method.trim())
+    return "执行方案的四项都要有内容（一般用预填的就行）";
+  if (f.risk_level === "high" && !f.risk_control.trim()) return "高风险要写风险控制措施";
+  return "";
+}
+
+export default function UpgradeDialog({
+  channel,
+  groupId,
+  messageIds,
+  editing,
+  onClose,
+  onDone,
+}: {
+  channel: Channel;
+  groupId: string;
+  /** 会话里选中的这一轮消息（客户原话从这里取） */
+  messageIds: string[];
+  /** 改被退回的申请 */
+  editing?: Upgrade | null;
+  onClose: () => void;
+  onDone: (u: Upgrade) => void;
+}) {
+  const [form, setForm] = useState<UpgradeForm>(() => (editing ? formOf(editing) : emptyForm(channel, groupId)));
+  const [prefill, setPrefill] = useState<UpgradePrefill | null>(null);
+  const [loading, setLoading] = useState(!editing);
+  const [details, setDetails] = useState<ProductSummary[]>([]);
+  const [envError, setEnvError] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
+  const touched = useRef(new Set<keyof UpgradeForm>());
+  const patch = (p: Partial<UpgradeForm>, user = true) => {
+    if (user) for (const k of Object.keys(p)) touched.current.add(k as keyof UpgradeForm);
+    setForm((prev) => ({ ...prev, ...p }));
+  };
+  const alertRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) alertRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+
+  // 新提：取群对应的客户、客户原话、AI 读出来的目标版本和时间
+  useEffect(() => {
+    if (editing) return;
+    let gone = false;
+    prefillUpgrade(channel, groupId, messageIds)
+      .then((p) => {
+        if (gone) return;
+        setPrefill(p);
+        setForm((prev) => ({
+          ...prev,
+          customer_name: touched.current.has("customer_name") ? prev.customer_name : p.customer ?? "",
+          customer_quote: p.quote,
+          source_message_ids: p.source_message_ids,
+          target_version: p.ai.target_version,
+          expected_time_note: p.ai.expected_time_note,
+          expected_start: p.ai.expected_start,
+          expected_end: p.ai.expected_end,
+          detail: p.ai.detail,
+          risk_level: p.ai.risk_level || "low",
+          script_upgrade: p.ai.script_upgrade || "否",
+        }));
+      })
+      .catch((e: Error) => !gone && setError(`没能自动带出：${e.message}。可以手动填写。`))
+      .finally(() => !gone && setLoading(false));
+    return () => {
+      gone = true;
+    };
+  }, [channel, groupId, messageIds, editing]);
+
+  // 选了客户就读这家客户的有数BI环境（旧系统客户资料）
+  useEffect(() => {
+    let gone = false;
+    setDetails([]);
+    setEnvError("");
+    const name = form.customer_name.trim();
+    if (!name) return;
+    const timer = setTimeout(async () => {
+      try {
+        const d = await listCustomers({ customer_name: name, product_type: "有数BI" }, 1, 100);
+        const list = (d?.items ?? [])
+          .filter((row) => row.customer_name === name)
+          .flatMap((row) => (row.details ?? []).filter((x) => normProduct(x.product_type) === "有数BI"));
+        if (!gone) setDetails(list);
+      } catch {
+        if (!gone) setEnvError("客户资料里的环境暂时读不到，环境和版本可以手动填。");
+      }
+    }, 300);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
+  }, [form.customer_name]);
+
+  const all = useMemo(() => candidatesOf(details), [details]);
+  const envTypes = useMemo(() => ENVIRONMENTS.filter((e) => all.some((c) => envLabel(c.environment_type) === e)), [all]);
+  const candidates = useMemo(() => all.filter((c) => envLabel(c.environment_type) === form.environment), [all, form.environment]);
+  const selected = candidates.find((c) => c.id === form.environment_instance_id);
+
+  // 环境类型：没选过时，只有一种就用它，有生产就先放生产
+  useEffect(() => {
+    if (form.environment || !envTypes.length) return;
+    patch({ environment: envTypes.length === 1 ? envTypes[0] : envTypes.includes("生产环境") ? "生产环境" : envTypes[0] }, false);
+  }, [envTypes, form.environment]);
+
+  // 具体环境：只有一套就选上，并带出已确认的版本
+  useEffect(() => {
+    const c = selected || (candidates.length === 1 ? candidates[0] : undefined);
+    if (!c) {
+      if (form.environment_instance_id && !selected && all.length) patch({ environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" }, false);
+      return;
+    }
+    const ver = confirmedVersion(c);
+    if (form.environment_instance_id !== c.id || form.customer_id !== c.customer_id)
+      patch(
+        {
+          environment_instance_id: c.id,
+          customer_env_id: c.customer_env_id,
+          customer_id: c.customer_id,
+          environment_name: c.name,
+          business_line: c.business_line || "",
+          current_version: touched.current.has("current_version") || (editing && form.current_version) ? form.current_version : ver,
+        },
+        false,
+      );
+  }, [selected, candidates, all.length]);
+
+  const verNote = selected?.bi_version;
+  const planned = verNote?.planned_version;
+
+  const submit = async () => {
+    if (busy) return;
+    const err = check(form);
+    if (err) return setError(err);
+    setError("");
+    setBusy(true);
+    try {
+      onDone(editing ? await updateUpgrade(editing.id, form) : await createUpgrade(form));
+    } catch (e) {
+      setError(`没提交成功：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const approver = editing?.approver_name ?? prefill?.approver?.name;
+  const resubmit = editing?.status === "rejected";
+
+  return (
+    <Modal
+      title={editing ? (resubmit ? "修改后重新提交" : "修改升级申请") : "提交升级申请"}
+      description="提交后发给 BI 运维审批；运维通过并排期后，会在「BI运维任务」里生成一条任务，进度会回到这个会话。"
+      size="3xl"
+      busy={busy}
+      onClose={onClose}
+      footer={
+        <>
+          <span role="status" className="bc-foot-status">
+            {approver ? `审批人：${approver}（BI 运维组其他人也能批）` : "BI 运维组的人都能批"}
+          </span>
+          <button type="button" className="tk-btn" disabled={busy} onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="tk-btn primary" disabled={busy || loading} onClick={submit}>
+            {busy ? "提交中…" : resubmit ? "重新提交给运维" : editing ? "保存修改" : "提交给运维审批"}
+          </button>
+        </>
+      }
+    >
+      {error && (
+        <p ref={alertRef} role="alert" className="dt-err bc-gap">
+          {error}
+        </p>
+      )}
+      {resubmit && editing?.reject_reason && (
+        <p className="ug-note bad bc-gap">
+          {editing.decided_by_name ?? "运维"}退回的原因：{editing.reject_reason}
+        </p>
+      )}
+      <fieldset disabled={busy} className="bc-form">
+        <section aria-label="客户和环境">
+          <h4 className="ug-sec">
+            客户和环境 <span className="ug-tag auto">自动带出</span>
+            {loading && <span className="ug-loading">正在从群、客户资料和聊天里带出…</span>}
+          </h4>
+          <div className="bc-grid">
+            <label className="dt-field">
+              <span>客户 *</span>
+              <input
+                type="text"
+                list="ug-customers"
+                value={form.customer_name}
+                placeholder="群还没对上客户时手动填"
+                className={prefill?.customer && form.customer_name === prefill.customer ? "ug-auto" : ""}
+                onChange={(e) =>
+                  patch({ customer_name: e.target.value, customer_id: 0, environment: "", environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" })
+                }
+              />
+              <datalist id="ug-customers">
+                {(prefill?.customer_candidates ?? []).map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+            </label>
+            <label className="dt-field">
+              <span>环境类型 *</span>
+              <select
+                value={form.environment}
+                className={form.environment && !touched.current.has("environment") ? "ug-auto" : ""}
+                onChange={(e) => patch({ environment: e.target.value, environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" })}
+              >
+                <option value="">请选择生产、测试或灾备环境</option>
+                {ENVIRONMENTS.map((e) => (
+                  <option key={e} value={e}>
+                    {e}
+                    {all.length && !envTypes.includes(e) ? "（客户资料里没有）" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {candidates.length > 1 && (
+              <label className="dt-field">
+                <span>具体环境 *</span>
+                <select
+                  value={form.environment_instance_id || ""}
+                  onChange={(e) => {
+                    touched.current.delete("current_version");
+                    const c = candidates.find((x) => x.id === Number(e.target.value));
+                    patch({ environment_instance_id: c?.id ?? 0 }, false);
+                  }}
+                >
+                  <option value="">这家客户有 {candidates.length} 套{form.environment}，选一套</option>
+                  {candidates.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {c.business_line ? ` · ${c.business_line}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="dt-field">
+              <span>当前版本 *</span>
+              <input
+                type="text"
+                value={form.current_version}
+                className={form.current_version && !touched.current.has("current_version") ? "ug-auto" : ""}
+                placeholder={selected ? "客户资料里版本待核实，请填写" : ""}
+                onChange={(e) => patch({ current_version: e.target.value })}
+              />
+              {verNote?.status === "confirmed" && verNote.version && (
+                <small className="ug-hint">
+                  客户资料：{verNote.basis || "已确认版本"}
+                  {verNote.source_at ? ` · ${fmtDateTime(verNote.source_at).slice(0, 10)}` : ""}
+                </small>
+              )}
+            </label>
+            <div className="dt-field">
+              <span>审批人 / 申请人</span>
+              <div className="ug-static ug-auto">
+                {approver ?? "BI 运维组"}
+                {prefill?.ops_owner && prefill.ops_owner === approver ? <small>（任务表里的运维负责人）</small> : null} / 我
+              </div>
+            </div>
+            <label className="dt-field bc-span2">
+              <span>客户原话</span>
+              <textarea
+                rows={3}
+                value={form.customer_quote}
+                className={form.customer_quote && !touched.current.has("customer_quote") ? "ug-auto" : ""}
+                placeholder="这一轮里客户说的话，会带给运维看"
+                onChange={(e) => patch({ customer_quote: e.target.value })}
+              />
+            </label>
+          </div>
+          {envError && <p className="ug-note bc-gap-top">{envError}</p>}
+          {planned && (
+            <p className="ug-note warn bc-gap-top">
+              这套环境已经排了升级到 {planned}
+              {verNote?.planned_at ? `（${fmtDateTime(verNote.planned_at).slice(0, 10)}）` : ""}，确认一下是不是同一件事，别重复提。
+            </p>
+          )}
+          {(prefill?.alerts ?? []).map((a) => (
+            <p key={a} className="ug-note warn bc-gap-top">
+              {a}
+            </p>
+          ))}
+        </section>
+
+        <section aria-label="需要你补">
+          <h4 className="ug-sec">
+            需要你补 <span className="ug-tag fill">技术支持填</span>
+            {prefill && !prefill.ai_error && <span className="ug-tag ai">AI 先写了草稿</span>}
+            {prefill?.ai_error && <span className="ug-loading">AI 这次没读出来，请手动填</span>}
+          </h4>
+          <div className="bc-grid">
+            <label className="dt-field">
+              <span>目标版本 *</span>
+              <input type="text" value={form.target_version} placeholder="如 6.15.0" onChange={(e) => patch({ target_version: e.target.value })} />
+            </label>
+            <label className="dt-field">
+              <span>客户希望的时间</span>
+              <input
+                type="text"
+                value={form.expected_time_note}
+                placeholder="如 12-13（周六）晚上，运维排期时参考"
+                onChange={(e) => patch({ expected_time_note: e.target.value, expected_start: null, expected_end: null })}
+              />
+            </label>
+            <label className="dt-field bc-span2">
+              <span>为什么升、改什么 *</span>
+              <textarea rows={2} value={form.detail} placeholder="如 升级到 6.15.0，修复仪表板导出 Excel 丢格式" onChange={(e) => patch({ detail: e.target.value })} />
+            </label>
+            <label className="dt-field">
+              <span>脚本升级</span>
+              <select value={form.script_upgrade} onChange={(e) => patch({ script_upgrade: e.target.value })}>
+                <option value="否">否</option>
+                <option value="是">是</option>
+              </select>
+            </label>
+            <label className="dt-field">
+              <span>风险等级</span>
+              <select value={form.risk_level} onChange={(e) => patch({ risk_level: e.target.value })}>
+                {Object.entries(RISK_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {form.risk_level === "high" && (
+              <label className="dt-field bc-span2">
+                <span>风险控制措施 *</span>
+                <textarea rows={2} value={form.risk_control} onChange={(e) => patch({ risk_control: e.target.value })} />
+              </label>
+            )}
+          </div>
+        </section>
+
+        <section aria-label="执行方案" className="ug-plan">
+          <button type="button" className="ug-plan-head" aria-expanded={planOpen} onClick={() => setPlanOpen((v) => !v)}>
+            <b>执行方案</b>
+            <span className="ug-tag gray">按团队现在的写法预填，一般不用改</span>
+            <span className="ug-plan-sum">
+              {planOpen ? "收起" : `${form.execute_steps} · ${form.rollback_plan} · ${form.verify_method}`}
+            </span>
+          </button>
+          {planOpen && (
+            <div className="bc-grid">
+              {(
+                [
+                  ["execute_steps", "执行步骤"],
+                  ["rollback_condition", "回滚条件"],
+                  ["rollback_plan", "回滚方案"],
+                  ["verify_method", "验证方法"],
+                ] as const
+              ).map(([k, label]) => (
+                <label key={k} className="dt-field">
+                  <span>{label} *</span>
+                  <textarea rows={2} value={form[k]} onChange={(e) => patch({ [k]: e.target.value })} />
+                </label>
+              ))}
+            </div>
+          )}
+        </section>
+      </fieldset>
+    </Modal>
+  );
+}

@@ -23,7 +23,7 @@ from app.config import settings
 from app.models import EvalCase, EvalRun, SyncCursor
 from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
-from app.api import repurchase, popo_relay, internal_ops, tickets, ep, monitor as monitor_api, portal as portal_api
+from app.api import repurchase, popo_relay, internal_ops, tickets, ep, upgrades, monitor as monitor_api, portal as portal_api
 from app.renewals import api as renewals_api
 from app.ep import queue as ep_queue
 from app.db import init_db
@@ -146,6 +146,17 @@ async def _ticket_sweep() -> None:
         except Exception as exc:
             log.exception("工单巡检出错")
             monitor.note_error("ticket_sweep", exc)
+
+
+async def _upgrade_sweep() -> None:
+    while True:
+        await asyncio.sleep(max(settings.upgrade_sync_seconds, 1))
+        try:
+            await asyncio.to_thread(upgrades.sweep)
+            monitor.note_ok("upgrade_sweep")
+        except Exception as exc:
+            log.exception("升级申请同步出错")
+            monitor.note_error("upgrade_sweep", exc)
 
 
 async def _sync_customers() -> None:
@@ -299,6 +310,8 @@ async def lifespan(_: FastAPI):
         send_queue.resume_dingtalk()
         tasks.append(asyncio.create_task(_poll_dingtalk()))
     tasks.append(asyncio.create_task(_ticket_sweep()))
+    if settings.upgrade_sync_seconds > 0:
+        tasks.append(asyncio.create_task(_upgrade_sweep()))
     tasks.append(asyncio.create_task(_ep_sweep()))
     if settings.eval_rolling_enabled or settings.eval_weekly_enabled:
         tasks.append(asyncio.create_task(_eval_schedule()))
@@ -359,6 +372,7 @@ app.include_router(sender_aliases.router)
 app.include_router(sso.router)
 app.include_router(assist.router)
 app.include_router(tickets.router)
+app.include_router(upgrades.router)
 app.include_router(candidates.router)
 app.include_router(candidates.sync_router)
 app.include_router(stats.router)

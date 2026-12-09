@@ -199,6 +199,7 @@ class Settings(BaseSettings):
     ops_repurchase_refresh_seconds: int = 600
     ops_popo_relay_url: str = ""
 
+    upgrade_sync_seconds: int = 300  # 升级申请同步间隔，0 表示关闭
     ticket_sweep_seconds: int = 60
     ticket_duplicate_threshold: float = 0.80
     ticket_holidays: str = ""

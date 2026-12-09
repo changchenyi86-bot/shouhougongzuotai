@@ -30,7 +30,8 @@ import type {
   Team,
 } from "../api";
 import { SEND_HELP } from "../api";
-import { handleCustomers } from "./customerMock";
+import { handleCustomers, linkedCustomer } from "./customerMock";
+import { handleUpgrades } from "./upgradeMock";
 import { handlePortal } from "./portalMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
@@ -813,6 +814,16 @@ function build(): Room[] {
       kn("K1", "faq", "有数", "邮件订阅收不到邮件的排查", false, null),
       kn("K2", "manual", "有数", "订阅与推送", false, null),
     ],
+  });
+
+  const upAsk = say(retail, "k2Rn", 9, 40, "你们上次说大屏打开慢新版本优化了，我们想升到 V10.0-Update12");
+  m = say(retail, "k2Rn", 9, 41, "最好这周六晚上弄，白天门店在用。先升生产就行");
+  suggest(retail, m, "ready", {
+    covers: [upAsk.id, m.id],
+    content: "好的孙经理，我这边提给运维排期，定了时间马上告诉您。",
+    can_answer: true,
+    confidence: "high",
+    reason: "升级要运维排期，先答应客户、提交升级申请",
   });
 
   const broker = room("wecom", "g4", "券商客户-BI+BD 支持群", true, 340);
@@ -1730,6 +1741,22 @@ async function handle(path: string, query: URLSearchParams, method: string, body
         if (i.suggestion?.candidate?.id === c.id)
           i.suggestion.candidate = { id: c.id, status: c.status, question: c.question, auto_state: c.auto_state, auto_due_at: c.auto_due_at };
     return c;
+  }
+
+  if (path === "upgrades" || path.startsWith("upgrades/")) {
+    const bj = (iso: string) => new Date(iso).toLocaleString("sv-SE", { timeZone: "Asia/Shanghai" }).slice(5, 16);
+    return handleUpgrades(path, query, method, data, {
+      me: { id: ME.id, name: ME.name, role: ME.role, username: ME.username, team: ME.team?.name ?? null },
+      teamOf: (name) => STAFF.find((x) => x.name === name)?.team?.name ?? null,
+      groupName: (g) => rooms.find((r) => r.group.group_id === g)?.group.group_name ?? null,
+      customerOf: linkedCustomer,
+      quoteOf: (g, ids) => {
+        const msgs = (rooms.find((r) => r.group.group_id === g)?.items ?? []).map((i) => i.message);
+        const picked = ids.length ? msgs.filter((m) => ids.includes(m.id)) : msgs.filter((m) => m.from_customer).slice(-2);
+        const said = picked.filter((m) => m.from_customer);
+        return { quote: said.map((m) => `${m.sender_name} ${bj(m.sent_at ?? m.received_at)}：${m.content}`).join("\n"), ids: picked.map((m) => m.id) };
+      },
+    });
   }
 
   if (path === "tickets" || path.startsWith("tickets/")) {

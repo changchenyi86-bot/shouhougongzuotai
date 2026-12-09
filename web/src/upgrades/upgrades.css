@@ -1,0 +1,114 @@
+/* ============ 提交升级：会话里的弹窗和进度条、BI运维任务里的「升级申请」页签。颜色走工作台两套风格的变量 ============ */
+
+/* ---------- 弹窗 ---------- */
+.ug-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.ug-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.ug-tag.auto { background: var(--ok-soft); color: var(--ok); }
+.ug-tag.fill { background: var(--warn-soft); color: var(--warn); }
+.ug-tag.ai { background: var(--accent-soft); color: var(--accent-text); }
+.ug-tag.gray { background: var(--hover); color: var(--text-2); }
+.ug-loading { font-size: 12px; font-weight: 400; color: var(--text-3); }
+.ug-hint { font-size: 12px; color: var(--text-3); }
+/* 自动带出来、还没人改过的格子：淡绿底，一眼看出哪些不用管 */
+.dt-field input.ug-auto, .dt-field select.ug-auto, .dt-field textarea.ug-auto, .ug-static.ug-auto {
+  border-color: color-mix(in srgb, var(--ok) 28%, var(--border-strong));
+  background: color-mix(in srgb, var(--ok-soft) 55%, var(--panel));
+}
+.ug-static { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: 13.5px; color: var(--text); }
+.ug-static small { color: var(--text-3); font-size: 12px; }
+.ug-note { padding: 7px 12px; border-radius: var(--radius-sm); background: var(--hover); color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
+.ug-note.warn { background: var(--warn-soft); color: var(--warn); }
+.ug-note.bad { background: var(--danger-soft); color: var(--danger); }
+.ug-note.ok { background: var(--ok-soft); color: var(--ok); }
+
+.ug-plan { border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); padding: 0 12px; }
+.ug-plan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; padding: 10px 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.ug-plan-head:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
+.ug-plan-sum { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12.5px; text-align: right; }
+.ug-plan > .bc-grid { padding-bottom: 12px; }
+
+/* ---------- 阶段标签 ---------- */
+.ug-stage { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.ug-stage::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ug-stage.wait { background: var(--warn-soft); color: var(--warn); }
+.ug-stage.plan { background: var(--accent-soft); color: var(--accent-text); }
+.ug-stage.run { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.ug-stage.ok { background: var(--ok-soft); color: var(--ok); }
+.ug-stage.bad { background: var(--danger-soft); color: var(--danger); }
+.ug-stage.off { background: var(--hover); color: var(--text-3); }
+
+/* ---------- 会话顶部：这个群的升级 ---------- */
+.ug-line { display: inline-flex; gap: 8px; align-items: center; max-width: 100%; padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
+.ug-line:hover { border-color: var(--accent); }
+.ug-line:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.ug-line-ver { min-width: 0; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ug-line .ug-stage { height: 20px; font-size: 11.5px; }
+
+/* ---------- 详情（升级申请页签右侧、会话里点开的弹窗共用） ---------- */
+.ug-detail { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ug-d-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.ug-d-head h3 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: var(--text); }
+.ug-d-no { font-family: var(--mono); font-size: 12px; color: var(--text-3); }
+.ug-kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; margin: 0; }
+.ug-kv > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ug-kv dt { font-size: 12px; color: var(--text-3); }
+.ug-kv dd { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--text); word-break: break-word; white-space: pre-wrap; }
+.ug-kv .span2 { grid-column: 1 / -1; }
+.ug-kv a, .ug-link { color: var(--accent-text); cursor: pointer; text-decoration: none; background: none; border: 0; padding: 0; font: inherit; }
+.ug-kv a:hover, .ug-link:hover { text-decoration: underline; }
+.ug-quote { padding: 8px 12px; border-left: 3px solid color-mix(in srgb, var(--ok) 40%, var(--border)); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--ok-soft) 45%, var(--panel)); font-size: 13px; line-height: 1.7; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.ug-quote small { display: block; margin-bottom: 2px; font-size: 12px; color: var(--text-3); }
+
+.ug-box { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--dt-fill, var(--hover)) 60%, var(--panel)); }
+.ug-box h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.ug-g3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ug-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.ug-acts .tk-btn { height: 34px; padding: 0 14px; }
+.ug-acts .ug-left { margin-right: auto; }
+.ug-reject { display: flex; flex-direction: column; gap: 8px; }
+
+.ug-steps { display: flex; gap: 0; margin: 0; padding: 0; list-style: none; }
+.ug-steps li { position: relative; flex: 1; padding-top: 18px; font-size: 12px; color: var(--text-3); text-align: center; }
+.ug-steps li::before { content: ""; position: absolute; top: 4px; left: 50%; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--border-strong); z-index: 1; }
+.ug-steps li::after { content: ""; position: absolute; top: 8px; left: -50%; width: 100%; height: 2px; background: var(--border); }
+.ug-steps li:first-child::after { display: none; }
+.ug-steps li.done { color: var(--text-2); }
+.ug-steps li.done::before, .ug-steps li.done::after { background: var(--ok); }
+.ug-steps li.now { color: var(--accent-text); font-weight: 600; }
+.ug-steps li.now::before { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ug-steps li.now::after { background: var(--ok); }
+.ug-steps li.bad { color: var(--danger); font-weight: 600; }
+.ug-steps li.bad::before { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+
+.ug-events { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.ug-events li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
+.ug-events time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ug-events b { font-weight: 500; color: var(--text); }
+.ug-sub { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+
+/* ---------- 升级申请页签：左边列表，右边详情 ---------- */
+.ug-page { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start; min-height: 0; }
+.ug-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ug-filter { display: flex; gap: 4px; flex-wrap: wrap; }
+.ug-filter button { height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text-2); font: inherit; font-size: 12.5px; cursor: pointer; }
+.ug-filter button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.ug-filter button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.ug-items { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.ug-item { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, background .15s; }
+.ug-item:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.ug-item.on { border-color: var(--accent); background: var(--accent-soft); }
+.ug-item:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.ug-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ug-item-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; }
+.ug-item-s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-2); }
+.ug-pane { min-width: 0; padding: 18px 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+.ug-empty { padding: 32px 12px; font-size: 13px; color: var(--text-3); text-align: center; }
+
+@media (max-width: 1100px) {
+  .ug-page { grid-template-columns: minmax(0, 1fr); }
+  .ug-g3 { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .ug-kv { grid-template-columns: minmax(0, 1fr); }
+  .ug-events li { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}

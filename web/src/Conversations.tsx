@@ -67,6 +67,11 @@ import { MentionText } from "./Mentions";
 import { fetchGroupTickets, type TicketBrief } from "./tickets/api";
 import TicketDialog, { TicketLine, type TicketDone } from "./tickets/TicketDialog";
 import type { TicketSource } from "./tickets/api";
+import Modal from "./portal/duty/Modal";
+import { useVisibleInterval } from "./visible";
+import UpgradeDialog from "./upgrades/UpgradeDialog";
+import UpgradeDetail, { StageChip } from "./upgrades/UpgradeDetail";
+import { fetchUpgrade, fetchUpgradeAccess, isOpen, listUpgrades, planWindow, refreshUpgrade, type Upgrade, type UpgradeAccess } from "./upgrades/api";
 
 export interface ChatTarget {
   channel: Channel;
@@ -863,6 +868,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [single, setSingle] = useState<SingleChat | null>(null); // 企业微信单聊：对方是谁、经哪个号
   const [groupTickets, setGroupTickets] = useState<TicketBrief[]>([]); // 这个群还没结的工单
   const [ticketAsk, setTicketAsk] = useState<TicketAsk | null>(null);
+  // 提交升级（只对 BI 组）：这个群能不能提、还没走完的升级、正在提的、点开看的
+  const [upgradeAccess, setUpgradeAccess] = useState<UpgradeAccess | null>(null);
+  const [groupUpgrades, setGroupUpgrades] = useState<Upgrade[]>([]);
+  const [upgradeAsk, setUpgradeAsk] = useState<{ target: ChatTarget; messageIds: string[]; editing?: Upgrade } | null>(null);
+  const [upgradeOpen, setUpgradeOpen] = useState<Upgrade | null>(null);
   const [inject, setInject] = useState<{ text: string; key: number } | null>(null); // 放进输入框的文字（回执、回复客户）
   const [cardError, setCardError] = useState<string | null>(null);
   const [cardOpen, setCardOpenState] = useState(loadCardOpen);
@@ -936,6 +946,51 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setGroupTickets([]);
     loadGroupTickets();
   }, [loadGroupTickets]);
+
+  const upgradesFor = useRef<ChatTarget | null>(null);
+  const loadGroupUpgrades = useCallback(() => {
+    upgradesFor.current = target;
+    if (!target) return setGroupUpgrades([]);
+    const t = target;
+    fetchUpgradeAccess(t.channel, t.group_id)
+      .then((a) => {
+        if (upgradesFor.current !== t) return;
+        setUpgradeAccess(a);
+        if (!a.allowed) return setGroupUpgrades([]);
+        return listUpgrades("all", t).then((list) => upgradesFor.current === t && setGroupUpgrades(list.filter(isOpen)));
+      })
+      .catch(() => {});
+  }, [target]);
+
+  useEffect(() => {
+    setUpgradeAccess(null);
+    setGroupUpgrades([]);
+    loadGroupUpgrades();
+  }, [loadGroupUpgrades]);
+  // 升级的进度在 BI运维任务里变，不跟着群消息走：开着这个群时每分钟看一次
+  useVisibleInterval(loadGroupUpgrades, 60_000, active && !!target && !!upgradeAccess?.allowed);
+
+  const openUpgrade = (u: Upgrade) => {
+    setUpgradeOpen(u);
+    fetchUpgrade(u.id)
+      .then(async (full) => {
+        setUpgradeOpen((cur) => (cur?.id === full.id ? full : cur));
+        if (full.status === "approved" && full.change_id && isOpen(full)) {
+          const fresh = await refreshUpgrade(full.id)
+            .then(() => fetchUpgrade(full.id))
+            .catch(() => null);
+          if (fresh) setUpgradeOpen((cur) => (cur?.id === fresh.id ? fresh : cur));
+        }
+      })
+      .catch(() => {});
+  };
+  const upgradeChanged = (u: Upgrade) => {
+    setUpgradeOpen((cur) => (cur?.id === u.id ? { ...u, events: u.events ?? cur.events } : cur));
+    fetchUpgrade(u.id)
+      .then((full) => setUpgradeOpen((cur) => (cur?.id === full.id ? full : cur)))
+      .catch(() => {});
+    loadGroupUpgrades();
+  };
 
   // 打开一个群：显示最新的 50 条
   useEffect(() => {
@@ -1824,6 +1879,15 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 >
                   转工单
                 </button>
+                {upgradeAccess?.allowed && upgradeAccess.group_ok && (
+                  <button
+                    disabled={busy}
+                    title="客户要升级有数BI：带出客户、环境、版本和客户原话，补几项后交给 BI 运维审批排期"
+                    onClick={() => setUpgradeAsk({ target, messageIds: focus ? focusRound.map((m) => m.id) : [] })}
+                  >
+                    提交升级
+                  </button>
+                )}
                 <button
                   disabled={busy || (openCount === 0 && !who.open)}
                   title={
@@ -1886,6 +1950,20 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 )}
               </div>
             </div>
+            {groupUpgrades.length > 0 && (
+              <div className="tk-banner">
+                <span>这个群的升级：</span>
+                {groupUpgrades.map((u) => (
+                  <button key={u.id} className="ug-line" title="打开升级申请" onClick={() => openUpgrade(u)}>
+                    <span className="ug-line-ver">
+                      有数BI {u.current_version || "?"} → {u.target_version || "?"}
+                      {u.plan_start && ["已排期", "执行中"].includes(u.stage) ? ` · ${planWindow(u.plan_start, u.plan_end)}` : ""}
+                    </span>
+                    <StageChip stage={u.stage} label={u.stage === "待审批" ? "待运维审批" : undefined} />
+                  </button>
+                ))}
+              </div>
+            )}
             {groupTickets.length > 0 && (
               <div className="tk-banner">
                 <span>这个群有 {groupTickets.length} 张没结的工单：</span>
@@ -2212,6 +2290,44 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           }}
           onDone={(r) => ticketDone(ticketAsk, r)}
         />
+      )}
+      {upgradeAsk && (
+        <UpgradeDialog
+          channel={upgradeAsk.target.channel}
+          groupId={upgradeAsk.target.group_id}
+          messageIds={upgradeAsk.messageIds}
+          editing={upgradeAsk.editing}
+          onClose={() => setUpgradeAsk(null)}
+          onDone={(u) => {
+            const edited = !!upgradeAsk.editing;
+            setUpgradeAsk(null);
+            if (edited) upgradeChanged(u);
+            else loadGroupUpgrades();
+            notify(
+              edited
+                ? u.status === "pending"
+                  ? "已重新提交给运维"
+                  : "已保存"
+                : `已提交给${u.approver_name ?? "BI 运维"}审批，批了会通知你，进度挂在这个群顶上`,
+            );
+          }}
+        />
+      )}
+      {upgradeOpen && !upgradeAsk && (
+        <Modal title="升级申请" size="2xl" onClose={() => setUpgradeOpen(null)}>
+          <UpgradeDetail
+            u={upgradeOpen}
+            inChat
+            onChanged={upgradeChanged}
+            onEdit={(u) => setUpgradeAsk({ target: { channel: u.channel, group_id: u.group_id }, messageIds: [], editing: u })}
+            onInsertReply={(text) => {
+              setUpgradeOpen(null);
+              setInject({ text, key: Date.now() });
+              notify("给客户的通知已放进输入框，看过按发送就发出");
+            }}
+            notify={notify}
+          />
+        </Modal>
       )}
       {target && cardOpen && (
         <CustomerCard
