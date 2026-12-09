@@ -21,7 +21,7 @@ from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
-                                  look_alike, match_title, match_truncated, row_time,
+                                  look_alike, match_title, match_truncated, near_miss, row_time,
                                   group_row, mention_names, message_text, normalize, quote_target, recent_seen,
                                   remark_title, separator_time)
 from wecom_agent.mention import Mention
@@ -52,6 +52,9 @@ PASTE_SETTLE = 0.05  # 往剪贴板放好内容后稍等再粘贴，让系统里
 # 粘贴进不了输入框
 SINGLE_SETTLE_MAX = 6.0
 REMARK_SETTLE_MAX = 3.0  # 按备注点开群后，最多等聊天记录加载多少秒再识字核对最近的聊天
+# 按备注点开群后，最新一屏没看到工作台记的最近聊天时，最多一共看几屏（最新一屏 + 往上翻）。
+# 真机 12-09 海澜集团（客服电脑2）：最近一条长消息刚好在可视区上面，屏上只有图片和「收到」，三次都没对上、没发
+REMARK_PAGES = 4
 RESULTS_STABLE = 0.5  # 搜索结果识字后，至少要这么久没有再变化才去点
 RESULTS_CHANGES = 3  # 识字期间搜索结果变了就重认；连着变这么多次就不点（不停有新消息进来）
 AT_POPUP_WAIT = 0.8  # 打 @ 后最多等成员列表弹出多少秒
@@ -1539,8 +1542,8 @@ class WeComDriver:
             line, remark = self._remark
             hits, self._truncated_hit = [line], False
             self._aliases[name] = remark
-            if look_alike(remark, name):
-                self._notes.append(f"搜群名只搜到一个群，群名识字认成了「{remark}」（只差 I、l、1 这类长得像的字），"
+            if look_alike(remark, name) or near_miss(remark, name):
+                self._notes.append(f"搜群名只搜到一个群，群名识字认成了「{remark}」（{self._why_differs(name, remark)}），"
                                    "点开后核对最近的聊天")
             else:
                 self._notes.append(f"搜群名只搜到显示为「{remark}」的群（这个号给群设的备注），点开后核对最近的聊天")
@@ -1604,26 +1607,61 @@ class WeComDriver:
         frame = self._grab(box)[0]
         lines = ["".join(ln.text for ln in row) for row in _visual_rows(self._chat_lines(box, frame))]
         seen = recent_seen(lines, self._recent)
+        pages = 1
+        if not seen:
+            # 最新一屏没看到（最近的长消息可能刚好被图片、短消息顶到上面去了）：往上翻几屏再找，之后滚回最新消息
+            shot = save_screen("remark")
+            log.info("「%s」按「%s」点开后最新一屏认出 %d 行字，没对上工作台记的最近 %d 条（截图 %s），往上翻几屏再找",
+                     name, remark, len(lines), len(self._recent), shot)
+            seen, pages = self._remark_seen_up(rect, box, name)
         self._mark("核对最近的聊天")
         if seen:
-            log.info("「%s」搜索结果显示为「%s」（%s）：聊天里对上了工作台记的最近 %d 条里的 %d 条，当它是这个群",
-                     name, remark, self._why_differs(name, remark), len(self._recent), seen)
+            log.info("「%s」搜索结果显示为「%s」（%s）：聊天里对上了工作台记的最近 %d 条里的 %d 条%s，当它是这个群",
+                     name, remark, self._why_differs(name, remark), len(self._recent), seen,
+                     f"（看了 {pages} 屏）" if pages > 1 else "")
             return
         shot = save_screen("remark")
-        log.warning("「%s」按搜索结果里的「%s」点开后，聊天区认出 %d 行字，和工作台记的最近 %d 条都对不上（截图 %s）",
-                    name, remark, len(lines), len(self._recent), shot)
+        log.warning("「%s」按搜索结果里的「%s」点开后，看了 %d 屏，和工作台记的最近 %d 条都对不上；各屏：%s（截图 %s）",
+                    name, remark, pages, len(self._recent), "；".join(self._pages_seen), shot)
         raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{remark}」的群（{self._why_differs(name, remark)}），"
-                            "点开后聊天里看到的和工作台记的这个群最近的聊天对不上，怕发错群，未发送")
+                            f"点开后往上看了 {pages} 屏聊天，和工作台记的这个群最近的聊天都对不上，怕发错群，未发送")
+
+    def _remark_seen_up(self, rect: Rect, box, name: str) -> tuple[int, int]:
+        """按备注点开的群：从最新一屏往上翻（最多 REMARK_PAGES 屏），找工作台记的最近几条聊天。
+        返回 (对上了几条, 看了几屏)。不管找没找到，都滚回最新消息（后面引用、发送要从最新处开始）。"""
+        seen = 0
+
+        def locate(frame):
+            nonlocal seen
+            ocr = self._chat_lines(box, frame)
+            self._recall_seen = ocr  # 给 _find_up 记每屏从哪条到哪条
+            seen = recent_seen(["".join(ln.text for ln in row) for row in _visual_rows(ocr)], self._recent)
+            return (0, 0) if seen else None
+
+        area = [((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), ((box[0] + box[2]) // 2, box[1] + 10)]
+        chat = (name, bool(self._single))
+        try:
+            self._find_up(box, locate, lambda: self._ensure_front(rect, area), chat=chat, pages=REMARK_PAGES)
+        finally:
+            went = self._left_up.get(chat, 0)
+            if went:
+                self._wheel(-(went + 5))
+                time.sleep(0.1)
+                self._left_up[chat] = 0
+        # 找到的那屏 _find_up 不记进 _pages_seen（找到就返回了）
+        return seen, len(self._pages_seen) + (1 if seen else 0) or 1
 
     @staticmethod
     def _why_differs(name: str, remark: str) -> str:
         if look_alike(remark, name):
             return "群名只差 I、l、1 这类长得像的字，多半是识字认错了"
+        if near_miss(remark, name):
+            return "群名只差一两个字，多半是识字认错了"
         return "多半是这个号给群设了备注"
 
     @staticmethod
     def _shown_as(name: str, remark: str) -> str:
-        if look_alike(remark, name):
+        if look_alike(remark, name) or near_miss(remark, name):
             return f"搜索结果里群名识字认成了「{remark}」"
         return f"这个号给它设的备注「{remark}」"
 
@@ -1801,7 +1839,7 @@ class WeComDriver:
                 log.info("撤回用时%s", timing)
 
     def _find_up(self, box, locate, before_page=None, shot=None, chat=None, sent_at: datetime | None = None,
-                 image: bool = False):
+                 image: bool = False, pages: int | None = None):
         """从最新消息往上一屏一屏地找。每屏等画面停稳再认（企业微信滚动有动画，没停稳就点会点到别的消息）。
 
         每次翻 page_notches 格，比聊天区矮、相邻两屏有重叠，不会有消息夹在两屏之间看不到。
@@ -1809,10 +1847,11 @@ class WeComDriver:
         chat：(群名, 是不是单聊)，记下这次往上翻了多少格，下次在这个聊天里找时往下滚够就行。
         sent_at：要找的消息是什么时候发的（本机时间）；某屏看到更早的时间分隔线就不再往上翻。
         image：找的是图片（以图找图，不识字）；这时为了看时间分隔线，只认聊天区正中那一竖条的字。
+        pages：最多看几屏，不给按 config.ini 的 find_pages（核对按备注点开的群时只看几屏）。
         返回 (位置, 那一屏的截图)；没找到返回 (None, 最后一屏)；画面一直在动返回 (None, None)。
         """
         step = max(1, int(getattr(self.cfg, "page_notches", 3) or 3))
-        pages = self._find_pages()
+        pages = pages or self._find_pages()
         if before_page:
             before_page()  # 滚轮之前先确认鼠标下面是企业微信，免得滚到盖在上面的别的程序
         self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)

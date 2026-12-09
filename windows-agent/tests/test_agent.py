@@ -4,7 +4,7 @@ import pytest
 
 from wecom_agent import config as config_mod
 from wecom_agent.config import AgentConfig
-from wecom_agent.matching import find_title, match_title, recent_seen, remark_title
+from wecom_agent.matching import find_title, match_title, near_miss, recent_seen, remark_title
 from wecom_agent.runner import RecallResult, Runner, SendResult
 from wecom_agent.server import Attachment, ServerError, ServerRejected, Task
 
@@ -809,3 +809,13 @@ def test_recent_seen_tolerates_wrapping_and_misread_ends():
     assert recent_seen(["好的谢谢", "收到"], recent) == 0
     assert recent_seen([], recent) == 0
 
+
+
+def test_near_miss_one_or_two_chars_misread():
+    # 真机 12-09：「海澜集团」认成「海润集团」是识字认错，不是设了备注
+    assert near_miss("海润集团-网易-BD-支持", "海澜集团-网易-BD-支持")
+    assert near_miss("海润集困-网易-BD-支持", "海澜集团-网易-BD-支持")
+    assert not near_miss("海润集困-网异-BD-支持", "海澜集团-网易-BD-支持")  # 差三个字：不算
+    assert not near_miss("自助分析", "长安汽车-网易-BD-支持")  # 备注：长度都不一样
+    assert not near_miss("海澜集团-网易-BD-支持", "海澜集团-网易-BD-支持")
+    assert not near_miss("测试2群", "测试1群")  # 太短的名字差一个字就是另一个群，不往识字认错上说
