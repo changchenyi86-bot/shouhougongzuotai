@@ -294,6 +294,9 @@ def find_text_block(lines, content: str, *, reach_right: float | None = None, fo
 
     reach_right：只认最右边伸到这个横坐标以右的块（自己发的消息靠右，长消息会占满宽度）。
     fold：比对前两边都再这样处理一下（如 drop_at_alias）。
+
+    从每一行起往下拼，取最像的那块（一样像取行少的）。真机 12-09 三花、嗨学网：长消息下面紧挨着下一条的
+    发送人名字，拼上名字相似度还过 0.8，原来取「最下面」的块就把名字也框了进去，右键落在名字上、弹出的不是消息菜单。
     """
     fold = fold or (lambda text: text)
     target = fold(message_text(content))
@@ -303,6 +306,7 @@ def find_text_block(lines, content: str, *, reach_right: float | None = None, fo
     candidates = []
     for start in range(len(rows)):
         block: list = []
+        best: tuple[float, tuple] | None = None
         for row in rows[start:]:
             if block:
                 previous = block[-1]
@@ -313,14 +317,25 @@ def find_text_block(lines, content: str, *, reach_right: float | None = None, fo
             block.append(row)
             items = [item for r in block for item in r]
             text = fold(message_text("".join(item.text for item in items)))
-            if (text == target if len(target) <= 3 else SequenceMatcher(None, text, target).ratio() >= 0.8):
+            score = float(text == target) if len(target) <= 3 else SequenceMatcher(None, text, target).ratio()
+            if score >= (1.0 if len(target) <= 3 else 0.8):
                 box = (min(x.x0 for x in items), min(x.y0 for x in items),
                        max(x.x1 for x in items), max(x.y1 for x in items))
-                if reach_right is None or box[2] >= reach_right:
-                    candidates.append(box)
+                if (reach_right is None or box[2] >= reach_right) and (best is None or score > best[0]):
+                    best = (score, box)
             if len(text) > 1.5 * len(target) + 10:
                 break  # 已经比要找的长很多了，再往下拼只会更不像
+        if best:
+            candidates.append(best[1])
     return max(candidates, key=lambda box: (box[3], box[1])) if candidates else None
+
+
+_MENTION_NAME = re.compile(r"[@＠]([^\s@＠]+)")
+
+
+def mention_names(text: str) -> list[str]:
+    """原话里 @ 了哪些名字（不带 @，长的在前）。企业微信 @ 完会自动在名字后面加一个空格，存档原话里也有。"""
+    return sorted({m.group(1) for m in _MENTION_NAME.finditer(text or "")}, key=len, reverse=True)
 
 
 QUOTE_HEAD = 60  # 找要引用的长消息时只比开头这么多字（太长的消息一屏放不下）

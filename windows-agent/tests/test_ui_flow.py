@@ -2262,6 +2262,16 @@ def test_quote_right_click_avoids_at_name(chat):
     assert chat.quote_sent and chat.quote_sent[0][2] == said
 
 
+def test_quote_right_click_avoids_at_name_without_space(chat):
+    # 真机 12-09 三花、嗨学网：识字没认出 @名字后面的空格，整行都当成名字躲开、点了框的正中，又落在名字上
+    said = "@BI-小易-紧急热线0571-22930369 这个是什么问题?"
+    chat.messages[G2] = [{"kind": "文字", "value": said, "shown": said.replace(" ", ""), "own": False,
+                          "sender": "三花-李江蔚", "wide": True}]
+    chat.at_names_dead = chat.esc_hides = True
+    r = chat.driver.send(G2, "这个是导出超时了，我们看一下", quote=quote_of(said, sender="三花-李江蔚"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+
+
 def test_quote_no_menu_does_not_press_esc(chat):
     # 右键后什么都没弹出来：不按 Esc（按了企业微信会缩进托盘），改成在开头写明引用的话照常发出
     said = "@BI-小易-紧急热线0571-22930369"
@@ -2293,6 +2303,23 @@ def test_click_spot_skips_mentions():
     assert click_spot([tail], box)[0] < 100 + 200 * 9 / 15  # 「麻烦看下」那段
     assert click_spot([OcrLine("@张三", 100, 40, 160, 60)], box) == (500, 50)  # 整条都是 @：点框的正中
     assert click_spot([line], (600, 0, 900, 100)) == (750, 50)  # 框外的字不算
+
+
+def test_click_spot_when_space_after_mention_not_read():
+    # 真机 12-09 三花、嗨学网：识字没认出 @名字后面的空格，整行都被当成名字躲开了
+    from wecom_agent.ui import click_spot
+
+    box = (0, 0, 1000, 100)
+    name = "BI-小易-紧急热线0571-22930369"
+    line = OcrLine(f"@{name}这个是什么问题?", 100, 40, 500, 60)
+    assert click_spot([line], box) == (500, 50)  # 不知道名字：整行都躲，只能点框的正中
+    x, _ = click_spot([line], box, [name])
+    assert x > 100 + 400 * 30 / 46  # 知道名字：落在「这个是什么问题?」上
+    alias = OcrLine(f"@{name}({name})帮忙看下", 100, 40, 700, 60)
+    total = 2 * len(name) + 3 + 8
+    assert click_spot([alias], box, [name])[0] > 100 + 600 * (total - 8) / total  # 括号里的别名也躲开
+    other = OcrLine("@网易-唐伊杰老师帮忙看下", 100, 40, 400, 60)
+    assert click_spot([other], box, [name]) == (500, 50)  # 不是原话里 @ 的名字：照旧整段都躲
 
 
 @pytest.mark.parametrize("bar", ["设备ID：706，麻..", "设备ID：706，麻…", "这台设备为什么一直连不上"])
