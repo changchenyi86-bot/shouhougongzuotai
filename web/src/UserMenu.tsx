@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { changePassword, logout, ROLE_LABEL, setMyStatus, type Staff, type StaffStatus } from "./api";
+import { clearAllDrafts } from "./draft";
 import { AlertMenuItems } from "./NewMessageAlerts";
 
 const STATUS: { key: StaffStatus; label: string; hint: string }[] = [
@@ -48,6 +49,7 @@ export default function UserMenu({ me, canChangePassword, onChange, onLogout, no
 
   const quit = async () => {
     setOpen(false);
+    clearAllDrafts(); // 同一台电脑换人登录时看不到上一个人没发的草稿
     try {
       await logout();
     } finally {

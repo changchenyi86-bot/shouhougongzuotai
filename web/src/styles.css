@@ -621,6 +621,7 @@ input.group-search {
 .g-top time { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .g-bottom { display: flex; gap: 6px; align-items: center; margin-top: 5px; font-size: 12.5px; color: var(--text-2); }
 .g-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-preview .g-draft { color: var(--danger); font-weight: 500; }
 .g-badge {
   flex: none;
   min-width: 18px;
