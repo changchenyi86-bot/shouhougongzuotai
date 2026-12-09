@@ -338,6 +338,23 @@ def test_recall_matching_text_blocks():
     assert find_text_block([OcrLine("@张三你好", 1, 1, 20, 20)], "@张三 你好")
 
 
+def test_text_block_leaves_out_next_sender_name():
+    # 真机 12-09 三花：消息下面紧挨着下一条的发送人名字，拼上也过 0.8，原来框进了名字、右键落在名字上
+    from wecom_agent.matching import find_text_block, mention_names
+    from wecom_agent.ui import OcrLine
+
+    content = "@BI-小易-紧急热线0571-22930369 帮忙看下这个数据集为什么一直刷新不出来"
+    lines = [OcrLine("三花-王五", 903, 590, 1060, 618),
+             OcrLine("@BI-小易-紧急热线0571-22930369帮忙看下这个数据集为什么一直刷新不出来", 903, 628, 2162, 668),
+             OcrLine("三花-李江蔚", 903, 708, 1080, 738)]
+    assert find_text_block(lines, content) == (903, 628, 2162, 668)
+    # 一样的话出现两次时还取下面那条
+    lower = [OcrLine(ln.text, ln.x0, ln.y0 + 300, ln.x1, ln.y1 + 300) for ln in lines]
+    assert find_text_block(lines + lower, content) == (903, 928, 2162, 968)
+    assert mention_names("@张三 @张三丰 你好 @张三") == ["张三丰", "张三"]
+    assert mention_names("没有@") == []
+
+
 def test_at_alias_folded_for_matching():
     # 企业微信把 @群主 显示成「@名字(名字)」，存档原话没有括号：不去括号相似度只有 0.7 左右，认不出
     from wecom_agent.matching import drop_at_alias, find_text_block, message_text, quote_target
@@ -350,7 +367,8 @@ def test_at_alias_folded_for_matching():
              OcrLine("事", 10, 148, 30, 168)]
     target = quote_target(content)
     assert find_text_block(lines, target) is None
-    assert find_text_block(lines, target, fold=drop_at_alias) == (10, 100, 700, 168)
+    # 长消息只比开头 60 个字：框到开头那几行（最像），不再往下拼
+    assert find_text_block(lines, target, fold=drop_at_alias) == (10, 100, 700, 144)
     assert drop_at_alias(message_text("@张三(张三) 你好(测试)")) == "@张三你好(测试)"
     assert drop_at_alias(message_text("你好(测试)")) == "你好(测试)"  # 不是跟在 @名字 后面的括号不动
 

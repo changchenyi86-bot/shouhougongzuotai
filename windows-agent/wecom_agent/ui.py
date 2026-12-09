@@ -22,8 +22,8 @@ from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
                                   look_alike, match_title, match_truncated, row_time,
-                                  group_row, message_text, normalize, quote_target, recent_seen, remark_title,
-                                  separator_time)
+                                  group_row, mention_names, message_text, normalize, quote_target, recent_seen,
+                                  remark_title, separator_time)
 from wecom_agent.mention import Mention
 from wecom_agent.runner import RecallResult, SendResult
 
@@ -237,11 +237,33 @@ def _char_width(ch: str) -> int:
     return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
 
 
-def click_spot(lines: list["OcrLine"], box: tuple[int, int, int, int]) -> tuple[int, int]:
+def _mention_spans(text: str, names: list[str]):
+    """一行识字结果里的「@名字」各占哪几个字。names：原话里 @ 的名字（matching.mention_names）。
+
+    一般「@」到下一个空格就是名字。真机 12-09 三花、嗨学网：识字没认出名字后面的空格，
+    「@BI-小易-紧急热线0571-22930369这个…」整行都被当成名字躲开，一个能点的字都不剩。
+    知道原话里 @ 的是谁时，只躲名字那么长（后面紧跟「(别名)」也算上）。
+    """
+    for m in _MENTION_RUN.finditer(text):
+        end, run = m.end(), text[m.start() + 1:m.end()]
+        for name in names:
+            if len(name) < len(run) and SequenceMatcher(None, normalize(run[:len(name)]), normalize(name)).ratio() >= 0.8:
+                end = m.start() + 1 + len(name)
+                alias = _AT_ALIAS_TAIL.match(text, end)
+                end = alias.end() if alias else end
+                break
+        yield m.start(), end
+
+
+_AT_ALIAS_TAIL = re.compile(r"[(（][^()（）]{1,40}[)）]")
+
+
+def click_spot(lines: list["OcrLine"], box: tuple[int, int, int, int], names: list[str] | None = None) -> tuple[int, int]:
     """右键点一条消息时点哪里：框里不带「@名字」的最长一段字的中间。
 
     真机 12-04：消息以「@BI-小易-紧急热线… 这个是什么问题?」开头，框的正中落在蓝色的 @ 名字上，
     右键不弹菜单。按字宽（汉字算两个）估每个字的位置；整条都是 @ 名字（或认不出字）时还点框的正中。
+    names：原话里 @ 了谁，识字漏了名字后面的空格时靠它只躲名字本身。
     """
     best: tuple[int, tuple[int, int]] | None = None
     for ln in lines:
@@ -252,8 +274,8 @@ def click_spot(lines: list["OcrLine"], box: tuple[int, int, int, int]) -> tuple[
         widths = [_char_width(ch) for ch in text]
         total = sum(widths)
         masked = [False] * len(text)
-        for m in _MENTION_RUN.finditer(text):
-            masked[m.start():m.end()] = [True] * (m.end() - m.start())
+        for a, b in _mention_spans(text, names or []):
+            masked[a:b] = [True] * (b - a)
         i = 0
         while i < len(text):
             if masked[i] or text[i].isspace():
@@ -1632,7 +1654,8 @@ class WeComDriver:
                 if not location:
                     raise UIError("聊天记录在动（可能来了新消息），没找准要撤回的消息，未撤回")
                 # 避开消息里的「@名字」：右键点在上面不弹菜单
-                x, y = click_spot(self._recall_seen if kind != "图片" else [], location)
+                x, y = click_spot(self._recall_seen if kind != "图片" else [], location,
+                                  mention_names(value) if kind == "文字" else None)
                 self._ensure_front(rect, [(x, y)])  # 右键之前确认这里露出来的是企业微信
                 before = self._popups()
                 self.gui.rightClick(x, y)
@@ -2031,7 +2054,8 @@ class WeComDriver:
         if not location:
             return "聊天记录在动（可能来了新消息），这次没找准原消息"
         # 避开消息里的「@名字」：右键点在上面不弹菜单（真机 12-04 广州公交群连着 6 次引用失败）
-        x, y = click_spot(self._recall_seen if kind != "image" else [], location)
+        x, y = click_spot(self._recall_seen if kind != "image" else [], location,
+                          mention_names(value) if kind == "text" else None)
         self._ensure_front(rect, [(x, y)])  # 右键前确认那条消息上面没盖着别的程序的窗口
         before = self._popups()
         self.gui.rightClick(x, y)
