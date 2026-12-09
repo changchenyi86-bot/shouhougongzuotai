@@ -91,6 +91,8 @@ const LINKS: Record<string, CustomerCard["link"]> = {
   wrOgQ1cDEMO7Fk3a: { customer: null, source: "bind", candidates: ["示例银行", "示例证券"], updated_by: null },
   "single:zt-ops:wmDEMOp3Lm0000000000000000000000": { customer: "示例证券", source: "groups", candidates: [], updated_by: null },
 };
+/** 客户档案（演示的升级申请用） */
+export const profileOf = (name: string | null) => PROFILES.find((p) => p.name === name) ?? null;
 /** 群对应的客户（演示的升级申请用） */
 export const linkedCustomer = (groupId: string) => LINKS[groupId]?.customer ?? null;
 const CONTACTS: Record<string, CustomerCard["contact"]> = {

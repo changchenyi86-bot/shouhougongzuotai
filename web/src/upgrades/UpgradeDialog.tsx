@@ -5,7 +5,7 @@ import type { Channel } from "../api";
 import Modal from "../portal/duty/Modal";
 import { envLabel, listCustomers, normProduct, type InstanceSummary, type ProductSummary } from "../portal/customers/api";
 import { fmtDateTime } from "../portal/api";
-import { RISK_LABELS } from "../portal/changes/api";
+import { RISK_LABELS, fetchSchedule, versionText, type Inventory } from "../portal/changes/api";
 import {
   STANDARD_PLAN,
   createUpgrade,
@@ -33,8 +33,38 @@ function candidatesOf(details: ProductSummary[]): Candidate[] {
   return [...found.values()];
 }
 
-/** 环境里已确认的版本；没确认的不填，让技术支持自己写 */
+/** 环境里已确认的版本 */
 const confirmedVersion = (c?: Candidate) => (c?.bi_version?.status === "confirmed" && c.bi_version.version ? c.bi_version.version : "");
+
+/** 当前版本的出处：客户资料里登记的环境大多没确认版本，再看版本台账（BI运维任务做完的记录），最后看客户档案 */
+type Known = { environment: string; version: string; note: string; date: string };
+const BOARD_ENV: Record<string, string> = { 生产: "生产环境", 测试: "测试环境", 灾备: "灾备环境", 未标注: "" };
+const BASIS_TEXT: Record<string, string> = { 已完成记录: "升级完成", 完成待核实: "升级完成，版本待核实", 变更前登记: "升级前登记的版本" };
+
+function knownVersions(name: string, ids: Set<number>, inventory: Inventory[], profile: { environment: string; version: string }[]): Known[] {
+  const out: Known[] = [];
+  for (const i of inventory) {
+    const env = BOARD_ENV[i.environment];
+    const version = versionText(i.version);
+    if (env === undefined || version === "待核实") continue;
+    if (i.customer !== name && !ids.has(i.evidence?.customer_id)) continue;
+    const date = i.date?.slice(0, 10) ?? "";
+    out.push({ environment: env, version, date, note: `版本台账：${i.rawName}${date ? ` ${date.slice(5)}` : ""} ${BASIS_TEXT[i.basis] ?? i.basis}` });
+  }
+  out.sort((a, b) => b.date.localeCompare(a.date));
+  for (const p of profile) out.push({ environment: p.environment, version: p.version, date: "", note: "客户档案：售后系统登记的，没核实过" });
+  return out;
+}
+
+/** 这个环境用哪条：台账里标了这个环境的 > 台账里没标环境的（只给生产）> 客户档案 */
+function pickVersion(known: Known[], env: string): Known | undefined {
+  const board = known.filter((k) => k.date);
+  return (
+    board.find((k) => k.environment === env) ??
+    (env === "生产环境" ? board.find((k) => !k.environment) : undefined) ??
+    known.find((k) => !k.date && k.environment === env)
+  );
+}
 
 function emptyForm(channel: Channel, groupId: string): UpgradeForm {
   return {
@@ -96,7 +126,7 @@ const formOf = (u: Upgrade): UpgradeForm => ({
 function check(f: UpgradeForm): string {
   if (!f.customer_name.trim()) return "请填写客户";
   if (!ENVIRONMENTS.includes(f.environment)) return "请选择生产、测试或灾备环境";
-  if (!f.current_version.trim()) return "请填写当前版本（客户资料里没有已确认的版本，要问一下运维或客户）";
+  if (!f.current_version.trim()) return "请填写当前版本（客户资料和版本台账里都没查到，要问一下运维或客户）";
   if (!f.target_version.trim()) return "请填写要升到哪个版本";
   if (!f.detail.trim()) return "请写一句为什么升、改什么";
   if (!f.execute_steps.trim() || !f.rollback_condition.trim() || !f.rollback_plan.trim() || !f.verify_method.trim())
@@ -126,6 +156,7 @@ export default function UpgradeDialog({
   const [prefill, setPrefill] = useState<UpgradePrefill | null>(null);
   const [loading, setLoading] = useState(!editing);
   const [details, setDetails] = useState<ProductSummary[]>([]);
+  const [inventory, setInventory] = useState<Inventory[]>([]);
   const [envError, setEnvError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -169,6 +200,17 @@ export default function UpgradeDialog({
     };
   }, [channel, groupId, messageIds, editing]);
 
+  // 版本台账（排期与版本看板）：客户资料里没确认版本时从这里找
+  useEffect(() => {
+    let gone = false;
+    fetchSchedule()
+      .then((d) => !gone && setInventory(d.inventory ?? []))
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, []);
+
   // 选了客户就读这家客户的有数BI环境（旧系统客户资料）
   useEffect(() => {
     let gone = false;
@@ -204,29 +246,37 @@ export default function UpgradeDialog({
     patch({ environment: envTypes.length === 1 ? envTypes[0] : envTypes.includes("生产环境") ? "生产环境" : envTypes[0] }, false);
   }, [envTypes, form.environment]);
 
-  // 具体环境：只有一套就选上，并带出已确认的版本
+  // 具体环境：只有一套就选上
   useEffect(() => {
     const c = selected || (candidates.length === 1 ? candidates[0] : undefined);
     if (!c) {
       if (form.environment_instance_id && !selected && all.length) patch({ environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" }, false);
       return;
     }
-    const ver = confirmedVersion(c);
     if (form.environment_instance_id !== c.id || form.customer_id !== c.customer_id)
-      patch(
-        {
-          environment_instance_id: c.id,
-          customer_env_id: c.customer_env_id,
-          customer_id: c.customer_id,
-          environment_name: c.name,
-          business_line: c.business_line || "",
-          current_version: touched.current.has("current_version") || (editing && form.current_version) ? form.current_version : ver,
-        },
-        false,
-      );
+      patch({ environment_instance_id: c.id, customer_env_id: c.customer_env_id, customer_id: c.customer_id, environment_name: c.name, business_line: c.business_line || "" }, false);
   }, [selected, candidates, all.length]);
 
-  const verNote = selected?.bi_version;
+  // 当前版本：环境里已确认的 > 版本台账 > 客户档案；技术支持改过的不再动
+  const known = useMemo(() => {
+    const name = form.customer_name.trim();
+    if (!name) return [];
+    const ids = new Set(details.map((d) => d.customer_id).filter((id) => id > 0));
+    return knownVersions(name, ids, inventory, prefill?.customer === name ? (prefill.profile_versions ?? []) : []);
+  }, [form.customer_name, details, inventory, prefill]);
+  const instance = selected || (candidates.length === 1 ? candidates[0] : undefined);
+  const confirmed = confirmedVersion(instance);
+  const fallback = confirmed || !form.environment ? undefined : pickVersion(known, form.environment);
+  const autoVersion = confirmed || fallback?.version || "";
+  useEffect(() => {
+    if (touched.current.has("current_version") || (editing && form.current_version)) return;
+    if (form.current_version !== autoVersion) patch({ current_version: autoVersion }, false);
+  }, [autoVersion]);
+
+  const verNote = instance?.bi_version;
+  const others = [...new Set(known.filter((k) => k.environment && k.environment !== form.environment).map((k) => k.environment))].map(
+    (env) => pickVersion(known, env)!,
+  );
   const planned = verNote?.planned_version;
 
   const submit = async () => {
@@ -346,13 +396,25 @@ export default function UpgradeDialog({
                 type="text"
                 value={form.current_version}
                 className={form.current_version && !touched.current.has("current_version") ? "ug-auto" : ""}
-                placeholder={selected ? "客户资料里版本待核实，请填写" : ""}
+                placeholder={form.environment ? "没查到版本记录，问一下运维或客户" : "先选环境类型"}
                 onChange={(e) => patch({ current_version: e.target.value })}
               />
-              {verNote?.status === "confirmed" && verNote.version && (
+              {confirmed && verNote && form.current_version === confirmed ? (
                 <small className="ug-hint">
                   客户资料：{verNote.basis || "已确认版本"}
                   {verNote.source_at ? ` · ${fmtDateTime(verNote.source_at).slice(0, 10)}` : ""}
+                </small>
+              ) : fallback && form.current_version === fallback.version ? (
+                <small className="ug-hint">
+                  {fallback.note}
+                  {fallback.date && !fallback.environment ? "（台账里没标环境，按生产带出）" : ""}
+                </small>
+              ) : null}
+              {!confirmed && !fallback && others.length > 0 && (
+                <small className="ug-hint">
+                  {form.environment ? `${form.environment}没查到版本记录；其他环境：` : "查到的版本："}
+                  {others.map((k) => `${k.environment} ${k.version}`).join("、")}
+                  {form.environment ? "" : "，选好环境就带出"}
                 </small>
               )}
             </label>

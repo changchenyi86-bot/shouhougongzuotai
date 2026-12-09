@@ -89,6 +89,8 @@ export interface UpgradePrefill {
   source_message_ids: string[];
   ops_owner: string | null;
   approver: { id: string; name: string } | null;
+  /** 客户档案（售后系统任务表）登记的有数BI 各环境版本，没核实过 */
+  profile_versions?: { environment: string; version: string }[];
   alerts: string[];
   ai: {
     target_version: string;
