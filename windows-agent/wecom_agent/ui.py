@@ -107,6 +107,9 @@ SEPARATOR_SPAN = (0.2, 0.65)  # 时间分隔线在聊天区正中：中点要落
 # 找图片时不识字；为了认出时间分隔线，没找到的那屏只认这一竖条（比整屏快）。碰到竖条左右边的字不算：那是气泡里被截断的话
 SEPARATOR_STRIP = (0.1, 0.75)
 SPOT_MARGIN = 24  # 右键前复查：要点的那条消息上下左右各多看这么多像素，这一块没变就照常点
+# 聊天区右边的群成员栏：分界线只在识字范围右半边找；线右边至少这么多列纯底色才算（真机 12-09：客服电脑1 22 列、客服电脑2 11 列）
+PANEL_FROM = 0.5
+PANEL_GAP = 6
 
 
 def _now() -> datetime:
@@ -864,6 +867,37 @@ def image_widths(limit: int, peak: int | None = None, step: float = IMAGE_STEP) 
     return out
 
 
+def panel_left(frame) -> int | None:
+    """聊天区（frame 是识字范围的截图）右边群成员栏的分界线在第几列（相对截图左边）；没认出返回 None。
+
+    真机 12-09（两台、9 个群一样）：聊天区和成员栏底色一样（245,247,250），中间只隔一条 1~2 像素宽的灰线
+    （229,232,234），从群名下面那行一直到窗口底；线右边先是十几到二十几列纯底色，再是成员头像和名字。
+    识字范围原来一直伸到窗口右边：自己发的消息靠右，和成员栏里同一高度的「网易数帆 >」被拼成一行，
+    右键落到了两者中间的空白处。认法：右半边里找一到三列「从上到下几乎都是同一个、比右边暗 8 以上的灰」，
+    右边紧跟 PANEL_GAP 列从上到下纯底色。滚动条那几列颜色随滑块变，不会被当成线。
+    """
+    try:
+        import numpy as np
+
+        gray = np.asarray(frame.convert("L"), dtype=np.int16)[::2]  # 隔一行取一行，够用也快
+    except Exception:  # noqa: BLE001  测试里的假截图等：当没有成员栏
+        return None
+    if gray.ndim != 2 or gray.shape[0] < 20 or gray.shape[1] < 100:
+        return None
+    start = int(gray.shape[1] * PANEL_FROM)
+    part = gray[:, start:]
+    med = np.median(part, axis=0)
+    steady = (np.abs(part - med) <= 3).mean(axis=0)
+    for i in range(1, len(med) - PANEL_GAP - 3):
+        for width in (1, 2, 3):
+            line, after = slice(i, i + width), slice(i + width, i + width + PANEL_GAP)
+            if ((steady[line] >= 0.9).all() and (med[line] <= med[i + width] - 8).all()
+                    and (steady[after] >= 0.93).all() and np.ptp(med[after]) <= 2
+                    and (med[i - 1] >= med[i] + 8 or steady[i - 1] < 0.9)):
+                return start + i
+    return None
+
+
 def spot_still(box, a, b, location) -> bool:
     """box 这块的两张截图里，要点的那条消息（屏幕坐标 location）连同上下左右 SPOT_MARGIN 像素是不是一模一样。
     往上挤了一条、往下滚了一点，这一块都会变；只有别处变了才算这条没动。"""
@@ -1568,7 +1602,7 @@ class WeComDriver:
         if not self._wait_still(box, REMARK_SETTLE_MAX):
             log.info("按备注点开群后 %.0f 秒聊天区还在变，照常识字核对", REMARK_SETTLE_MAX)
         frame = self._grab(box)[0]
-        lines = ["".join(ln.text for ln in row) for row in _visual_rows(self.ocr.read(box, image=frame))]
+        lines = ["".join(ln.text for ln in row) for row in _visual_rows(self._chat_lines(box, frame))]
         seen = recent_seen(lines, self._recent)
         self._mark("核对最近的聊天")
         if seen:
@@ -1926,10 +1960,18 @@ class WeComDriver:
         for _ in range(abs(notches)):
             self.gui.scroll(WHEEL_NOTCH if notches > 0 else -WHEEL_NOTCH)
 
+    def _chat_lines(self, box, frame) -> list[OcrLine]:
+        """识字聊天区找消息。右边有群成员栏时只认分界线左边：成员栏里的名字不是聊天内容，
+        和靠右的自己的消息在同一高度时会被拼成一行（真机 12-09）。"""
+        right = panel_left(frame)
+        if right is None:
+            return self.ocr.read(box, image=frame)
+        return self.ocr.read((box[0], box[1], box[0] + right, box[3]), image=frame.crop((0, 0, right, frame.size[1])))
+
     def _locate_recall(self, box, frame, kind, value):
         if kind == "图片":
             return self._locate_image(box, frame, value)
-        lines = self.ocr.read(box, image=frame)
+        lines = self._chat_lines(box, frame)
         self._recall_seen = lines
         width = box[2] - box[0]
         own = [ln for ln in lines if ln.x0 >= box[0] + OWN_LEFT * width]
@@ -2031,6 +2073,11 @@ class WeComDriver:
             return "这类消息发送电脑认不出来"
         if not value:
             return "图片没下载下来，认不出是哪张" if kind == "image" else "原消息没有内容可以比对"
+        if kind == "text" and quote.from_self:
+            # 真机 12-03~12-09 客服电脑1 引用这个号自己发的文字 6 次：菜单、右键的位置、点的「引用」都和引用别人的一模一样，
+            # 可点完输入框里只出来一条 22 像素高的空灰条（引用别人的是 56 像素、里面有原话），核对不了引的是不是这条，
+            # 次次去掉改成写明引用，还白翻了屏、白等 4 秒。直接写明引用
+            return "引用的是这个号自己发的话，企业微信的引用条里不显示原话，核对不了"
         self._quote_at = None
         box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
         compose = self._compose_box(rect)
@@ -2149,7 +2196,7 @@ class WeComDriver:
             if found:
                 log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的图片", *found)
             return found
-        lines = self.ocr.read(box, image=frame)
+        lines = self._chat_lines(box, frame)
         self._recall_seen = lines
         threshold = box[0] + OWN_LEFT * (box[2] - box[0])
         side = [ln for ln in lines if (ln.x0 >= threshold) == own]

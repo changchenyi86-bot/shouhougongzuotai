@@ -1995,12 +1995,14 @@ def test_quote_with_other_mention(chat):
     assert chat.quote_sent == [(G2, AT + "@李四 帮忙看下", "报表导出一直转圈")] and chat.picked == ["李四"]
 
 
-def test_quote_own_message_picks_own_side(chat):
+def test_quote_own_text_written_out(chat):
+    # 真机 12-03~12-09 客服电脑1 引用自己发的文字 6 次，点「引用」后引用条都是空的、核对不了：直接写明引用，不翻屏不右键
     chat.messages[G2] = [{"kind": "文字", "value": "相同的话"},
                          {"kind": "文字", "value": "相同的话", "own": False, "sender": "张三"}]
     r = chat.driver.send(G2, "补充一下", quote=quote_of("相同的话", sender="我", own=True))
-    assert r.ok and r.quote_mode == "native"
-    assert chat.quoted == {} and chat.quote_sent == [(G2, "补充一下", "相同的话")]  # 引用自己的不会自动 @
+    assert r.ok and r.quote_mode == "text" and "自己发的话" in r.warning, (r.error, r.warning)
+    assert chat.quoted == {} and chat.quote_sent == [] and chat.recall_menu is None
+    assert chat.sent[-1][1].startswith("「我：相同的话」")
 
 
 def test_quote_strip_appears_late(chat):
