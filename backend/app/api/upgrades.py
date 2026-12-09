@@ -5,6 +5,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -59,6 +60,7 @@ class UpgradeRoute(APIRoute):
 router = APIRouter(prefix="/api/upgrades", route_class=UpgradeRoute)
 END = {"已撤回", "已完成", "回滚", "已取消"}
 NOTIFY_STAGES = {"执行中", "待验证", "已完成", "暂停", "回滚", "已取消"}
+ENV_TYPE = {"生产环境": "PROD", "测试环境": "TEST", "灾备环境": "DR"}
 
 
 def now():
@@ -491,11 +493,11 @@ def reject(request_id: uuid.UUID, body: Decision, staff: Staff = Depends(require
     return output(session, row, staff, True)
 
 
-def old_call(method, path, body, member):
+def old_call(method, path, body, member, query=""):
     if not member:
         raise HTTPException(403, "没有可用的旧系统账号")
     payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else b""
-    response = portal._forward(method, path, "", payload, "application/json" if body is not None else None, portal._email(member))
+    response = portal._forward(method, path, query, payload, "application/json" if body is not None else None, portal._email(member))
     try:
         data = response.json()
     except ValueError:
@@ -537,11 +539,32 @@ def mirror(row, data):
     row.synced_at, row.sync_error = now(), None
 
 
-def change_body(row, staff, body):
+def workspace_of(customer_id, member):
+    """旧系统客户资料里这家客户的有数BI 环境（整份，保存时原样带回）"""
+    form = old_call("GET", "customer-envs/workspace", None, member, urlencode({"customer_id": customer_id, "product_type": "有数BI"}))
+    if not isinstance(form, dict):
+        raise ValueError("旧系统客户资料格式不正确")
+    return form
+
+
+def bound_instance(row, member):
+    """旧系统按「客户、环境、系统」把 BI 变更串成一条历史，绑了具体环境的另起一条，和以前没绑的老记录版本不同就判成待核实。
+    所以这类环境只有一套时不绑，和老记录记在一起；同类环境有多套时才必须绑。"""
+    if not row.environment_instance_id or not row.customer_id:
+        return row.environment_instance_id
+    try:
+        instances = workspace_of(row.customer_id, member).get("instances") or []
+    except Exception:
+        return row.environment_instance_id
+    same = [i for i in instances if not i.get("archived") and i.get("environment_type") == ENV_TYPE.get(row.environment)]
+    return row.environment_instance_id if len(same) > 1 else 0
+
+
+def change_body(row, staff, body, instance_id):
     return {"title": f"{row.customer_name} 有数BI变更", "customer_id": row.customer_id,
             "customer_name": row.customer_name, "product_type": "有数BI", "system_name": row.system_name,
             "environment": row.environment, "customer_env_id": row.customer_env_id,
-            "environment_instance_id": row.environment_instance_id, "environment_name": row.environment_name,
+            "environment_instance_id": instance_id, "environment_name": row.environment_name,
             "business_line": row.business_line, "change_type": "release", "risk_level": row.risk_level,
             "current_version": row.current_version, "target_version": row.target_version, "progress": "准备中",
             "script_upgrade": row.script_upgrade, "detail": row.detail,
@@ -563,7 +586,7 @@ def approve(request_id: uuid.UUID, body: Approval, staff: Staff = Depends(requir
     if row.status != "pending":
         raise HTTPException(409, "当前状态不能审批")
     try:
-        data, identity, used_fallback = call_with_fallback(session, row, "POST", "ops/changes", change_body(row, staff, body),
+        data, identity, used_fallback = call_with_fallback(session, row, "POST", "ops/changes", change_body(row, staff, body, bound_instance(row, staff)),
                                                             only_403=True, fallback=staff)
         if not isinstance(data, dict) or not isinstance(data.get("id"), int) or data["id"] <= 0:
             raise ValueError("旧系统创建成功但没有返回记录编号")
@@ -588,6 +611,65 @@ def approve(request_id: uuid.UUID, body: Approval, staff: Staff = Depends(requir
     return output(session, row, staff, True)
 
 
+def old_customer_id(name, member):
+    """申请时没对上客户资料的，按客户名在旧系统里找，同名只有一家才算"""
+    data = old_call("GET", "customer-envs/customers", None, member, urlencode({"customer_name": name, "page": 1, "page_size": 100}))
+    ids = {r.get("customer_id") for r in (data or {}).get("items") or [] if (r.get("customer_name") or "").strip() == name.strip()}
+    ids.discard(None)
+    return ids.pop() if len(ids) == 1 else 0
+
+
+def link_environment(session, row, member):
+    """升级做完：客户资料里还没有这个环境，就照旧系统的规则登记一套；版本由旧系统按做完的记录确认。结果记进动态，失败不挡完成。"""
+    code, env = ENV_TYPE.get(row.environment), row.environment
+    try:
+        customer_id = row.customer_id or old_customer_id(row.customer_name, member)
+        if not customer_id:
+            event(session, row, "env_link", f"旧系统客户资料里没找到「{row.customer_name}」，{env}没登记，版本要到客户资料手工登记")
+            return
+        form = workspace_of(customer_id, member)
+        instances = form.get("instances") or []
+        line = (row.business_line or "").strip()
+        same = [i for i in instances if not i.get("archived") and i.get("environment_type") == code]
+        mine = ([i for i in same if i.get("id") == row.environment_instance_id] if row.environment_instance_id else
+                [i for i in same if (i.get("business_line") or "").strip() == line])
+        # 只在这类环境一套都没有时登记；已有的业务线对不上、或有几套分不清，都拿不准，不新增
+        if same and len(mine) != 1:
+            why = (f"有 {len(mine)} 套{env}，这次没选是哪一套" if mine else f"这次选的{env}已经不在了" if row.environment_instance_id
+                   else f"已有{env}，但和这次升级的业务线对不上")
+            event(session, row, "env_link", f"客户资料里{why}，版本要到客户资料核实")
+            return
+        added = not same
+        if added:
+            key = f"wb-upgrade-{row.number}"
+            new = {"id": 0, "client_key": key, "business_line": line, "environment_type": code, "name": env,
+                   "is_primary": not any(i.get("is_primary") and not i.get("archived") for i in instances),
+                   "current_version_id": 0, "current_version": "", "memo": "", "documents": [], "archived": False, "revision": 0}
+            keep = ("id", "client_key", "business_line", "environment_type", "name", "is_primary", "current_version_id",
+                    "current_version", "memo", "documents", "archived", "revision")
+            body = {k: form.get(k) for k in ("customer_id", "product_type", "customer_env_id", "env_address", "documents",
+                                              "tech_support", "ops_support", "deploy_owner", "remark", "revision")}
+            body.update(customer_id=customer_id, product_type="有数BI", request_key=f"{key}-{now():%H%M%S}",
+                        instances=[{k: i.get(k) for k in keep} for i in instances] + [new])
+            old_call("PUT", "customer-envs/workspace", body, member)
+            # 旧系统保存后把 client_key 改成 instance:编号，按「新出现的这类环境」认
+            seen = {i.get("id") for i in instances}
+            mine = [i for i in workspace_of(customer_id, member).get("instances") or []
+                    if i.get("id") not in seen and i.get("environment_type") == code]
+        version = (mine[0].get("bi_version") or {}) if mine else {}
+        done = "已在客户资料登记" + env + "，" if added else "客户资料里" + env
+        if version.get("status") == "confirmed" and version.get("version") == row.target_version:
+            text = f"{done}版本 {row.target_version} 已确认"
+        elif version.get("status") == "confirmed":
+            text = f"{done}显示的版本是 {version.get('version')}，和这次目标版本 {row.target_version} 不一致，请到客户资料核实"
+        else:
+            text = f"{done}版本旧系统还要核实：{version.get('reason') or '没读到版本'}"
+        event(session, row, "env_link", text)
+    except Exception as exc:
+        log.warning("升级申请 %s 登记客户资料失败：%s", row.number, old_error(exc))
+        event(session, row, "env_link", f"{env}没能登记到客户资料：{old_error(exc)}")
+
+
 def sync_one(session, row):
     if row.status != "approved" or not row.change_id or stage(row) in END:
         return
@@ -605,6 +687,9 @@ def sync_one(session, row):
     after = stage(row)
     if after != before:
         event(session, row, "progress", f"运维把进度改成 {after}")
+        if after == "已完成":
+            member = session.get(Staff, row.applicant_id)
+            link_environment(session, row, member or (session.get(Staff, row.decided_by_id) if row.decided_by_id else None))
         if after in NOTIFY_STAGES:
             extra = "\n请和客户一起验证，没问题在工作台点『验证通过』" if after == "待验证" else ""
             notify(session, row, session.get(Staff, row.applicant_id), f"升级进度：{after}", f"客户：{row.customer_name}\n进度：{after}{extra}")
@@ -665,6 +750,7 @@ def verify(request_id: uuid.UUID, body: Verify, staff: Staff = Depends(require_a
         raise HTTPException(502, old_error(exc)) from exc
     row.updated_at = now()
     event(session, row, "verified", body.note.strip() or "技术支持验证通过（工作台）", staff)
+    link_environment(session, row, identity)
     # 申请人自己点的就告诉批的运维，运维代点的就告诉申请人
     other = row.decided_by_id if staff.id == row.applicant_id else row.applicant_id
     notify(session, row, session.get(Staff, other) if other else None, "升级已验证通过",
