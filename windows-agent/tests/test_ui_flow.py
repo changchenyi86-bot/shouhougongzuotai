@@ -52,6 +52,9 @@ class FakeChat:
         # 这个号给群设的备注：群名 -> 备注。搜真群名搜得到，但搜索结果、聊天标题都只显示备注（真机 12-07）
         self.remarks: dict[str, str] = {}
         self.extra_results: list[str] = []  # 搜索结果里多出来的几行（如按群成员搜到的群下面的「包含：某人」）
+        # 搜索结果右边显示的时间（群名 -> 「41分钟前」）；time_joined：识字把它和群名拼成了一段（真机 12-09）
+        self.result_times: dict[str, str] = {}
+        self.time_joined = False
         self.seq = 0  # 剪贴板修改次数
         self.popup = None  # 搜索下拉面板在屏幕上的位置；None = 这个版本没有单独的面板
         self.list_rows: list[OcrLine] = []  # 左侧会话列表里、没被搜索面板盖住的行
@@ -337,7 +340,17 @@ class FakeChat:
         hits = [g for g in self.groups if self.search and (self.search in g or self.search in self._display(g))]
         label = {g: self._shown(self._display(g)) + (f"({self.groups[g]})" if self.groups[g] else "") for g in hits}
         rows = [label[g] for g in hits] + (self.extra_results if hits else [])
-        return [OcrLine(text, 20, 100 + 40 * i, 200, 120 + 40 * i) for i, text in enumerate(rows)]
+        lines = []
+        for i, text in enumerate(rows):
+            y0, y1 = 100 + 40 * i, 120 + 40 * i
+            when = self.result_times.get(hits[i]) if i < len(hits) else None
+            if when and self.time_joined:
+                lines.append(OcrLine(f"{text} {when}", 20, y0, 300, y1))
+                continue
+            lines.append(OcrLine(text, 20, y0, 200, y1))
+            if when:
+                lines.append(OcrLine(when, 240, y0 + 1, 300, y1 - 1))
+        return lines
 
     def frame(self, box):
         """这块区域现在的样子（代替截图）。"""
@@ -2589,6 +2602,74 @@ def test_remark_only_trusted_within_this_send(chat):
     assert chat.driver.send("某客户-有数项目群", "回复").ok
     assert chat.driver._aliases == {}
     assert chat.sent == [(REMARKED, "已经在查了"), ("某客户-有数项目群", "回复")]
+
+
+# ---- 识字把群名里的 I 认成 l（真机 12-09 数帆小易：搜「恒丰银行-网易-BI运维-支持」只出来这一个群，
+# 识字认成「…Bl…」，右边的「41分钟前」又拼进了这一行，2 条报了「搜不到群」） ----
+
+HENGFENG = "恒丰银行-网易-BI运维-支持"
+HF_RECENT = ["报表数据今天早上没有更新，麻烦帮忙看一下调度", "好的"]
+
+
+def look_alike(chat, monkeypatch, *, header=None, joined=False):
+    """搜索面板里把 BI 认成 Bl；header：聊天标题里把 BI 认成什么（None = 认对了）。"""
+    chat.popup = POPUP
+    chat.groups[HENGFENG] = 42
+    chat.result_times[HENGFENG] = "41分钟前"
+    chat.time_joined = joined
+    chat.messages[HENGFENG] = [{"kind": "文字", "value": HF_RECENT[0], "own": False}]
+    original = chat.ocr
+
+    def ocr(box, image=None, like=None):
+        lines = original(box, image, like)
+        wrong = "Bl" if box == chat.popup else header if box == HEADER else None
+        if not wrong:
+            return lines
+        return [OcrLine(ln.text.replace("BI", wrong), ln.x0, ln.y0, ln.x1, ln.y1) for ln in lines]
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+
+
+@pytest.mark.parametrize("header", [None, "Bl", "B1"])
+@pytest.mark.parametrize("joined", [False, True])
+def test_look_alike_group_sent_after_recent_chat_matches(chat, monkeypatch, header, joined):
+    look_alike(chat, monkeypatch, header=header, joined=joined)
+    r = chat.driver.send(HENGFENG, "已经在查了", recent=HF_RECENT)
+    assert r.ok, r.error
+    assert chat.sent == [(HENGFENG, "已经在查了")]
+    assert any("识字认成了「恒丰银行-网易-Bl运维-支持」" in note for note in chat.driver._notes)
+
+
+def test_look_alike_group_not_sent_when_recent_chat_differs(chat, monkeypatch):
+    look_alike(chat, monkeypatch)
+    r = chat.driver.send(HENGFENG, "已经在查了", recent=["别的群里说的话，和这个群一点关系都没有"])
+    assert not r.ok and "长得像" in r.error and "对不上" in r.error
+    assert r.reason == "group_not_found" and r.nothing_sent and chat.sent == []
+    assert chat.inputs.get(HENGFENG, "") == ""
+
+
+def test_look_alike_group_without_recent_chat_not_sent(chat, monkeypatch):
+    look_alike(chat, monkeypatch)
+    r = chat.driver.send(HENGFENG, "已经在查了", recent=None)
+    assert not r.ok and "长得像" in r.error and "没有这个群最近的聊天" in r.error
+    assert r.reason == "group_not_found" and chat.sent == []
+
+
+def test_look_alike_header_still_checked(chat, monkeypatch):
+    # 标题只有 I、l、1 不分；差了别的字（这里 BI 认成 BD）就当不是这个群，不发
+    look_alike(chat, monkeypatch, header="BD")
+    r = chat.driver.send(HENGFENG, "已经在查了", recent=HF_RECENT)
+    assert not r.ok and r.nothing_sent and chat.sent == []
+    assert "标题不是它" in r.error
+
+
+def test_remarked_group_with_time_on_the_right(chat):
+    # 设了备注的群右边带着时间：照样按备注点开核对
+    remarked(chat)
+    chat.result_times[REMARKED] = "昨天"
+    r = chat.driver.send(REMARKED, "已经在查了", recent=RECENT)
+    assert r.ok, r.error
+    assert chat.sent == [(REMARKED, "已经在查了")]
 
 
 def test_recall_in_remarked_group(chat):

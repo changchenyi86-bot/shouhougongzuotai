@@ -45,6 +45,22 @@ def fold_punct(text: str) -> str:
     return "".join(_fold_char(c) for c in text).translate(_PUNCT_DASHES)
 
 
+# 识字分不清的几个字形：大写 I、小写 l、数字 1、竖线（真机 12-09 数帆小易：「恒丰银行-网易-BI运维-支持」的 BI 认成了 Bl，
+# 逐字核对没过，2 条报了「搜不到群」）。只在「整个搜索面板只搜到这一个群、点开后核对过最近的聊天」时才按它们算同一个字
+_GLYPHS = str.maketrans({c: "l" for c in "Il1|"})
+
+
+def fold_glyphs(text: str) -> str:
+    """把 I、l、1、| 都当成同一个字（长度不变）。"""
+    return text.translate(_GLYPHS)
+
+
+def look_alike(shown: str, name: str) -> bool:
+    """shown 和 name 是不是只差 I、l、1 这类识字分不清的字（标点不分全角半角）。"""
+    a, b = fold_punct(shown.strip()), fold_punct(name.strip())
+    return a != b and fold_glyphs(a) == fold_glyphs(b)
+
+
 def normalize(text: str) -> str:
     """全角转半角、统一横线、英文转小写、去掉空白。OCR 对这些识别不稳定，群名和识别结果按同样规则处理后再比较。"""
     text = unicodedata.normalize("NFKC", text).translate(_DASHES).lower()
@@ -57,15 +73,18 @@ class TitleMatch:
     member_count: int | None
 
 
-def match_title(text: str, name: str, *, exact_name: bool = False) -> TitleMatch | None:
+def match_title(text: str, name: str, *, exact_name: bool = False, glyphs: bool = False) -> TitleMatch | None:
     """text 是否就是群名 name（允许后面带人数和标签）。不做模糊匹配。
 
     exact_name=True：群名部分逐字比较（发送和校准都用这个）。真机测试发现按 normalize 比较时，
     「测试１群」「测试 1群」会被当成「测试1群」，有打开相近名字的群的风险。代价是群名里有空格等
     识字认不准的字符时会核对不过、报失败，由人手动发送。
+    glyphs=True：I、l、1、| 当成同一个字（只用于搜索时已核对过最近聊天的群，见 look_alike）。
     """
     if exact_name:
         folded, want = fold_punct(text), fold_punct(name)
+        if glyphs:
+            folded, want = fold_glyphs(folded), fold_glyphs(want)
         if not want or not folded.startswith(want):
             return None
         # 群名逐字核对（标点不分全角半角），显示尾缀里的括号、人数和标签单独处理。
@@ -107,7 +126,7 @@ def match_truncated(text: str, name: str) -> str | None:
 
 
 def find_title(
-    lines: list[str], name: str, require_count: bool = False, *, exact_name: bool = False
+    lines: list[str], name: str, require_count: bool = False, *, exact_name: bool = False, glyphs: bool = False
 ) -> TitleMatch | None:
     """在聊天窗口标题区域识别出的文字里找群名。
 
@@ -116,7 +135,7 @@ def find_title(
     """
     candidates = list(lines) + (["".join(lines)] if len(lines) > 1 else [])
     for text in candidates:
-        m = match_title(text, name, exact_name=exact_name)
+        m = match_title(text, name, exact_name=exact_name, glyphs=glyphs)
         if m and (m.member_count is not None or not require_count):
             return m
     return None
@@ -127,9 +146,25 @@ def find_title(
 _GROUP_ROW = re.compile(rf"(.+?)\s*{_COUNT}\s*(?:{'|'.join(re.escape(tag) for tag in _TAGS)}|{_TAG_MISREAD})?")
 
 
+# 搜索结果右边显示的时间（这个群最近一条消息是什么时候）：「刚刚」「41分钟前」「3小时前」「昨天」「昨天 10:46」
+# 「星期三」「10:46」「12/08」「2026/12/08」「12月8日」。真机 12-09 数帆小易：识字把右边的「41分钟前」拼进了群名那一行，
+# 这一行就不像「显示名(人数) 标签」了，没被当成候选群
+_ROW_TIME = (r"(?:刚刚|\d{1,2}\s*(?:分钟|小时)前|(?:昨天|前天)(?:\s*\d{1,2}:\d{2})?|(?:星期|周)[一二三四五六日天]"
+             r"|\d{1,2}:\d{2}|(?:\d{2,4}[/\-年])?\d{1,2}[/\-月]\d{1,2}日?)")
+
+
+def row_time(text: str) -> bool:
+    """识字的这一段是不是只是搜索结果右边的时间。"""
+    return re.fullmatch(_ROW_TIME, fold_punct(text.strip())) is not None
+
+
 def group_row(text: str) -> str | None:
-    """搜索结果的这一行是不是一个群（「显示名(人数)」，后面可带标签）：是就返回显示名。"""
-    m = _GROUP_ROW.fullmatch(fold_punct(text.strip()))
+    """搜索结果的这一行是不是一个群（「显示名(人数)」，后面可带标签、再带时间）：是就返回显示名。
+
+    时间只在人数、标签后面才去掉：名字里带日期、没有人数的那一行照样不算群。
+    """
+    row = re.sub(rf"\s*{_ROW_TIME}$", "", fold_punct(text.strip()))
+    m = _GROUP_ROW.fullmatch(row)
     return m.group(1).strip() if m else None
 
 
@@ -137,6 +172,7 @@ def remark_title(text: str, name: str) -> str | None:
     """搜群名 name 搜出来的这一行，是不是一个显示名和群名完全不一样的群：是就返回显示名（多半是备注）。
 
     显示名和群名有包含关系的不算（名字相近的另一个群，或者群名显示不全），显示名末尾是省略号的也不算。
+    显示名和群名只差 I、l、1 这类字的（识字认错，look_alike）也返回。
     这只用来决定点不点开它：点开后还要拿聊天里看得到的和工作台记的最近几条聊天对上（recent_seen），才会发。
     """
     shown = group_row(text)
