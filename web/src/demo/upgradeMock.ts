@@ -5,6 +5,7 @@ import { STANDARD_PLAN } from "../upgrades/api";
 import { handleChanges } from "./changeMock";
 import { profileOf } from "./customerMock";
 import { MockHttpError } from "./httpError";
+import { handlePortal } from "./portalMock";
 
 export interface UpgradeCtx {
   me: { id: string; name: string; role: string; username: string; team: string | null };
@@ -24,6 +25,42 @@ const bj = (days: number, hm: string) => {
   const d = new Date(Date.now() + days * 86_400_000).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
   return new Date(`${d}T${hm}:00+08:00`).toISOString();
 };
+
+const ENV_TYPE: Record<string, string> = { 生产环境: "PROD", 测试环境: "TEST", 灾备环境: "DR" };
+type Instance = { id: number; environment_type: string; business_line?: string; archived?: boolean; is_primary?: boolean };
+
+/** 升级做完，同真实后端：演示客户资料里没有这个环境就登记一套。演示的旧系统不会按做完的记录算版本，这里替它记成已确认 */
+function linkEnvironment(r: Row, ctx: UpgradeCtx): string {
+  const env = r.environment;
+  const me = { name: ctx.me.name, email: `${ctx.me.username}@example.com`, username: ctx.me.username, role: "support" as const };
+  const portal = (path: string, query: Record<string, string>, method = "GET", body: Record<string, unknown> = {}) =>
+    (handlePortal(path, new URLSearchParams(query), method, body, me) as { data: Record<string, any> }).data;
+  try {
+    let id = r.customer_id;
+    if (!id) {
+      const items: { customer_id: number; customer_name: string }[] = portal("customer-envs/customers", { customer_name: r.customer_name, page: "1", page_size: "100" }).items ?? [];
+      const ids = [...new Set(items.filter((c) => c.customer_name === r.customer_name).map((c) => c.customer_id))];
+      id = ids.length === 1 ? ids[0] : 0;
+    }
+    if (!id) return `旧系统客户资料里没找到「${r.customer_name}」，${env}没登记，版本要到客户资料手工登记`;
+    const form = portal("customer-envs/workspace", { customer_id: String(id), product_type: "有数BI" });
+    const instances: Instance[] = form.instances ?? [];
+    const same = instances.filter((i) => !i.archived && i.environment_type === ENV_TYPE[env]);
+    const mine = r.environment_instance_id ? same.filter((i) => i.id === r.environment_instance_id) : same.filter((i) => (i.business_line ?? "") === r.business_line);
+    // 只在这类环境一套都没有时登记；已有的业务线对不上、或有几套分不清，都拿不准，不新增
+    if (same.length && mine.length !== 1)
+      return `客户资料里${mine.length ? `有 ${mine.length} 套${env}，这次没选是哪一套` : r.environment_instance_id ? `这次选的${env}已经不在了` : `已有${env}，但和这次升级的业务线对不上`}，版本要到客户资料核实`;
+    const target = mine[0];
+    const bi = { status: "confirmed", version: r.target_version, basis: "已完成记录", source_at: new Date().toISOString() };
+    const added = { id: 0, client_key: `wb-upgrade-${r.number}`, business_line: r.business_line, environment_type: ENV_TYPE[env], name: env,
+      is_primary: !instances.some((i) => i.is_primary && !i.archived), current_version_id: 0, current_version: "", memo: "", documents: [], archived: false, revision: 0, bi_version: bi };
+    portal("customer-envs/workspace", {}, "PUT", { ...form, request_key: `wb-upgrade-${Date.now()}`,
+      instances: target ? instances.map((i) => (i.id === target.id ? { ...i, bi_version: bi } : i)) : [...instances, added] });
+    return `${target ? `客户资料里${env}` : `已在客户资料登记${env}，`}版本 ${r.target_version} 已确认`;
+  } catch (e) {
+    return `${env}没能登记到客户资料：${e instanceof Error ? e.message : "保存失败"}`;
+  }
+}
 
 const OPS_ME = (name: string) => ({ name, role: name === "胡耀民" ? "ops_admin" : "normal_user" });
 const isOps = (team: string | null) => team === "BI 运维";
@@ -129,8 +166,10 @@ function seed() {
       group_id: "g6",
       group_name: "物流客户-有数项目群",
       customer_name: "示例锦程供应链",
+      customer_id: 9,
       environment: "测试环境",
       environment_name: "测试环境",
+      business_line: "运营",
       current_version: "V10.0-Update10",
       target_version: "V10.0-Update12",
       detail: "升级到 V10.0-Update12，修复数据集定时刷新偶尔卡住",
@@ -200,7 +239,7 @@ function seed() {
 }
 
 /** 已排期的：从演示的 BI运维任务里读回最新进度 */
-function sync(r: Row) {
+function sync(r: Row, ctx: UpgradeCtx) {
   if (r.status !== "approved" || !r.change_id) return;
   try {
     const res = handleChanges(`ops/changes/${r.change_id}`, new URLSearchParams(), "GET", {}, { name: "工作台", role: "super_admin" }) as {
@@ -217,6 +256,7 @@ function sync(r: Row) {
     });
     const after = stageOf(r);
     if (after !== before) r.events.push({ kind: "progress", text: `运维把进度改成 ${after}`, actor_name: "工作台", at: new Date().toISOString() });
+    if (after !== before && after === "已完成") r.events.push({ kind: "env_link", text: linkEnvironment(r, ctx), actor_name: "工作台", at: new Date().toISOString() });
   } catch {
     /* 演示里读不到就保持原样 */
   }
@@ -317,7 +357,7 @@ export function handleUpgrades(path: string, query: URLSearchParams, method: str
     const scope = query.get("scope") ?? "mine";
     const group = query.get("group_id");
     if (scope === "approve" && !approver) throw new MockHttpError(403, "只有 BI 运维组可以审批");
-    all.forEach(sync);
+    all.forEach((r) => sync(r, ctx));
     return all
       .filter((r) => (group ? r.group_id === group : true))
       .filter((r) => (scope === "mine" ? r.applicant_name === ctx.me.name : scope === "approve" ? r.status === "pending" || r.decided_by_name === ctx.me.name : true))
@@ -390,15 +430,15 @@ export function handleUpgrades(path: string, query: URLSearchParams, method: str
     return out(r, ctx, true);
   }
   if (m[2] === "refresh") {
-    sync(r);
+    sync(r, ctx);
     return out(r, ctx, true);
   }
   if (m[2] === "verify") {
-    sync(r);
+    sync(r, ctx);
     if (stageOf(r) !== "待验证") throw new MockHttpError(409, "当前状态不能验证");
     const cur = handleChanges(`ops/changes/${r.change_id}`, new URLSearchParams(), "GET", {}, OPS_ME("胡耀民")) as { data: { revision: number } };
     handleChanges(`ops/changes/${r.change_id}/progress`, new URLSearchParams(), "POST", { revision: cur.data.revision, progress: "已完成", note: "技术支持验证通过（工作台）" }, OPS_ME("胡耀民"));
-    sync(r);
+    sync(r, ctx);
     r.events.push({ kind: "verified", text: "技术支持验证通过（工作台）", actor_name: ctx.me.name, at: now });
     return out(r, ctx, true);
   }

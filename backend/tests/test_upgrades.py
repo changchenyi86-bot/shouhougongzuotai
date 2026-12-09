@@ -1,6 +1,8 @@
 """升级申请的权限、旧系统交接和通知都用本地替身测试。"""
 import json
+import re
 from datetime import datetime, timezone
+from urllib.parse import parse_qs
 from uuid import UUID, uuid4
 
 import httpx
@@ -61,10 +63,40 @@ def form():
 def old(monkeypatch):
     calls = []
     records = {}
-    behavior = {"create_error": None, "reject_applicant": False}
+    # 旧系统客户资料：客户甲有数BI 的环境，保存时校验 revision，新环境编号从 100 起、client_key 改成 instance:编号
+    ws = {"customer_id": 5, "customer_name": "客户甲", "product_type": "有数BI", "customer_env_id": 7, "env_address": "",
+          "documents": [], "tech_support": "支持", "ops_support": "", "deploy_owner": "", "remark": "备注",
+          "revision": "a" * 64, "can_delete": False, "instances": []}
+    behavior = {"create_error": None, "reject_applicant": False, "ws": ws, "customers": [{"customer_id": 5, "customer_name": "客户甲"}],
+                "bi": None, "save_error": None}
+    labels = {"PROD": "生产环境", "TEST": "测试环境", "DR": "灾备环境"}
+    def bi_version(instance):
+        record = records.get(1) or {}
+        if behavior["bi"]:
+            return behavior["bi"]
+        if record.get("status") == "completed" and record.get("environment") == labels[instance["environment_type"]]:
+            return {"status": "confirmed", "version": record["target_version"]}
+        return {"status": "pending", "reason": "尚无已完成或人工确认的 BI 版本记录"}
     def forward(method, path, query, body, content_type, email):
         payload = json.loads(body) if body else None
         calls.append((method, path, payload, email))
+        if path == "customer-envs/customers":
+            name = parse_qs(query)["customer_name"][0]
+            items = [c for c in behavior["customers"] if name in c["customer_name"]]
+            return httpx.Response(200, json={"data": {"items": items, "total": len(items)}, "error": ""})
+        if path == "customer-envs/workspace" and method == "GET":
+            assert parse_qs(query) == {"customer_id": [str(ws["customer_id"])], "product_type": ["有数BI"]}
+            return httpx.Response(200, json={"data": {**ws, "instances": [{**i, "bi_version": bi_version(i)} for i in ws["instances"]]}, "error": ""})
+        if path == "customer-envs/workspace":
+            if behavior["save_error"]:
+                return httpx.Response(400, json={"error": behavior["save_error"]})
+            assert payload["revision"] == ws["revision"]
+            saved = []
+            for item in payload["instances"]:
+                item = {**item, "id": item["id"] or 100 + len(saved)}
+                saved.append({**item, "client_key": f"instance:{item['id']}"})
+            ws.update(instances=saved, revision="b" * 64)
+            return httpx.Response(200, json={"data": ws, "error": ""})
         if path == "ops/changes" and behavior["reject_applicant"] and email.startswith("支持@"):
             raise upgrades.HTTPException(403, "旧系统账号未审批")
         if path == "ops/changes" and behavior["create_error"]:
@@ -274,3 +306,97 @@ def test_group_access_is_enforced(client, monkeypatch, form):
     assert c.post("/api/upgrades", json=form).status_code == 403
     assert c.post("/api/upgrades/prefill", json={"channel": "wecom", "group_id": "group"}).status_code == 403
     assert c.get("/api/upgrades", params={"channel": "wecom", "group_id": "group", "scope": "all"}).status_code == 403
+
+
+def verified(clients, records, row):
+    path = f"/api/upgrades/{row['id']}"
+    assert clients["运维负责人"].post(path + "/approve", json=PLAN).status_code == 200
+    records[1]["progress"] = "待验证"
+    assert clients["支持"].post(path + "/refresh").json()["stage"] == "待验证"
+    res = clients["支持"].post(path + "/verify", json={})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def links(result):
+    return [e["text"] for e in result["events"] if e["kind"] == "env_link"]
+
+
+TEST_ENV = {"id": 3, "client_key": "instance:3", "business_line": "", "environment_type": "TEST", "name": "测试环境",
+            "is_primary": True, "current_version_id": 0, "current_version": "", "memo": "老环境", "documents": [],
+            "archived": False, "revision": 2}
+
+
+def test_verify_registers_missing_environment(people, form, old):
+    clients, _, _ = people
+    calls, records, behavior = old
+    behavior["ws"]["instances"] = [dict(TEST_ENV)]
+    result = verified(clients, records, create(clients["支持"], form))
+    assert result["stage"] == "已完成"
+    assert links(result) == ["已在客户资料登记生产环境，版本 6.15 已确认"]
+    [(_, _, body, email)] = [c for c in calls if c[0] == "PUT"]
+    assert email == "支持@example.com"
+    assert {k: body[k] for k in ("customer_id", "product_type", "customer_env_id", "remark", "tech_support", "revision")} == \
+        {"customer_id": 5, "product_type": "有数BI", "customer_env_id": 7, "remark": "备注", "tech_support": "支持", "revision": "a" * 64}
+    assert re.fullmatch(r"[A-Za-z0-9_-]{8,80}", body["request_key"])
+    kept, added = body["instances"]
+    assert kept == TEST_ENV
+    assert added == {"id": 0, "client_key": f"wb-upgrade-{result['number']}", "business_line": "", "environment_type": "PROD",
+                     "name": "生产环境", "is_primary": False, "current_version_id": 0, "current_version": "", "memo": "",
+                     "documents": [], "archived": False, "revision": 0}
+
+
+def test_completion_from_sync_registers_first_environment_as_primary(people, form, old):
+    clients, _, _ = people
+    calls, records, _ = old
+    row = create(clients["支持"], form)
+    path = f"/api/upgrades/{row['id']}"
+    assert clients["运维负责人"].post(path + "/approve", json=PLAN).status_code == 200
+    records[1].update(progress="已完成", status="completed")
+    result = clients["支持"].post(path + "/refresh").json()
+    assert links(result) == ["已在客户资料登记生产环境，版本 6.15 已确认"]
+    [(_, _, body, email)] = [c for c in calls if c[0] == "PUT"]
+    assert email == "支持@example.com" and body["instances"][0]["is_primary"] is True
+
+
+def test_registered_pending_unknown_customer_and_save_failure(people, form, old):
+    clients, _, _ = people
+    calls, records, behavior = old
+    behavior["ws"]["instances"] = [{**TEST_ENV, "id": 9, "environment_type": "PROD", "name": "生产环境"}]
+    behavior["bi"] = {"status": "pending", "reason": "存在未核实或不同系统的版本记录，请在 BI 变更中核实"}
+    result = verified(clients, records, create(clients["支持"], form))
+    assert links(result) == ["客户资料里生产环境版本旧系统还要核实：存在未核实或不同系统的版本记录，请在 BI 变更中核实"]
+    assert not [c for c in calls if c[0] == "PUT"]
+
+    behavior.update(bi=None)
+    behavior["ws"]["instances"] = [{**TEST_ENV, "id": 9, "environment_type": "PROD", "name": "生产环境", "business_line": "零售"}]
+    result = verified(clients, records, create(clients["支持"], form))
+    assert links(result) == ["客户资料里已有生产环境，但和这次升级的业务线对不上，版本要到客户资料核实"]
+    behavior["ws"]["instances"].append({**TEST_ENV, "id": 10, "environment_type": "PROD", "name": "生产二", "business_line": "零售"})
+    result = verified(clients, records, create(clients["支持"], {**form, "business_line": "零售"}))
+    assert links(result) == ["客户资料里有 2 套生产环境，这次没选是哪一套，版本要到客户资料核实"]
+    assert not [c for c in calls if c[0] == "PUT"]
+
+    behavior.update(customers=[{"customer_id": 6, "customer_name": "客户甲二部"}])
+    result = verified(clients, records, create(clients["支持"], {**form, "customer_id": 0}))
+    assert links(result) == ["旧系统客户资料里没找到「客户甲」，生产环境没登记，版本要到客户资料手工登记"]
+
+    behavior.update(customers=[{"customer_id": 5, "customer_name": "客户甲"}], save_error="请重新打开环境资料后保存")
+    behavior["ws"]["instances"] = []
+    result = verified(clients, records, create(clients["支持"], {**form, "customer_id": 0}))
+    assert result["stage"] == "已完成"
+    assert links(result) == ["生产环境没能登记到客户资料：请重新打开环境资料后保存"]
+
+
+def test_change_binds_environment_only_when_type_has_several(people, form, old):
+    clients, _, _ = people
+    calls, _, behavior = old
+    prod = {**TEST_ENV, "id": 9, "environment_type": "PROD", "name": "生产环境"}
+    behavior["ws"]["instances"] = [prod, dict(TEST_ENV)]
+    for instances, bound in (([prod, dict(TEST_ENV)], 0), ([prod, {**prod, "id": 10, "name": "生产二"}], 9)):
+        behavior["ws"]["instances"] = instances
+        row = create(clients["支持"], {**form, "environment_instance_id": 9, "customer_env_id": 7})
+        calls.clear()
+        assert clients["运维负责人"].post(f"/api/upgrades/{row['id']}/approve", json=PLAN).status_code == 200
+        assert calls[0][:2] == ("GET", "customer-envs/workspace")
+        assert calls[1][1] == "ops/changes" and calls[1][2]["environment_instance_id"] == bound
