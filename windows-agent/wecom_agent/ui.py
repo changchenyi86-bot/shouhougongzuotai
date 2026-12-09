@@ -2073,6 +2073,11 @@ class WeComDriver:
             return "这类消息发送电脑认不出来"
         if not value:
             return "图片没下载下来，认不出是哪张" if kind == "image" else "原消息没有内容可以比对"
+        if kind == "text" and quote.from_self:
+            # 真机 12-03~12-09 客服电脑1 引用这个号自己发的文字 6 次：菜单、右键的位置、点的「引用」都和引用别人的一模一样，
+            # 可点完输入框里只出来一条 22 像素高的空灰条（引用别人的是 56 像素、里面有原话），核对不了引的是不是这条，
+            # 次次去掉改成写明引用，还白翻了屏、白等 4 秒。直接写明引用
+            return "引用的是这个号自己发的话，企业微信的引用条里不显示原话，核对不了"
         self._quote_at = None
         box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
         compose = self._compose_box(rect)
