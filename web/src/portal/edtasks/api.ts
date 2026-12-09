@@ -502,7 +502,12 @@ export const listTasks = (f: TaskFilters, page: number, pageSize: number) =>
 export const fetchTask = (id: number) => portalGet<WorkTask>(`ops/work-tasks/${id}`);
 export const fetchLogs = (id: number) => portalGet<{ items: WorkTaskLog[] | null }>(`ops/work-tasks/${id}/logs`).then((d) => d?.items ?? []);
 export const fetchStats = (f: TaskFilters) => portalGet<Partial<WorkTaskStats>>("ops/work-task-stats", filterParams(f));
-export const fetchTypes = () => portalGet<{ items: WorkTaskType[] | null }>("ops/work-task-types").then((d) => d?.items ?? []);
+/** 任务类型：默认只有启用的；类型管理页连停用的一起要 */
+export const fetchTypes = (includeDisabled = false) =>
+  portalGet<{ items: WorkTaskType[] | null }>("ops/work-task-types", includeDisabled ? { include_disabled: 1 } : {}).then((d) => d?.items ?? []);
+export const createType = (t: WorkTaskType) => portalSend<WorkTaskType>("POST", "ops/work-task-types", t);
+export const updateType = (code: string, t: WorkTaskType) => portalSend<WorkTaskType>("PUT", `ops/work-task-types/${encodeURIComponent(code)}`, t);
+export const deleteType = (code: string) => portalSend<unknown>("DELETE", `ops/work-task-types/${encodeURIComponent(code)}`);
 export const createPlanBatch = (body: unknown) => portalSend<{ created: number }>("POST", "ops/work-tasks/batch", body);
 export const reportDaily = (body: unknown) => portalSend<DailyReportResult>("POST", "ops/work-tasks/report", body);
 export const updateTask = (id: number, body: unknown) => portalSend<WorkTask>("PUT", `ops/work-tasks/${id}`, body);

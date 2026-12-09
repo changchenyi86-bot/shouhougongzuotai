@@ -78,6 +78,7 @@ const MOVED: [RegExp, (m: RegExpMatchArray) => string][] = [
     /^\/ops\/work-tasks\/versions(?:\?tab=(ledger|history|pending|directory))?(?:&instance_id=(\d+))?$/,
     (m) => `#ed-tasks/versions${m[1] && m[1] !== "ledger" ? `/${m[1]}` : ""}${m[2] ? `?instance=${m[2]}` : ""}`,
   ],
+  [/^\/ops\/work-tasks\/types$/, () => "#ed-tasks/types"],
   // 客户环境信息：带上客户名、产品、环境类型，打开客户资料并选中这家客户
   [/^\/customers\/envs(\?.*)?$/, (m) => `#customers${m[1] || ""}`],
 ];

@@ -1,0 +1,11 @@
+/* 任务类型管理：版面照旧系统「ED运维任务类型」（标题、右上返回和新增、一张表），表格和弹窗沿用版本台账的样式；
+   操作照旧系统分三种颜色：编辑灰、停用 / 启用琥珀、删除红 */
+.wt-note { font-size: 12.5px; }
+.wt-code { color: var(--text-2) !important; font-size: 12.5px; }
+.wt-table td { white-space: nowrap; }
+.wt-table .vl-acts { flex-wrap: nowrap; }
+.dt-link.wt-warn { color: var(--warn); }
+.dt-link.wt-danger { color: var(--danger); }
+.wt-enabled { min-height: 36px; color: var(--text); font-size: 13px; }
+.dt-field input.wt-code-input { font-family: var(--mono); letter-spacing: 0; }
+.ic-pill.wt-off { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--text-2); }

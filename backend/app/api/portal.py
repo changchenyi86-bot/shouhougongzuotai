@@ -5,6 +5,8 @@
 
 只转发已经搬进工作台的那几块（ALLOWED，按方法和完整路径逐条列出）；旧系统自己的登录、账号审批、系统设置不转，
 环境里存着服务器账号密码、访问地址的那些接口（NDH、BI 配置、附件、环境明细）也不转。
+旧系统后台还留着一些旧页面上从来没有按钮的接口（变更的提交审批、开始、结束、回滚、取消、验证，故障的确认响应和删除，
+跟进的验证、转任务、删除，任务的开始，交付明细，指标趋势等）：工作台照旧页面搬，这些同样不转。
 """
 import re
 import threading
@@ -21,7 +23,7 @@ from app.models import Staff
 
 router = APIRouter(prefix="/api/portal")
 
-# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 运维任务、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析、版本台账）、运维目标看板、选人用的人员列表
+# 搬进工作台的部分：售后任务、客户资料（客户、环境、License、版本、项目）、EP 历史工单检索、内部导航、值班排班、BI 运维任务、ED运维任务（含平台缺陷、公共信息、故障与投诉、运维治理、运维团队分析、版本台账、任务类型管理）、运维目标看板、选人用的人员列表
 _R, _W = {"GET"}, {"GET", "POST", "PUT", "DELETE"}
 ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     (_R, r"auth/me"),
@@ -63,12 +65,15 @@ ALLOWED: list[tuple[set[str], re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ({"POST"}, r"ops/changes/\d+/(progress|version-confirmation)"),
     (_R, r"ops/change-schedule"),
     # ED运维任务（含我的待办）：列表、详情、操作记录、新建计划任务、日常填报、编辑、删除、认领、完成、阻塞、解除阻塞、转派；
-    # 类型和统计只读，客户备注只读提醒。按客户带出运维负责人的接口带环境地址，不转（负责人由工作台从客户资料算）
+    # 统计只读，客户备注只读提醒；任务类型管理（看全部类型、新增、编辑、停用启用、删除，旧系统只让任务管理员改）。
+    # 按客户带出运维负责人的接口带环境访问地址，不转（负责人由工作台从客户资料算）
     (_R, r"ops/work-tasks(/\d+(/logs)?)?"),
     ({"POST"}, r"ops/work-tasks/(batch|report)"),
     ({"PUT", "DELETE"}, r"ops/work-tasks/\d+"),
     ({"POST"}, r"ops/work-tasks/\d+/(claim|complete|block|unblock|transfer)"),
     (_R, r"ops/work-task-(types|stats)"),
+    ({"POST"}, r"ops/work-task-types"),
+    ({"PUT", "DELETE"}, r"ops/work-task-types/[a-z][a-z0-9_]{1,63}"),
     (_R, r"customer-envs/remark"),
     # 运维团队分析：团队完成、人员工时与容量、个人逾期明细只读；标记需协调、关联改进任务（可顺带新建一条改进任务）
     (_R, r"ops/work-task-stats/(analytics|effort-trend|member-load|member-overdue-tasks)"),
