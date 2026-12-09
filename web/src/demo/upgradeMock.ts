@@ -3,6 +3,7 @@ import type { Channel } from "../api";
 import type { Upgrade, UpgradeEvent, UpgradeForm, UpgradePrefill } from "../upgrades/api";
 import { STANDARD_PLAN } from "../upgrades/api";
 import { handleChanges } from "./changeMock";
+import { profileOf } from "./customerMock";
 import { MockHttpError } from "./httpError";
 
 export interface UpgradeCtx {
@@ -274,6 +275,11 @@ function prefill(ctx: UpgradeCtx, d: { channel: Channel; group_id: string; messa
     source_message_ids: ids,
     ops_owner: "胡耀民",
     approver: { id: "u-huyaomin", name: "胡耀民" },
+    profile_versions: (profileOf(customer)?.environments ?? [])
+      .filter((e) => e.product === "有数BI")
+      .flatMap((e) => e.instances ?? [])
+      .map((i) => ({ environment: i.env.endsWith("环境") ? i.env : `${i.env}环境`, version: i.version ?? "" }))
+      .filter((i) => i.version && ["生产环境", "测试环境", "灾备环境"].includes(i.environment)),
     alerts: [],
     ai: {
       target_version: ver,
