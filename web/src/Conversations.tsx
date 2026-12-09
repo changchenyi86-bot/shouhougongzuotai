@@ -69,6 +69,7 @@ import TicketDialog, { TicketLine, type TicketDone } from "./tickets/TicketDialo
 import type { TicketSource } from "./tickets/api";
 import Modal from "./portal/duty/Modal";
 import { useVisibleInterval } from "./visible";
+import { allDrafts } from "./draft";
 import UpgradeDialog from "./upgrades/UpgradeDialog";
 import UpgradeDetail, { StageChip } from "./upgrades/UpgradeDetail";
 import { fetchUpgrade, fetchUpgradeAccess, isOpen, listUpgrades, planWindow, refreshUpgrade, type Upgrade, type UpgradeAccess } from "./upgrades/api";
@@ -1590,6 +1591,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const roundIds = useMemo(() => new Set(focusRound.map((m) => m.id)), [focusRound]);
 
   const shown = groups.filter((g) => !search.trim() || groupLabel(g.group_name, g.group_id).includes(search.trim()));
+  // 没打开的群里有打了一半没发的字：和企业微信一样在列表里标「[草稿]」（每次刷新列表时读一遍，很快）
+  const drafts = allDrafts();
   const current = target ? groups.find((g) => sameGroup(target, g)) : undefined;
   const groupName =
     current?.group_name ?? [...items].reverse().find((i) => i.message.group_name)?.message.group_name ?? null;
@@ -1695,6 +1698,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         <ul>
           {shown.map((g) => {
             const k = groupKey(g);
+            const draftText = sameGroup(target, g) ? undefined : drafts.get(k);
             const left = g.pending_count;
             // 管理员看谁在处理；其他人只在替别人处理时标出来
             // 没有进行中的会话：标「已结束」，免得以为结束不了
@@ -1765,7 +1769,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     ) : (
                       g.is_external_group && <span className="ext">客户群</span>
                     )}
-                    <span className="g-preview">{g.last_content}</span>
+                    {draftText ? (
+                      <span className="g-preview" title={`没发出去的草稿：${draftText}`}>
+                        <b className="g-draft">[草稿]</b> {draftText}
+                      </span>
+                    ) : (
+                      <span className="g-preview">{g.last_content}</span>
+                    )}
                     {g.pending_count > 0 && (
                       <span className="g-badge" title="客户发来、我方还没回的消息条数，我方在群里一回话就清零（没发出去的回复也算在里面）">
                         {g.pending_count}

@@ -49,6 +49,7 @@ import {
   type Picked,
 } from "./Mentions";
 import { MOD, SEND_KEYS, loadSendKey, saveSendKey, type SendKey } from "./sendKey";
+import { clearDraft, loadDraft, saveDraft } from "./draft";
 
 const CONFIDENCE: Record<string, string> = { high: "把握高", medium: "把握一般", low: "把握低" };
 const LEVEL: Record<string, number> = { high: 3, medium: 2, low: 1 };
@@ -193,13 +194,18 @@ export default function Composer(props: Props) {
     channel === "feishu" ? "飞书机器人没连上" : channel === "dingtalk" ? "工作台的钉钉账号没连上" : "发消息用的企业微信没连上";
   // 飞书、钉钉由后端按群 id 直接发，不需要群名，也不经过发送电脑
   const direct = channel === "feishu" || channel === "dingtalk";
-  const [text, setText] = useState("");
-  const [files, setFiles] = useState<Pending[]>([]);
+  // 上次在这个群没发出去的草稿（切走再回来、刷新后接着用；见 draft.ts）
+  const [draft] = useState(() => loadDraft(channel, groupId));
+  const [text, setText] = useState(draft?.text ?? "");
+  const [files, setFiles] = useState<Pending[]>(() =>
+    (draft?.files ?? []).map((f, i) => ({ key: -(i + 1), name: f.name, att: f.att, from: f.from, preview: f.preview, size: f.att.size })),
+  );
   const [linked, setLinked] = useState<InboxItem | null>(null);
   // 引用回复：发出去时引用群里的这条消息
-  const [quote, setQuote] = useState<QuoteBrief | null>(null);
-  const [basis, setBasis] = useState<Basis>(null);
-  const [unlinked, setUnlinked] = useState(false); // 点了 ×，自己打字时不再自动关联
+  const [quote, setQuote] = useState<QuoteBrief | null>(draft?.quote ?? null);
+  // 草稿里的字按自己打的算：关联到正在处理的客户消息（换消息时跟着换）
+  const [basis, setBasis] = useState<Basis>(draft?.text.trim() ? "typed" : null);
+  const [unlinked, setUnlinked] = useState(draft?.unlinked ?? false); // 点了 ×，自己打字时不再自动关联
   const [chatOpen, setChatOpen] = useState(false);
   // 在建议卡上直接改过的回复（只算这条建议的这一版；换一版、改写后作废），采纳时用改好的
   const [edit, setEdit] = useState<{ id: string; base: string; text: string } | null>(null);
@@ -232,7 +238,7 @@ export default function Composer(props: Props) {
   const canMention = !props.single && (channel === "wecom" || channel === "feishu" || channel === "dingtalk");
   const [members, setMembers] = useState<Member[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
-  const [picked, setPicked] = useState<Picked>({});
+  const [picked, setPicked] = useState<Picked>(draft?.picked ?? {});
   const [caret, setCaret] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null); // 按 Esc 关掉的那个 @ 不再弹
   const [menuIndex, setMenuIndex] = useState(0);
@@ -594,6 +600,8 @@ export default function Composer(props: Props) {
   };
 
   const reset = () => {
+    // 发出去了：草稿马上删掉（发送中切到别的群时这里已经不在页面上，靠下面的记草稿删不掉）
+    clearDraft(channel, groupId);
     setText("");
     setPicked({});
     setDismissedAt(null);
@@ -636,6 +644,19 @@ export default function Composer(props: Props) {
       .catch(() => setRoute(null)); // 查不到就不显示由哪个号发，发送时由工作台决定
   };
   useEffect(loadRoute, [channel, groupId, canAutoSend]);
+
+  // 没发出去的内容随时记成这个群的草稿，切走再回来、刷新后接着用；都删光了草稿也删掉
+  useEffect(() => {
+    saveDraft(channel, groupId, {
+      text,
+      quote,
+      picked,
+      unlinked,
+      files: files
+        .filter((f) => f.att && !f.error)
+        .map((f) => ({ name: f.name, att: f.att!, from: f.from, preview: f.preview?.startsWith("blob:") ? undefined : f.preview })),
+    });
+  }, [channel, groupId, text, quote, picked, unlinked, files]);
 
   const send = (agentId?: string) =>
     run(async () => {
