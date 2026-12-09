@@ -35,7 +35,8 @@ def people(client, monkeypatch):
         session.flush()
         ops.lead_id = users[2].id
         session.add_all([CustomerGroupLink(channel=Channel.WECOM, group_id="group", customer="客户甲", source="manual"),
-                         CustomerProfile(name="客户甲", environments=[{"product": "有数BI", "ops_support": ["运维负责人"]}])])
+                         CustomerProfile(name="客户甲", environments=[{"product": "有数BI", "ops_support": ["运维负责人"],
+                                                                         "instances": [{"env": "生产", "version": "LTS_9.24"}, {"env": "POC", "version": "9.1"}]}])])
         session.commit()
         ids = {u.name: u.id for u in users}
     clients = {}
@@ -209,6 +210,7 @@ def test_notifications_failure_and_prefill(people, form, old, monkeypatch):
     res = clients["支持"].post("/api/upgrades/prefill", json={"channel": "wecom", "group_id": "group", "message_ids": ids})
     assert res.status_code == 200 and res.json()["ai_error"]
     assert "升到 6.15" in res.json()["quote"] and "内部回复" not in res.json()["quote"]
+    assert res.json()["profile_versions"] == [{"environment": "生产环境", "version": "LTS_9.24"}]
 
 
 def test_sync_through_completion_and_changed_plan(people, form, old):

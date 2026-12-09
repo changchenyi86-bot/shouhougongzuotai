@@ -156,6 +156,20 @@ def owner_names(profile) -> list[str]:
     return [n.strip() for n in parts if isinstance(n, str) and n.strip()]
 
 
+def profile_versions(profile) -> list[dict]:
+    """客户档案（售后系统任务表）里登记的有数BI 各环境版本，没核实过，界面只在查不到升级记录时拿来垫底。"""
+    out = []
+    for e in (profile.environments or []) if profile else []:
+        if e.get("product") != "有数BI":
+            continue
+        for i in e.get("instances") or []:
+            env, version = str(i.get("env") or "").strip(), str(i.get("version") or "").strip()
+            env = env if env.endswith("环境") else env + "环境"
+            if version and env in ("生产环境", "测试环境", "灾备环境"):
+                out.append({"environment": env, "version": version})
+    return out
+
+
 def person(session, profile):
     names = owner_names(profile)
     owner = "、".join(names) or None
@@ -350,6 +364,7 @@ def prefill(body: PrefillIn, staff: Staff = Depends(require_access), session: Se
             "customer_candidates": link.candidates or [] if link else [], "quote": quote,
             "source_message_ids": [str(m.id) for m in messages], "ops_owner": owner,
             "approver": {"id": str(approver.id), "name": approver.name} if approver else None,
+            "profile_versions": profile_versions(profile),
             "alerts": customers.alerts(profile, {"bi"}), "ai": ai, "ai_error": ai_error}
 
 
