@@ -23,7 +23,7 @@ from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, f
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
                                   look_alike, match_title, match_truncated, near_miss, row_time,
                                   group_row, mention_names, message_text, normalize, quote_target, recent_seen,
-                                  remark_title, separator_time)
+                                  recent_usable, remark_title, separator_time)
 from wecom_agent.mention import Mention
 from wecom_agent.runner import RecallResult, SendResult
 
@@ -1537,16 +1537,17 @@ class WeComDriver:
         self._paste(name)
         hits = self._settled_results(rect, name, before)
         remark = None
-        if not hits and self._remark and self._recent and not self._single:
-            # 只搜到一个显示名不一样的群（这个号给群设了备注）：点开它，核对过最近的聊天才发
+        if not hits and self._remark and not self._single:
+            # 只搜到一个显示名不一样的群（识字认错了字，或这个号给群设了备注）：点开它，
+            # 标题就是群名本身、或者聊天里对上了工作台记的最近的聊天才发（_check_remark）
             line, remark = self._remark
             hits, self._truncated_hit = [line], False
             self._aliases[name] = remark
             if look_alike(remark, name) or near_miss(remark, name):
                 self._notes.append(f"搜群名只搜到一个群，群名识字认成了「{remark}」（{self._why_differs(name, remark)}），"
-                                   "点开后核对最近的聊天")
+                                   "点开后核对")
             else:
-                self._notes.append(f"搜群名只搜到显示为「{remark}」的群（这个号给群设的备注），点开后核对最近的聊天")
+                self._notes.append(f"搜群名只搜到显示为「{remark}」的群（这个号给群设的备注），点开后核对")
         if not hits:
             self._search_failed()
             if not self._search_moved:
@@ -1559,10 +1560,6 @@ class WeComDriver:
                               "请在发送电脑的 config.ini 里把 window_width 调大后重新校准")
             if self._single:
                 raise GroupNotFound(f"在企业微信里搜不到联系人「{name}」（备注可能改了，或这个号没有加他），未发送")
-            if self._remark:
-                raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{self._remark[1]}」的群"
-                                    f"（{self._why_differs(name, self._remark[1])}），"
-                                    "工作台没有这个群最近的聊天可以核对是不是它，未发送")
             raise GroupNotFound(f"在企业微信里搜不到群「{name}」（这个号可能不在这个群里，或群名改了），未发送")
         if len(hits) > 1:
             self._search_failed()
@@ -1597,10 +1594,22 @@ class WeComDriver:
         return rect
 
     def _check_remark(self, rect: Rect, name: str, remark: str) -> None:
-        """按备注点开的群：拿聊天里看得到的和工作台记的这个群最近几条文字消息对一对，一条都对不上就不发。
+        """搜索结果里显示成「remark」的那个群点开了：确认它就是这个群才往下发，确认不了就不发（宁可不发，不能发错群）。
 
-        搜真群名只搜到它，已经说明多半就是这个群；这一步防的是万一点开的是别的群（宁可不发，不能发错群）。
+        1. 标题就是群名本身：是搜索面板里的小字认错了（真机 12-09 平台-小数：「海澜」认成「海润」，这个号没设备注），
+           和搜到同名结果点开一样，按标题核对过就发，不再要求对上最近的聊天（工作台没记着最近的聊天也能发）；
+        2. 标题是别的名字（这个号给群设了备注，或标题也认错了）：拿聊天里看得到的和工作台记的这个群最近几条文字消息
+           对一对，最新一屏对不上再往上翻几屏（_remark_seen_up），一条都对不上就不发。
         """
+        if self._title_is_name(rect, name):
+            self._notes.append(f"点开后标题就是「{name}」，是搜索结果里认错了字")
+            log.info("「%s」搜索结果识字成「%s」，点开后标题就是这个群名，照常发", name, remark)
+            self._mark("核对标题")
+            return
+        if not recent_usable(self._recent):
+            raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{remark}」的群"
+                                f"（{self._why_differs(name, remark)}），点开后标题也不是群名，"
+                                "工作台又没有这个群最近的聊天可以核对是不是它，未发送")
         box = rect.box(self.cfg.header_left, self.cfg.header_bottom, 1, self.cfg.input_y - RECALL_TOOLBAR_HEIGHT)
         if not self._wait_still(box, REMARK_SETTLE_MAX):
             log.info("按备注点开群后 %.0f 秒聊天区还在变，照常识字核对", REMARK_SETTLE_MAX)
@@ -1650,6 +1659,18 @@ class WeComDriver:
                 self._left_up[chat] = 0
         # 找到的那屏 _find_up 不记进 _pages_seen（找到就返回了）
         return seen, len(self._pages_seen) + (1 if seen else 0) or 1
+
+    def _title_is_name(self, rect: Rect, name: str) -> bool:
+        """点开的聊天标题是不是群名本身（逐字核对，和搜到同名结果时一样严）。
+        是的话去掉这次的备注别名，后面发送前核对标题也只认群名本身；不是就留着别名照旧。"""
+        remark = self._aliases.pop(name, None)
+        frame = self._grab(self._header_box(rect))[0]
+        ok, _ = self._header_is(rect, name, frame)
+        if ok:
+            self._header_seen = (name, frame)
+        elif remark is not None:
+            self._aliases[name] = remark
+        return ok
 
     @staticmethod
     def _why_differs(name: str, remark: str) -> str:
@@ -1847,18 +1868,20 @@ class WeComDriver:
         chat：(群名, 是不是单聊)，记下这次往上翻了多少格，下次在这个聊天里找时往下滚够就行。
         sent_at：要找的消息是什么时候发的（本机时间）；某屏看到更早的时间分隔线就不再往上翻。
         image：找的是图片（以图找图，不识字）；这时为了看时间分隔线，只认聊天区正中那一竖条的字。
-        pages：最多看几屏，不给按 config.ini 的 find_pages（核对按备注点开的群时只看几屏）。
+        pages：最多看几屏，不给按 config.ini 的 find_pages（核对按备注点开的群时只看几屏）；
+               先回到最新消息时照样按 find_pages 算最远翻过多少格（发送程序刚启动、聊天停在上面很远时也回得来）。
         返回 (位置, 那一屏的截图)；没找到返回 (None, 最后一屏)；画面一直在动返回 (None, None)。
         """
         step = max(1, int(getattr(self.cfg, "page_notches", 3) or 3))
-        pages = pages or self._find_pages()
+        most = self._find_pages()
+        pages = min(pages, most) if pages else most
         if before_page:
             before_page()  # 滚轮之前先确认鼠标下面是企业微信，免得滚到盖在上面的别的程序
         self.gui.moveTo((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
         # 先回到最新消息：上次在这个聊天里找时可能往上翻了很多格、停在那里（撤回后、没发出时），往下滚得比那更多才回得来。
         # 记着上次翻了几格就按几格；没记着（发送程序刚启动、还没在这个聊天里找过）按最远的 step × (pages - 1) 格。
         # 这样最多看的屏数调大后，找近处的消息也不用每次多滚几十格（一格约 0.02 秒）
-        farthest = step * (pages - 1)
+        farthest = step * (most - 1)
         left = self._left_up.get(chat, farthest) if chat is not None else farthest
         self._wheel(-max(RECALL_BOTTOM_NOTCHES, left + 5))
         time.sleep(0.1)  # 滚轮发出后稍等动画开始，免得在还没动的时候就当成停稳了

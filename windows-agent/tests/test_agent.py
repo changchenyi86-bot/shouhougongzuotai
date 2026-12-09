@@ -784,6 +784,17 @@ def test_row_time():
         assert not row_time(text), text
 
 
+def test_near_name():
+    # 0.9.21（123358d）的 near_name 用例，合到 main 已有的 near_miss 上（同一个判断，只留一个函数）
+    name = "海澜集团-网易-BD-支持"
+    assert near_miss("海润集团-网易-BD-支持", name)  # 识字认错一个字（真机 12-09）
+    assert near_miss("海润集团－网易－BD－支持", name)  # 全角横线也算
+    assert not near_miss(name, name)
+    assert not near_miss("自助分析", "长安汽车-网易-BD-支持")  # 备注
+    assert not near_miss("海澜集团-网易-BD-支持二期", name)  # 名字更长的另一个群
+    assert not near_miss("海润之家-网易-BI-支持", name)  # 差了好几个字
+
+
 def test_look_alike_glyphs():
     from wecom_agent.matching import look_alike
     name = "恒丰银行-网易-BI运维-支持"
