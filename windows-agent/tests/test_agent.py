@@ -740,6 +740,50 @@ def test_remark_title(text, remark):
     assert remark_title(text, "长安汽车-网易-BD-支持") == remark
 
 
+@pytest.mark.parametrize("text,shown", [
+    ("恒丰银行-网易-Bl运维-支持(42)外部 41分钟前", "恒丰银行-网易-Bl运维-支持"),  # 真机 12-09
+    ("恒丰银行-网易-Bl运维-支持（42）外部41分钟前", "恒丰银行-网易-Bl运维-支持"),
+    ("自助分析(35) 外部 昨天 18:05", "自助分析"),
+    ("自助分析(35)外部 10：46", "自助分析"),
+    ("自助分析(35) 星期三", "自助分析"),
+    ("自助分析(35) 12/08", "自助分析"),
+    ("自助分析(35) 2026/12/08", "自助分析"),
+    ("自助分析(35) 刚刚", "自助分析"),
+    ("自助分析(35) 3小时前", "自助分析"),
+    ("周报群12/08", None),  # 名字里带日期、没有人数：不是群
+    ("41分钟前", None),
+])
+def test_group_row_ignores_time_on_the_right(text, shown):
+    from wecom_agent.matching import group_row
+    assert group_row(text) == shown
+
+
+def test_row_time():
+    from wecom_agent.matching import row_time
+    for text in ("41分钟前", "昨天", "昨天 18:05", "10:46", "10：46", "星期三", "12/08", "12月8日", "2026-12-08", "刚刚"):
+        assert row_time(text), text
+    for text in ("自助分析(35)", "外部", "测试1群", "12", "包含：张三"):
+        assert not row_time(text), text
+
+
+def test_look_alike_glyphs():
+    from wecom_agent.matching import look_alike
+    name = "恒丰银行-网易-BI运维-支持"
+    assert look_alike("恒丰银行-网易-Bl运维-支持", name)
+    assert look_alike("恒丰银行-网易-B1运维-支持", name)
+    assert look_alike("恒丰银行－网易－Bl运维－支持", name)  # 全角横线也算
+    assert not look_alike(name, name)  # 一模一样的不算「只差几个字形」
+    assert not look_alike("恒丰银行-网易-BD运维-支持", name)
+    assert not look_alike("恒丰银行-网易-BI运维-支持二期", name)
+    assert not look_alike("自助分析", "长安汽车-网易-BD-支持")
+    # 标题核对：只有点开时核对过最近聊天的群才按字形不分来比
+    assert remark_title("恒丰银行-网易-Bl运维-支持(42)外部 41分钟前", name) == "恒丰银行-网易-Bl运维-支持"
+    assert match_title("恒丰银行-网易-Bl运维-支持(42)", name, exact_name=True) is None
+    assert match_title("恒丰银行-网易-Bl运维-支持(42)", name, exact_name=True, glyphs=True).member_count == 42
+    assert match_title("恒丰银行-网易-BD运维-支持(42)", name, exact_name=True, glyphs=True) is None
+    assert find_title(["恒丰银行-网易-B1运维-支持(42) 外部"], name, True, exact_name=True, glyphs=True)
+
+
 def test_recent_seen_tolerates_wrapping_and_misread_ends():
     recent = ["我的识别码是 ABC-123，麻烦帮忙看一下报表为什么打不开[微笑]", "好的谢谢", "另一个群才有的一句话，这里看不到"]
     # 换行拆开、标点空格认得不一样、开头一个字认错，都还算看到了这一条；「好的谢谢」太短不算数

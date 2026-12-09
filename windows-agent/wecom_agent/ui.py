@@ -21,7 +21,7 @@ from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
-                                  match_title, match_truncated,
+                                  look_alike, match_title, match_truncated, row_time,
                                   group_row, message_text, normalize, quote_target, recent_seen, remark_title,
                                   separator_time)
 from wecom_agent.mention import Mention
@@ -1253,8 +1253,15 @@ class WeComDriver:
         """截好的标题图里是不是这个群。先用快办法识字；没对上再用原来的慢办法认一遍，两种都对不上才算不是。"""
         texts = [line.text for line in self.header_lines(rect, frame)]
         shown = self._aliases.get(name, name)  # 这个号给群设了备注：标题显示的是备注（打开时已核对过最近的聊天）
-        matches = (lambda lines: find_contact_title(lines, name)) if self._single else (
-            lambda lines: find_title(lines, shown, self.cfg.require_member_count, exact_name=True))
+        # 搜索结果里群名只差 I、l、1 这类字（识字认错）、点开时已核对过最近的聊天：标题也按这几个字不分来核对
+        glyphs = look_alike(shown, name)
+        need = self.cfg.require_member_count
+
+        def matches(lines):
+            if self._single:
+                return find_contact_title(lines, name)
+            return (find_title(lines, name, need, exact_name=True, glyphs=glyphs)
+                    or (shown != name and not glyphs and find_title(lines, shown, need, exact_name=True)))
         if matches(texts):
             return True, texts
         if slow:
@@ -1279,7 +1286,7 @@ class WeComDriver:
             if self._single:
                 raise UIError(f"当前打开的聊天不是和「{name}」的单聊（标题识别为：{seen_text}），未发送")
             if remark := self._aliases.get(name):
-                raise UIError(f"当前打开的聊天不是「{name}」（这个号给它设的备注「{remark}」；标题识别为：{seen_text}），未发送")
+                raise UIError(f"当前打开的聊天不是「{name}」（{self._shown_as(name, remark)}；标题识别为：{seen_text}），未发送")
             raise UIError(f"当前打开的聊天不是「{name}」（标题识别为：{seen_text}），未发送")
         self._header_seen = (name, frame)
 
@@ -1362,6 +1369,8 @@ class WeComDriver:
         """
         if not self._in_popup or any("包含" in text for text in self._result_texts):
             return None
+        # 右边单独认出来的时间（「41分钟前」）不拼进群名那一行，点的位置也只按群名那段算
+        shown = [ln for ln in shown if not row_time(ln.text)]
         rows = [OcrLine("".join(ln.text for ln in row), min(ln.x0 for ln in row), min(ln.y0 for ln in row),
                         max(ln.x1 for ln in row), max(ln.y1 for ln in row)) for row in _visual_rows(shown)]
         groups = [row for row in rows if group_row(row.text)]
@@ -1474,7 +1483,11 @@ class WeComDriver:
             line, remark = self._remark
             hits, self._truncated_hit = [line], False
             self._aliases[name] = remark
-            self._notes.append(f"搜群名只搜到显示为「{remark}」的群（这个号给群设的备注），点开后核对最近的聊天")
+            if look_alike(remark, name):
+                self._notes.append(f"搜群名只搜到一个群，群名识字认成了「{remark}」（只差 I、l、1 这类长得像的字），"
+                                   "点开后核对最近的聊天")
+            else:
+                self._notes.append(f"搜群名只搜到显示为「{remark}」的群（这个号给群设的备注），点开后核对最近的聊天")
         if not hits:
             self._search_failed()
             if not self._search_moved:
@@ -1488,7 +1501,8 @@ class WeComDriver:
             if self._single:
                 raise GroupNotFound(f"在企业微信里搜不到联系人「{name}」（备注可能改了，或这个号没有加他），未发送")
             if self._remark:
-                raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{self._remark[1]}」的群（多半是这个号给群设了备注），"
+                raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{self._remark[1]}」的群"
+                                    f"（{self._why_differs(name, self._remark[1])}），"
                                     "工作台没有这个群最近的聊天可以核对是不是它，未发送")
             raise GroupNotFound(f"在企业微信里搜不到群「{name}」（这个号可能不在这个群里，或群名改了），未发送")
         if len(hits) > 1:
@@ -1536,14 +1550,26 @@ class WeComDriver:
         seen = recent_seen(lines, self._recent)
         self._mark("核对最近的聊天")
         if seen:
-            log.info("「%s」在这个号里显示为备注「%s」：聊天里对上了工作台记的最近 %d 条里的 %d 条，当它是这个群",
-                     name, remark, len(self._recent), seen)
+            log.info("「%s」搜索结果显示为「%s」（%s）：聊天里对上了工作台记的最近 %d 条里的 %d 条，当它是这个群",
+                     name, remark, self._why_differs(name, remark), len(self._recent), seen)
             return
         shot = save_screen("remark")
-        log.warning("「%s」按备注「%s」点开后，聊天区认出 %d 行字，和工作台记的最近 %d 条都对不上（截图 %s）",
+        log.warning("「%s」按搜索结果里的「%s」点开后，聊天区认出 %d 行字，和工作台记的最近 %d 条都对不上（截图 %s）",
                     name, remark, len(lines), len(self._recent), shot)
-        raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{remark}」的群（多半是这个号给群设了备注），"
+        raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{remark}」的群（{self._why_differs(name, remark)}），"
                             "点开后聊天里看到的和工作台记的这个群最近的聊天对不上，怕发错群，未发送")
+
+    @staticmethod
+    def _why_differs(name: str, remark: str) -> str:
+        if look_alike(remark, name):
+            return "群名只差 I、l、1 这类长得像的字，多半是识字认错了"
+        return "多半是这个号给群设了备注"
+
+    @staticmethod
+    def _shown_as(name: str, remark: str) -> str:
+        if look_alike(remark, name):
+            return f"搜索结果里群名识字认成了「{remark}」"
+        return f"这个号给它设的备注「{remark}」"
 
     def _close_stray(self, stray: dict[int, tuple[str, tuple[int, int, int, int]]]) -> None:
         """关掉点开搜索结果后多出来的企业微信窗口：先按 Esc（它刚弹出来，键盘在它那里），没关掉再让它自己关。"""
