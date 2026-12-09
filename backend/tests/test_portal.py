@@ -133,7 +133,8 @@ def test_only_merged_parts(client, fake):
     assert client.delete("/api/portal/duty/leave/5").status_code == 200
     assert client.get("/api/portal/duty-calendar").status_code == 404
     assert client.post("/api/portal/duty/swap/5/approve").status_code == 404
-    # BI 变更管理：看、新建、编辑、更新进度、核实版本；旧系统的提交审批、开始、结束、回滚这些流程接口不转
+    # BI 运维任务：看、新建、编辑、更新进度、核实版本；提交审批、开始、结束、回滚这些流程接口旧页面上没有按钮（回滚是进度里的一个选项），
+    # 不转；旧系统没有删除变更的接口；升级统计只有旧的售后总览页在用
     for path in ("ops/changes", "ops/changes/7", "ops/change-schedule"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path
     assert client.post("/api/portal/ops/changes", json={}).status_code == 200
@@ -160,16 +161,21 @@ def test_only_merged_parts(client, fake):
     for path in ("ops/work-tasks/9/coordination", "ops/work-tasks/9/improvement"):
         assert client.put(f"/api/portal/{path}", json={}).status_code == 200, path
     assert client.post("/api/portal/ops/work-tasks", json={}).status_code == 200
-    # 按客户带出运维负责人的接口带环境地址；交付明细（团队分析里没用到）、开始、类型维护不转，统计只能看
+    # 任务类型管理：新增、编辑（含停用启用）、删除
+    assert client.post("/api/portal/ops/work-task-types", json={}).status_code == 200
+    assert client.put("/api/portal/ops/work-task-types/cluster_inspection", json={}).status_code == 200
+    assert client.delete("/api/portal/ops/work-task-types/cluster_inspection").status_code == 200
+    # 按客户带出运维负责人的接口带环境访问地址；交付明细、开始旧系统页面上没有入口，不转；统计只能看
     for path in ("ops/work-tasks/customer-ops-owners", "ops/work-task-stats/delivery-tasks"):
         assert client.get(f"/api/portal/{path}").status_code == 404, path
-    for path in ("ops/work-tasks/9/start", "ops/work-task-types", "ops/work-task-stats/analytics"):
+    for path in ("ops/work-tasks/9/start", "ops/work-task-types/cluster_inspection", "ops/work-task-stats/analytics"):
         assert client.post(f"/api/portal/{path}", json={}).status_code == 404, path
-    for path in ("ops/work-tasks/9/coordinate", "ops/work-task-types/upgrade", "ops/work-tasks/coordination"):
+    for path in ("ops/work-tasks/9/coordinate", "ops/work-task-types", "ops/work-task-types/Upgrade", "ops/work-tasks/coordination"):
         assert client.put(f"/api/portal/{path}", json={}).status_code == 404, path
+    assert client.delete("/api/portal/ops/work-task-types").status_code == 404
     assert client.put("/api/portal/customer-envs/remark", json={}).status_code == 404
     # 运维治理：列表、详情、可选客户、具体环境、新建、编辑、确认环境建计划、批量安排、关联已完成工单、移除关联、登记结果、
-    # 保存效果、关闭；阻塞历史只读。按环境列全部客户的接口、旧的按编号直接挂任务、删除都不转
+    # 保存效果、关闭；阻塞历史只读。按环境列全部客户、按编号直接挂任务旧页面上没有入口，旧系统也没有删除治理事项的接口，都不转
     for path in ("ops/governance", "ops/governance/4", "ops/governance/customers", "ops/governance/4/environment-options",
                  "ops/work-tasks/block-history"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path
@@ -195,7 +201,8 @@ def test_only_merged_parts(client, fake):
     assert client.put("/api/portal/ops/team-board", json={}).status_code == 404
     assert client.get("/api/portal/ops/team-board/12/cases").status_code == 404
     assert client.post("/api/portal/ops/team-board/12/archive", json={}).status_code == 404
-    # 故障与投诉、跟进与方案：只走 ED 范围的接口；没有删除、确认响应、验证、转任务，通用的 ops/incidents 也不转
+    # 故障与投诉、跟进与方案：只走 ED 范围的接口；删除、确认响应、验证、转任务旧页面上没有按钮（只在旧系统已停用的复盘页里），
+    # 不转；通用的 ops/incidents 也不转
     for path in ("ops/ed-incidents", "ops/ed-incidents/metrics", "ops/ed-incidents/3", "ops/ed-retrospectives", "ops/ed-retrospectives/7", "ops/ed-retrospectives/incident/3"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path
     for path in ("ops/ed-incidents", "ops/ed-retrospectives/summary", "ops/ed-retrospectives/7/task"):
@@ -219,7 +226,7 @@ def test_only_merged_parts(client, fake):
         assert client.delete(f"/api/portal/{path}").status_code == 404, path
     assert client.put("/api/portal/ops/ed-versions/environments/301", json={}).status_code == 404
     assert client.post("/api/portal/ops/ed-versions/history", json={}).status_code == 404
-    # 运维目标看板：看板和指标明细只读；旧系统的指标快照、写操作不转
+    # 运维目标看板：看板和指标明细只读；指标趋势旧看板没用到，旧系统也没有写看板的接口，不转
     for path in ("ops/ed-dashboard", "ops/ed-dashboard/details"):
         assert client.get(f"/api/portal/{path}").status_code == 200, path
     assert client.post("/api/portal/ops/ed-dashboard", json={}).status_code == 404

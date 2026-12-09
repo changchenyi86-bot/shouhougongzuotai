@@ -1,4 +1,4 @@
-// 演示模式：BI 变更管理的虚构数据。权限、校验、版本台账照旧系统的规则算。
+// 演示模式：BI 运维任务的虚构数据。权限、校验、版本台账照旧系统的规则算。
 import { MockHttpError } from "./httpError";
 import { identity, progressOf, scheduleTime, versionText, type Change, type Inventory } from "../portal/changes/api";
 

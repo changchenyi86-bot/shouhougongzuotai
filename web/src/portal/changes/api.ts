@@ -1,4 +1,4 @@
-// BI 变更管理（旧运维门户「BI变更管理」：变更记录、排期与版本看板）的接口和口径。
+// BI 运维任务（旧运维门户叫「BI变更管理」：任务记录、排期与版本看板）的接口和口径。
 // 数据、校验、权限、版本同步都在旧系统；这里的筛选、校验、冲突检查、版本推定照旧系统前端写，两边看到的一样。
 import { portalGet, portalSend, rolesOf, type PortalUser } from "../api";
 
@@ -78,7 +78,7 @@ export interface Change {
   can_update?: boolean;
 }
 
-/* ---------- 变更记录：筛选 ---------- */
+/* ---------- 任务记录：筛选 ---------- */
 
 export const PROGRESS_OPTIONS = ["准备中", "执行中", "待验证", "已完成", "暂停", "回滚"];
 export const RISK_LABELS: Record<string, string> = { low: "低风险", medium: "中风险", high: "高风险" };

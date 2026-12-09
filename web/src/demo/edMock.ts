@@ -430,10 +430,43 @@ function newTask(d: Row, me: EdMe, source: string): Row {
   };
 }
 
+/* 任务类型管理：校验和报错照旧系统（英文原因由页面换成中文）；只有任务管理员能改；在用的类型不能删 */
+const TYPE_CODE = /^[a-z][a-z0-9_]{1,63}$/;
+function handleTypes(path: string, q: URLSearchParams, method: string, d: Row, me: EdMe): unknown {
+  if (path === "ops/work-task-types" && method === "GET")
+    return ok({ items: clone(TYPES.filter((t) => t.enabled || q.get("include_disabled") === "1").sort((a, b) => Number(a.sort) - Number(b.sort))) });
+  if (!isAdmin(me)) fail(403, "forbidden");
+  const name = String(d.name ?? "").trim();
+  const sort = Number(d.sort ?? 0);
+  if (path === "ops/work-task-types" && method === "POST") {
+    const code = String(d.code ?? "").trim();
+    if (!TYPE_CODE.test(code) || !name || name === "日常任务") fail(400, "invalid work task type payload");
+    if (TYPES.some((t) => t.code === code)) fail(409, "work task type code already exists");
+    const t = { code, name, sort, enabled: d.enabled !== false };
+    TYPES.push(t);
+    return ok(t);
+  }
+  const code = decodeURIComponent(path.slice("ops/work-task-types/".length));
+  const t = TYPES.find((x) => x.code === code);
+  if (method === "PUT") {
+    if (!name || name === "日常任务") fail(400, "invalid work task type payload");
+    if (!t) fail(404, "work task type not found");
+    Object.assign(t!, { name, sort, enabled: d.enabled !== false });
+    return ok({ ...t });
+  }
+  if (method === "DELETE") {
+    if (!t) fail(404, "work task type not found");
+    if (tasks.some((x) => x.task_type === t!.name)) fail(409, "work task type is in use");
+    TYPES.splice(TYPES.indexOf(t!), 1);
+    return ok({ deleted: true });
+  }
+  return undefined;
+}
+
 export function handleEdTasks(path: string, q: URLSearchParams, method: string, d: Row, me: EdMe): unknown {
   seed();
   const get = method === "GET";
-  if (path === "ops/work-task-types" && get) return ok({ items: clone(TYPES) });
+  if (path.startsWith("ops/work-task-types")) return handleTypes(path, q, method, d, me);
   if (path === "ops/work-task-stats" && get) {
     const rows = filtered(q, me);
     const count = (s: string) => rows.filter((t) => t.status === s).length;

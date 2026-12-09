@@ -14,6 +14,11 @@ const PLAIN: Record<string, string> = {
   "url must start with http(s)://": "网址要以 http:// 或 https:// 开头",
   "invalid id": "编号不对",
   "Not Found": "这个功能还没搬进工作台",
+  // ED运维任务的类型管理
+  "work task type not found": "这个类型不存在，可能已经被删除，请刷新后再试",
+  "invalid work task type payload": "类型标识要以小写字母开头，只用小写字母、数字和下划线，2 到 64 位；名称不能为空，也不能叫「日常任务」",
+  "work task type code already exists": "这个类型标识已经有了，换一个",
+  "work task type is in use": "已有任务在用这个类型，不能删除；可以改成「停用」，停用不影响历史任务",
 };
 
 export class PortalError extends Error {

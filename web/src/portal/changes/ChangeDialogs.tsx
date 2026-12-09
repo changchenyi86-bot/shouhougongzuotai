@@ -1,4 +1,4 @@
-// BI 变更的详情、更新进度、核实环境版本三个弹窗，字段和校验照旧系统
+// BI 运维任务的详情、更新进度、核实环境版本三个弹窗，字段和校验照旧系统
 import { useState } from "react";
 import Modal from "../duty/Modal";
 import {
@@ -58,7 +58,7 @@ export function ChangeDetail({
   const logs = (record.progress_logs || []).slice().reverse();
   return (
     <Modal
-      title={record.customer_name || record.title || "BI变更详情"}
+      title={record.customer_name || record.title || "BI运维任务详情"}
       description={record.change_id}
       size="3xl"
       onClose={onClose}
@@ -228,7 +228,7 @@ export function ProgressDialog({
   };
   return (
     <Modal
-      title="更新BI变更进度"
+      title="更新BI运维任务进度"
       description={record.customer_name}
       size="2xl"
       busy={busy}

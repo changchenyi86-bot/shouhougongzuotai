@@ -75,7 +75,7 @@ import { BlockDialog, CompleteDialog, DeleteDialog, StatusTag, TaskActions, Task
 import { CUSTOMER_LIST, DailyReportModal, EditTaskModal, PlanBatchModal } from "./TaskForms";
 import BoardPanel from "./board/BoardPanel";
 import type { BoardKind } from "./board/api";
-import { buildTaskBody, defaultPlanCommon, emptyPlanRow, oldURL, readPref, rowActions, savePref, taskToForm, versionsURL, type ActionKey, type PlanCommon, type PlanRow, type TaskFormValues } from "./logic";
+import { buildTaskBody, defaultPlanCommon, emptyPlanRow, readPref, rowActions, savePref, taskToForm, versionsURL, type ActionKey, type PlanCommon, type PlanRow, type TaskFormValues } from "./logic";
 import "../portal.css";
 import "../duty/duty.css";
 import "../changes/changes.css";
@@ -88,10 +88,11 @@ import { GOV_HOME, govHash, readGovHash, type GovRoute } from "./governance/api"
 import TeamPanel from "./team/TeamPanel";
 import { readTeamHash, teamHash, type TeamView } from "./team/api";
 import VersionsPanel from "./versions/VersionsPanel";
+import TypesPanel from "./types/TypesPanel";
 import { VERSIONS_HOME, readVersionsHash, versionsHash, type VersionsRoute } from "./versions/api";
 
-/** 旧系统这一页的页签，顺序照旧系统；版本台账是「任务配置 → 版本管理」进去的单独一页，不在页签里 */
-type HubTab = "tasks" | "team" | "defects" | "information" | "incidents" | "governance" | "versions";
+/** 旧系统这一页的页签，顺序照旧系统；版本台账、类型管理是「任务配置」里进去的单独一页，不在页签里 */
+type HubTab = "tasks" | "team" | "defects" | "information" | "incidents" | "governance" | "versions" | "types";
 const HUB_TABS: { label: string; tab: HubTab; icon: typeof Bug }[] = [
   { label: "ED运维任务", tab: "tasks", icon: ClipboardList },
   { label: "运维团队分析", tab: "team", icon: BarChart3 },
@@ -105,13 +106,14 @@ const HUB_TABS: { label: string; tab: HubTab; icon: typeof Bug }[] = [
  * 故障与投诉三个子页 #ed-tasks/incidents/7、#ed-tasks/complaints、#ed-tasks/retro/4（打开跟进记录 4），
  * 运维治理 #ed-tasks/governance/41（/mine 只看我待确认的客户）、#ed-tasks/governance/new/retro/4（带来源新建）、#ed-tasks/block-history，
  * 运维团队分析 #ed-tasks/team/personnel，带筛选的任务列表 #ed-tasks/list?assignee=…（团队分析点数字过来，读完筛选就换回 #ed-tasks），
- * 版本台账 #ed-tasks/versions/history?instance=5
+ * 版本台账 #ed-tasks/versions/history?instance=5，任务类型管理 #ed-tasks/types
  */
 type View = { tab: HubTab; id: number; section: Section; gov: GovRoute; team: TeamView; versions: VersionsRoute; list?: TaskFilters };
 function readHash(): View {
   const rest = { gov: GOV_HOME, team: "overview" as TeamView, versions: VERSIONS_HOME };
   const versions = readVersionsHash(location.hash);
   if (versions) return { tab: "versions", id: 0, section: "incidents", ...rest, versions };
+  if (location.hash === "#ed-tasks/types") return { tab: "types", id: 0, section: "incidents", ...rest };
   const gov = readGovHash(location.hash);
   if (gov) return { tab: "governance", id: 0, section: "incidents", ...rest, gov };
   const team = readTeamHash(location.hash);
@@ -129,6 +131,7 @@ function readTaskHash(): Pick<View, "tab" | "id" | "section"> {
 }
 const hashOf = ({ tab, id, section, gov, team, versions }: View) => {
   if (tab === "versions") return versionsHash(versions);
+  if (tab === "types") return "#ed-tasks/types";
   if (tab === "governance") return govHash(gov);
   if (tab === "team") return teamHash(team);
   if (tab === "tasks") return id ? `#ed-tasks/task/${id}` : "#ed-tasks";
@@ -184,7 +187,7 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
     setView(next);
     history.replaceState(null, "", hashOf(next));
   }, []);
-  const leaveVersions = useCallback(() => {
+  const backToTasks = useCallback(() => {
     location.hash = "#ed-tasks";
   }, []);
   const goIncidents = useCallback((section: Section, id = 0) => go("incidents", id, section), [go]);
@@ -204,7 +207,13 @@ export default function EdTasksPage({ notify }: { notify: (text: string) => void
   if (view.tab === "versions")
     return (
       <div className="dt-page et-page">
-        <VersionsPanel me={me} notify={notify} route={view.versions} onRoute={goVersions} onBack={leaveVersions} />
+        <VersionsPanel me={me} notify={notify} route={view.versions} onRoute={goVersions} onBack={backToTasks} />
+      </div>
+    );
+  if (view.tab === "types")
+    return (
+      <div className="dt-page et-page">
+        <TypesPanel me={me} notify={notify} onBack={backToTasks} />
       </div>
     );
   return (
@@ -635,10 +644,7 @@ function TasksPanel({
                   <a href={versionsURL()}>版本管理</a>
                 )}
                 {admin && (
-                  <a href={oldURL("/ops/work-tasks/types")} target="_blank" rel="noreferrer">
-                    类型管理
-                    <ArrowUpRight size={13} aria-hidden="true" />
-                  </a>
+                  <a href="#ed-tasks/types">类型管理</a>
                 )}
               </div>
             </details>

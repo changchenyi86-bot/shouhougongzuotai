@@ -1,4 +1,4 @@
-// 新建、编辑 BI 变更记录：字段、必填、环境选择、历史版本推荐、排期冲突检查、草稿都照旧系统
+// 新建、编辑 BI 运维任务：字段、必填、环境选择、历史版本推荐、排期冲突检查、草稿都照旧系统
 import { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../duty/Modal";
 import PeopleInput from "../PeopleInput";
@@ -190,7 +190,7 @@ export default function ChangeFormModal({
 
   return (
     <Modal
-      title={editingID ? "编辑BI变更记录" : "新建BI变更记录"}
+      title={editingID ? "编辑BI运维任务" : "新建BI运维任务"}
       description="明确选择生产、测试或灾备环境。已完成或人工确认的版本将同步到对应的客户环境。"
       size="4xl"
       busy={submitting}
@@ -253,7 +253,7 @@ export default function ChangeFormModal({
           <label className="dt-field">
             <span>环境类型 *</span>
             <select
-              aria-label="BI变更环境类型"
+              aria-label="BI运维任务环境类型"
               value={biChangeEnvironment(form.environment)}
               onChange={(e) => {
                 const v = e.target.value;
@@ -291,7 +291,7 @@ export default function ChangeFormModal({
             <label className="dt-field bc-span2 bc-env-box">
               <span>具体环境{candidates.length > 1 ? " *" : ""}</span>
               <select
-                aria-label="BI变更具体环境"
+                aria-label="BI运维任务具体环境"
                 value={form.environment_instance_id || ""}
                 onChange={(e) => {
                   const c = candidates.find((x) => x.id === Number(e.target.value));
