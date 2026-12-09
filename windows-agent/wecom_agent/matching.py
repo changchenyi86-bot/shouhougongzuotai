@@ -203,6 +203,11 @@ def _letters(text: str) -> str:
     return "".join(ch for ch in normalize(_EMOJI.sub("", text)) if ch.isalnum())
 
 
+def recent_usable(recent: list[str] | None) -> bool:
+    """工作台记的最近几条里有没有够长、能拿来核对的（recent_seen 只认这些）。"""
+    return any(len(_letters(text)) >= RECENT_MIN for text in recent or [])
+
+
 def recent_seen(lines: list[str], recent: list[str]) -> int:
     """聊天区识字的结果（按屏幕上从上到下的顺序）里，看得到 recent（工作台记的这个群最近几条文字消息）里的几条。
 

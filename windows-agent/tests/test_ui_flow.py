@@ -2582,9 +2582,33 @@ def test_remarked_group_sent_after_recent_chat_matches(chat):
 def test_remarked_group_not_sent_when_recent_chat_differs(chat):
     remarked(chat)
     r = chat.driver.send(REMARKED, "已经在查了", recent=["别的群里说的话，和这个群一点关系都没有"])
-    assert not r.ok and "自助分析" in r.error and "对不上" in r.error
+    assert not r.ok and "自助分析" in r.error and "设了备注" in r.error
+    assert f"往上看了 {ui.REMARK_PAGES} 屏聊天，和工作台记的这个群最近的聊天都对不上" in r.error
     assert r.reason == "group_not_found" and r.nothing_sent and chat.sent == []
     assert chat.inputs.get(REMARKED, "") == ""  # 一个字都没填
+
+
+def test_remarked_group_recent_chat_found_a_few_screens_up(chat):
+    # 最新一屏只有图片和短话（真机 12-09 海澜集团群：两张大截图把前面的文字顶出去了）：往上翻两屏找到就发
+    remarked(chat)
+    chat.messages[REMARKED] = [
+        {"kind": "文字", "value": "我的识别码是 ABC-123，麻烦帮忙看一下报表为什么打不开", "own": False, "dist": 1300},
+        {"kind": "图片", "value": "截图.png", "own": False},
+        {"kind": "文字", "value": "收到", "own": True, "dist": 0}]
+    r = chat.driver.send(REMARKED, "已经在查了", recent=RECENT)
+    assert r.ok, r.error
+    assert chat.sent == [(REMARKED, "已经在查了")]
+
+
+def test_remarked_group_recent_chat_too_far_up_not_sent(chat):
+    # 只往上看 REMARK_PAGES 屏：再往上才有的老消息不拿来核对，宁可不发
+    remarked(chat)
+    chat.messages[REMARKED] = [
+        {"kind": "文字", "value": "我的识别码是 ABC-123，麻烦帮忙看一下报表为什么打不开", "own": False, "dist": 3000},
+        {"kind": "文字", "value": "收到", "own": True, "dist": 0}]
+    r = chat.driver.send(REMARKED, "已经在查了", recent=RECENT)
+    assert not r.ok and f"往上看了 {ui.REMARK_PAGES} 屏" in r.error and r.reason == "group_not_found" and chat.sent == []
+    assert chat.offset == 0  # 核对完滚回了最新消息
 
 
 def test_remarked_group_without_recent_chat_not_sent(chat):
@@ -2670,18 +2694,30 @@ def test_look_alike_group_sent_after_recent_chat_matches(chat, monkeypatch, head
 
 
 def test_look_alike_group_not_sent_when_recent_chat_differs(chat, monkeypatch):
-    look_alike(chat, monkeypatch)
+    # 标题也认成了 Bl（不是群名本身）：要对上最近的聊天才发
+    look_alike(chat, monkeypatch, header="Bl")
     r = chat.driver.send(HENGFENG, "已经在查了", recent=["别的群里说的话，和这个群一点关系都没有"])
-    assert not r.ok and "长得像" in r.error and "对不上" in r.error
+    assert not r.ok and "长得像" in r.error and "最近的聊天都对不上" in r.error
     assert r.reason == "group_not_found" and r.nothing_sent and chat.sent == []
     assert chat.inputs.get(HENGFENG, "") == ""
 
 
 def test_look_alike_group_without_recent_chat_not_sent(chat, monkeypatch):
-    look_alike(chat, monkeypatch)
+    look_alike(chat, monkeypatch, header="Bl")
     r = chat.driver.send(HENGFENG, "已经在查了", recent=None)
     assert not r.ok and "长得像" in r.error and "没有这个群最近的聊天" in r.error
     assert r.reason == "group_not_found" and chat.sent == []
+
+
+@pytest.mark.parametrize("recent", [None, ["别的群里说的话，和这个群一点关系都没有"]])
+def test_look_alike_group_sent_when_title_is_the_name(chat, monkeypatch, recent):
+    # 只有搜索面板里认错了、点开后标题就是群名本身：和搜到同名结果一样，按标题核对过就发，不看最近的聊天
+    look_alike(chat, monkeypatch)
+    r = chat.driver.send(HENGFENG, "已经在查了", recent=recent)
+    assert r.ok, r.error
+    assert chat.sent == [(HENGFENG, "已经在查了")]
+    assert any("标题就是「恒丰银行-网易-BI运维-支持」" in note for note in chat.driver._notes)
+    assert chat.driver._aliases == {}  # 按群名本身核对标题，不再认 Bl
 
 
 def test_look_alike_header_still_checked(chat, monkeypatch):
@@ -2735,6 +2771,56 @@ def test_misread_group_not_sent_when_older_pages_differ_either(chat, monkeypatch
     assert "只差一两个字，多半是识字认错了" in r.error and "设了备注" not in r.error
     assert f"往上看了 {ui.REMARK_PAGES} 屏" in r.error
     assert chat.offset == 0
+
+
+# ---- 同一件事，点开后标题就是群名本身（0.9.22）：识字把群名里的一个字认成了别的字（真机 12-09 平台-小数：搜「海澜集团-网易-BD-支持」只出来这一个群，
+# 搜索面板里认成「海润集团…」；这个号没设备注，点开后标题是对的，可最新一屏只有两张截图和「@平台-小帆」「收到」，
+# 和工作台记的最近的聊天对不上，三次都没发） ----
+
+HL_TEXTS = ["@蒹葭 老师你们的大版本是9.0版本码，帮忙在eaysops这边截个图", "老师麻烦帮忙生产环境easyops这边复制一下"]
+
+
+def misread(chat, monkeypatch, *, header=False):
+    """搜索面板里把「澜」认成「润」；header=True：聊天标题里也认成「润」。最近的文字都被图片顶到了上面几屏外。"""
+    chat.popup = POPUP
+    chat.groups[HAILAN] = 21
+    chat.messages[HAILAN] = [
+        {"kind": "文字", "value": HL_TEXTS[0], "own": False, "dist": 4000},
+        {"kind": "图片", "value": "easyops.png", "own": True},
+        {"kind": "文字", "value": "@平台-小帆", "own": False, "dist": 120},
+        {"kind": "文字", "value": "收到", "own": True, "dist": 0}]
+    original = chat.ocr
+
+    def ocr(box, image=None, like=None):
+        lines = original(box, image, like)
+        if box == chat.popup or (header and box == HEADER):
+            return [OcrLine(ln.text.replace("澜", "润"), ln.x0, ln.y0, ln.x1, ln.y1) for ln in lines]
+        return lines
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+
+
+@pytest.mark.parametrize("recent", [HL_TEXTS, None])
+def test_misread_group_sent_when_title_is_the_name(chat, monkeypatch, recent):
+    misread(chat, monkeypatch)
+    r = chat.driver.send(HAILAN, "麻烦下载下这些升级安装包", recent=recent)
+    assert r.ok, r.error
+    assert chat.sent == [(HAILAN, "麻烦下载下这些升级安装包")]
+    assert any("识字认成了「海润集团-网易-BD-支持」（群名只差一两个字" in note for note in chat.driver._notes)
+    assert any("标题就是「海澜集团-网易-BD-支持」" in note for note in chat.driver._notes)
+    assert chat.offset == 0  # 标题对上了就不翻屏
+
+
+def test_misread_group_title_also_misread_checks_recent_chat(chat, monkeypatch):
+    # 标题也认错了：当不了群名本身，要对上最近的聊天；最近的文字在 REMARK_PAGES 屏以外，不发，并说清楚多半是识字认错了
+    misread(chat, monkeypatch, header=True)
+    r = chat.driver.send(HAILAN, "麻烦下载下这些升级安装包", recent=HL_TEXTS)
+    assert not r.ok and r.reason == "group_not_found" and r.nothing_sent and chat.sent == []
+    assert "只差一两个字，多半是识字认错了" in r.error and "设了备注" not in r.error
+    # 最近的文字往上两屏就看得到：照常发
+    chat.messages[HAILAN][0]["dist"] = 1300
+    r = chat.driver.send(HAILAN, "麻烦下载下这些升级安装包", recent=HL_TEXTS)
+    assert r.ok, r.error
 
 
 def test_remarked_group_with_time_on_the_right(chat):
