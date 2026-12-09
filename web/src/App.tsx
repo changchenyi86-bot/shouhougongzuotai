@@ -22,6 +22,7 @@ import ChangesPage from "./portal/changes/ChangesPage";
 import EdTasksPage from "./portal/edtasks/EdTasksPage";
 import DashboardPage from "./portal/dashboard/DashboardPage";
 import { fetchTaskBadge } from "./portal/tasks/api";
+import { fetchUpgradeAccess } from "./upgrades/api";
 import { PortalError } from "./portal/api";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
 import UserMenu from "./UserMenu";
@@ -66,6 +67,7 @@ function pageOfHash(hash: string): Page | null {
   if (hash.startsWith("#tickets/")) return "工单";
   if (hash.startsWith("#team/")) return "团队设置";
   if (hash.startsWith("#ed-tasks/")) return "ED运维任务";
+  if (hash.startsWith("#bi-changes/")) return "BI运维任务";
   if (hash.startsWith("#customers?")) return "客户资料";
   return PAGES.find((p) => HASH[p] && HASH[p] === hash) ?? null;
 }
@@ -123,6 +125,7 @@ export default function App() {
   const [knowledgeBadge, setKnowledgeBadge] = useState(0);
   const [ticketBadge, setTicketBadge] = useState(0);
   const [taskBadge, setTaskBadge] = useState(0);
+  const [upgradeBadge, setUpgradeBadge] = useState(0);
   // 旧运维门户没接上、旧系统里没有这个人时，不再一直问
   const [taskBadgeOn, setTaskBadgeOn] = useState(true);
   // 要打开的工单（#tickets/<id> 链接、会话页点进来）；跳回聊天时要打开的群和放进输入框的回复
@@ -245,6 +248,15 @@ export default function App() {
 
   useVisibleInterval(loadTaskBadge, 60_000, working && taskBadgeOn);
 
+  // BI运维任务红点：等 BI 运维审批的升级申请（只有 BI 运维的人有数）
+  const loadUpgradeBadge = useCallback(() => {
+    fetchUpgradeAccess()
+      .then((a) => setUpgradeBadge(a.can_approve ? a.pending_count : 0))
+      .catch(() => setUpgradeBadge(0));
+  }, []);
+
+  useVisibleInterval(loadUpgradeBadge, 60_000, working);
+
   const openTicket = useCallback((id: string) => {
     setTicketOpen({ id, key: Date.now() });
     setPage("工单");
@@ -320,6 +332,9 @@ export default function App() {
               )}
               {p === "售后任务" && taskBadge > 0 && (
                 <small className="nav-badge" title="指给你、还没认领的售后任务">{taskBadge}</small>
+              )}
+              {p === "BI运维任务" && upgradeBadge > 0 && (
+                <small className="nav-badge" title="等你审批的升级申请">{upgradeBadge}</small>
               )}
               {p === "工单" && ticketBadge > 0 && (
                 <small className="nav-badge" title="要你处理的工单：分给你还没接的、快超时或已超时的、待回复客户的、客户回了的">{ticketBadge}</small>
@@ -430,7 +445,7 @@ export default function App() {
         {current === "值班排班" && <DutyPage />}
         {current === "目标看板" && <DashboardPage />}
         {current === "ED运维任务" && <EdTasksPage notify={notify} />}
-        {current === "BI运维任务" && <ChangesPage notify={notify} />}
+        {current === "BI运维任务" && <ChangesPage notify={notify} onOpenChat={(c, g) => openChat(c, g)} onUpgradesChanged={loadUpgradeBadge} />}
         {current === "内部导航" && <NavPage notify={notify} />}
         {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}

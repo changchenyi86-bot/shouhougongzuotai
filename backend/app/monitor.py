@@ -477,6 +477,7 @@ def check_jobs(session: Session) -> list[Item]:
         _loop_item("route_waiting", group, "没人接的会话自动分配", True, max(settings.waiting_assign_seconds, 10)),
         _loop_item("auto_review", group, "知识自动审核", settings.auto_review_enabled, max(settings.auto_review_sweep_seconds, 30)),
         _loop_item("ticket_sweep", group, "工单巡检（时限提醒、EP 状态同步）", True, max(settings.ticket_sweep_seconds, 1)),
+        _loop_item("upgrade_sweep", group, "升级申请读回 BI运维任务进度", settings.upgrade_sync_seconds > 0, max(settings.upgrade_sync_seconds, 1)),
     ]
     # 滚动题库：每天 eval_refresh_hour 点补题，每周一次自动评测
     rolling = settings.eval_rolling_set

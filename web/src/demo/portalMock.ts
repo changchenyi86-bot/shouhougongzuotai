@@ -36,6 +36,8 @@ type EnvSeed = {
   version?: number;
   confirmed?: boolean;
   archived?: boolean;
+  /** 有数BI 已确认的版本（由 BI 运维任务验证过） */
+  bi?: string;
 };
 type WorkspaceSeed = {
   customer: number;
@@ -692,7 +694,7 @@ const WORKSPACE_SEEDS: WorkspaceSeed[] = [
     product: "有数BI",
     ops: "胡耀民",
     remark: "大促期间安排专人值守。",
-    envs: [{ type: "PROD", line: "门店" }, { type: "TEST", line: "门店" }, { type: "SIM", line: "门店" }]
+    envs: [{ type: "PROD", line: "门店", bi: "V10.0-Update09" }, { type: "TEST", line: "门店" }, { type: "SIM", line: "门店" }]
   },
   {
     customer: 6, product: "数开平台", ops: "唐已杰", remark: "", envs: [{ type: "PROD", line: "供应链" }, {
@@ -974,9 +976,9 @@ function makeWorkspace(id: number, product: string, registered: boolean): Row {
         updated_at: day(-3), created_by: "李四", updated_by: "李四", version_registered: !!version
       };
       if (product === "有数BI") {
-        instance.bi_version = {
-          reason_code: "no_evidence", status: "pending", reason: "尚无人工确认的版本记录"
-        };
+        instance.bi_version = env.bi
+          ? { status: "confirmed", version: env.bi, basis: "BI运维任务验证完成", source_at: day(-20) }
+          : { reason_code: "no_evidence", status: "pending", reason: "尚无人工确认的版本记录" };
       }
       return instance;
     });

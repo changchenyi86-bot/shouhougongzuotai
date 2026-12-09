@@ -87,9 +87,12 @@ const LINKS: Record<string, CustomerCard["link"]> = {
   g1: { customer: "示例银行", source: "bind", candidates: [], updated_by: null },
   g2: { customer: "示例制造", source: "tasks", candidates: [], updated_by: null },
   g4: { customer: "示例证券", source: "bind", candidates: [], updated_by: null },
+  g3: { customer: "示例山川零售", source: "tasks", candidates: [], updated_by: null },
   wrOgQ1cDEMO7Fk3a: { customer: null, source: "bind", candidates: ["示例银行", "示例证券"], updated_by: null },
   "single:zt-ops:wmDEMOp3Lm0000000000000000000000": { customer: "示例证券", source: "groups", candidates: [], updated_by: null },
 };
+/** 群对应的客户（演示的升级申请用） */
+export const linkedCustomer = (groupId: string) => LINKS[groupId]?.customer ?? null;
 const CONTACTS: Record<string, CustomerCard["contact"]> = {
   "single:zt-ops:wmDEMOp3Lm0000000000000000000000": {
     account_id: "zt-ops", account_name: "中台运维", contact_name: "sln", corp_name: null, contact_type: "wechat",
