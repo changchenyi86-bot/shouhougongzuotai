@@ -21,6 +21,7 @@ import DutyPage from "./portal/duty/DutyPage";
 import ChangesPage from "./portal/changes/ChangesPage";
 import EdTasksPage from "./portal/edtasks/EdTasksPage";
 import DashboardPage from "./portal/dashboard/DashboardPage";
+import HelpVideosPage from "./help/HelpVideosPage";
 import { fetchTaskBadge } from "./portal/tasks/api";
 import { fetchUpgradeAccess } from "./upgrades/api";
 import { PortalError } from "./portal/api";
@@ -43,6 +44,7 @@ const ICONS: Record<string, string> = {
   评测: "M9 4h6M10 4v5.5L5.2 17.4A1.7 1.7 0 0 0 6.7 20h10.6a1.7 1.7 0 0 0 1.5-2.6L14 9.5V4M7.5 14h9",
   积分排名: "M5 20V11M12 20V5M19 20v-6",
   内部导航: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM15.5 8.5l-2 5-5 2 2-5z",
+  操作演示: "M5.5 4h13A1.5 1.5 0 0 1 20 5.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 15.5v-10A1.5 1.5 0 0 1 5.5 4zM9 20.5h6M10.5 8.2v4.6l4-2.3z",
   运营看板: "M4 4v16h16M8 15l3.5-4 3 2.5L20 7",
   模型用量: "M4 16a8 8 0 1 1 16 0M12 16l3.5-4.5M3 20h18",
   收起: "M15 6l-6 6 6 6",
@@ -51,14 +53,14 @@ const ICONS: Record<string, string> = {
     "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35M15.5 4.6a3 3 0 0 1 0 5.8",
 };
 
-type Page = "会话" | "工单" | "售后任务" | "客户资料" | "值班排班" | "目标看板" | "ED运维任务" | "BI运维任务" | "知识库" | "采纳统计" | "评测" | "内部导航" | "运营看板" | "模型用量" | "团队设置";
-const PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI运维任务", "知识库", "采纳统计", "评测", "内部导航", "运营看板", "模型用量", "团队设置"];
-const MAIN_PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI运维任务", "知识库", "采纳统计", "评测", "内部导航"];
+type Page = "会话" | "工单" | "售后任务" | "客户资料" | "值班排班" | "目标看板" | "ED运维任务" | "BI运维任务" | "知识库" | "采纳统计" | "评测" | "内部导航" | "操作演示" | "运营看板" | "模型用量" | "团队设置";
+const PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI运维任务", "知识库", "采纳统计", "评测", "内部导航", "操作演示", "运营看板", "模型用量", "团队设置"];
+const MAIN_PAGES: Page[] = ["会话", "工单", "售后任务", "客户资料", "值班排班", "目标看板", "ED运维任务", "BI运维任务", "知识库", "采纳统计", "评测", "内部导航", "操作演示"];
 const ADMIN_PAGES: Page[] = ["运营看板", "模型用量", "团队设置"];
 // 开发：只有运营看板（不接会话、不接工单，别的页面后台也不让进）
 const DEV_PAGES: Page[] = ["运营看板"];
 const SOON = ["积分排名"];
-const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 目标看板: "#ed-dashboard", ED运维任务: "#ed-tasks", BI运维任务: "#bi-changes", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
+const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 目标看板: "#ed-dashboard", ED运维任务: "#ed-tasks", BI运维任务: "#bi-changes", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 操作演示: "#help", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
 
 /** 地址对应哪一页；认不出的返回 null */
 function pageOfHash(hash: string): Page | null {
@@ -69,6 +71,7 @@ function pageOfHash(hash: string): Page | null {
   if (hash.startsWith("#ed-tasks/")) return "ED运维任务";
   if (hash.startsWith("#bi-changes/")) return "BI运维任务";
   if (hash.startsWith("#customers?")) return "客户资料";
+  if (hash.startsWith("#help/")) return "操作演示";
   return PAGES.find((p) => HASH[p] && HASH[p] === hash) ?? null;
 }
 const pageFromHash = (): Page => pageOfHash(location.hash) ?? "会话";
@@ -447,6 +450,7 @@ export default function App() {
         {current === "ED运维任务" && <EdTasksPage notify={notify} />}
         {current === "BI运维任务" && <ChangesPage notify={notify} onOpenChat={(c, g) => openChat(c, g)} onUpgradesChanged={loadUpgradeBadge} />}
         {current === "内部导航" && <NavPage notify={notify} />}
+        {current === "操作演示" && <HelpVideosPage admin={admin} notify={notify} />}
         {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}
         {current === "评测" && <EvalPage me={me} notify={notify} />}

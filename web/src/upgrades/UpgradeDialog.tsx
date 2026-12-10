@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Channel } from "../api";
 import Modal from "../portal/duty/Modal";
+import HelpVideoLink from "../help/HelpVideoLink";
 import { envLabel, listCustomers, normProduct, type InstanceSummary, type ProductSummary } from "../portal/customers/api";
 import { fmtDateTime } from "../portal/api";
 import { RISK_LABELS, fetchSchedule, versionText, type Inventory } from "../portal/changes/api";
@@ -304,6 +305,7 @@ export default function UpgradeDialog({
       size="3xl"
       busy={busy}
       onClose={onClose}
+      aside={<HelpVideoLink topic="upgrade" />}
       footer={
         <>
           <span role="status" className="bc-foot-status">

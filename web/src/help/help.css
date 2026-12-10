@@ -1,0 +1,110 @@
+/* ============ 操作演示（沿用工作台设计变量，简洁和渐变两套风格都能用） ============ */
+
+.hv-page { flex: 1; min-height: 0; overflow: auto; padding-top: 12px; display: flex; flex-direction: column; gap: 14px; }
+.hv-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hv-top p { margin: 0; font-size: 13px; color: var(--text-2); }
+.hv-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 64px 16px; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--panel); text-align: center; }
+.hv-empty b { font-size: 15px; font-weight: 600; }
+.hv-empty span { font-size: 13px; color: var(--text-2); }
+
+.hv-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
+.hv-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }
+
+/* 播放器 */
+.hv-player { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.hv-screen { position: relative; aspect-ratio: 16 / 9; width: 100%; overflow: hidden; border-radius: 8px; background: #0e0f1a; }
+.hv-screen video { display: block; width: 100%; height: 100%; background: #0e0f1a; }
+.hv-cover { position: absolute; inset: 0; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.hv-cover .hv-poster { width: 100%; height: 100%; }
+.hv-play { position: absolute; left: 16px; bottom: 16px; display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 18px 0 14px; border-radius: 999px; background: rgba(255, 255, 255, .95); color: #2f2fa8; font-size: 15px; font-weight: 600; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); transition: transform .15s; }
+.hv-play small { font-size: 13px; font-weight: 500; color: #6a6a86; font-variant-numeric: tabular-nums; }
+.hv-cover:hover .hv-play { transform: scale(1.04); }
+.hv-dur { position: absolute; right: 8px; bottom: 8px; padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, .62); color: #fff; font-size: 12px; font-variant-numeric: tabular-nums; }
+.hv-error { position: absolute; left: 12px; right: 12px; bottom: 56px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: 13px; }
+
+.hv-poster { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #1b1d3a; }
+/* 没有封面图时：和视频开头的标题页一个样子 */
+.hv-poster-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8%; background: radial-gradient(circle at 28% 20%, #4f46e5 0, #2b2a74 42%, #14152b 100%); color: #fff; text-align: center; }
+.hv-poster-card small { font-size: 11px; opacity: .75; }
+.hv-poster-card b { font-size: 18px; font-weight: 600; line-height: 1.35; }
+.hv-thumb .hv-poster-card b { font-size: 12px; }
+.hv-thumb .hv-poster-card small { display: none; }
+
+.hv-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.hv-speed { display: inline-flex; margin-left: auto; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--sunken); }
+.hv-speed button { height: 24px; padding: 0 9px; border: 0; border-radius: 5px; background: none; color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; }
+.hv-speed button:hover { background: var(--hover); color: var(--text); }
+.hv-speed button.on, .hv-speed button.on:hover { background: var(--panel); color: var(--accent-text); font-weight: 600; box-shadow: 0 1px 2px rgba(16, 16, 24, .08); }
+.hv-now { min-width: 0; overflow: hidden; font-size: 12.5px; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+
+/* 分步：点哪一步跳到哪一步 */
+.hv-chapters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.hv-player.stacked .hv-chapters { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.hv-chapters button { display: flex; align-items: baseline; gap: 8px; width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: background .15s, border-color .15s; }
+.hv-chapters button:hover { border-color: var(--border-strong); background: var(--hover); }
+.hv-chapters button.on, .hv-chapters button.on:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.hv-chapters time { flex: none; min-width: 34px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.hv-chapters button.on time { color: var(--accent-text); }
+.hv-chapters span { min-width: 0; line-height: 1.45; }
+
+.hv-meta { display: flex; flex-direction: column; gap: 4px; padding: 2px 2px 4px; }
+.hv-steps-title { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--text-2); }
+.hv-meta-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hv-meta h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.hv-meta-tools { display: flex; gap: 8px; flex: none; }
+.hv-meta small { font-size: 12px; color: var(--text-3); }
+.hv-meta p { margin: 4px 0 0; font-size: 13px; line-height: 1.65; color: var(--text-2); white-space: pre-wrap; }
+
+/* 右边：全部视频 */
+.hv-list { position: sticky; top: 0; display: flex; flex-direction: column; gap: 8px; }
+.hv-list h4 { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--text-2); }
+.hv-list ul { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.hv-list li { position: relative; }
+.hv-item { display: flex; flex-direction: column; gap: 8px; width: 100%; white-space: normal; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: background .15s, border-color .15s; }
+.hv-item:hover { border-color: var(--border-strong); background: var(--hover); }
+.hv-list li.on .hv-item { border-color: var(--accent); background: var(--accent-soft); }
+.hv-thumb { position: relative; display: block; overflow: hidden; border-radius: 6px; }
+.hv-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0 2px 2px; }
+.hv-item-text b { font-size: 13.5px; font-weight: 600; line-height: 1.4; }
+.hv-item-text span { display: -webkit-box; overflow: hidden; font-size: 12px; line-height: 1.5; color: var(--text-2); -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.hv-order { position: absolute; top: 12px; right: 12px; display: flex; gap: 4px; }
+.hv-order button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: rgba(255, 255, 255, .92); color: var(--text-2); cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, .2); }
+.hv-order button:hover:not(:disabled) { color: var(--text); }
+.hv-order button:disabled { opacity: .35; cursor: default; }
+
+@media (max-width: 960px) {
+  .hv-layout { grid-template-columns: minmax(0, 1fr); }
+  .hv-list { position: static; }
+  .hv-list ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .hv-chapters { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 管理员的上传、编辑 */
+.hv-file { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.hv-file span { font-size: 12.5px; color: var(--text-2); }
+.dt-field textarea.hv-chapters-input { font-family: var(--mono); font-size: 12.5px; }
+.tk-btn.hv-del { margin-right: auto; border-color: transparent; background: none; color: var(--danger); }
+.tk-btn.hv-del:hover:not(:disabled) { background: var(--danger-soft); }
+.tk-btn.hv-del.sure, .tk-btn.hv-del.sure:hover:not(:disabled) { background: var(--danger); color: #fff; }
+
+/* 弹窗标题旁的「看演示」 */
+.hv-link, .dialog button.hv-link { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 26px; padding: 0 9px; border: 1px solid var(--ai-border, var(--border)); border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; transition: filter .15s; }
+.hv-link:hover, .dialog button.hv-link:hover { filter: brightness(.97); }
+.hv-link small { font-size: 11.5px; font-weight: 400; opacity: .8; font-variant-numeric: tabular-nums; }
+.dialog.tk-dialog h3 .hv-link { margin-left: auto; align-self: center; }
+
+/* 浮窗播放：盖在正在填的弹窗上面 */
+.hv-pop-mask { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 24px; background: rgba(10, 12, 24, .55); backdrop-filter: blur(2px); }
+.hv-pop { display: flex; flex-direction: column; width: min(1040px, 100%); max-height: calc(100vh - 48px); overflow: hidden; border: 1px solid var(--border); border-radius: 16px; background: var(--panel); box-shadow: 0 24px 60px -15px rgba(15, 23, 42, .4); }
+.hv-pop-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px 12px 20px; border-bottom: 1px solid var(--border); }
+.hv-pop-head > div { flex: 1; min-width: 0; }
+.hv-pop-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.hv-pop-head p { margin: 2px 0 0; overflow: hidden; font-size: 12px; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+.hv-pop-open { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12.5px; color: var(--text-2); text-decoration: none; }
+.hv-pop-open:hover { color: var(--accent-text); }
+.hv-pop-x { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text-3); cursor: pointer; }
+.hv-pop-x:hover { background: var(--hover); color: var(--text); }
+.hv-pop-body { min-height: 0; overflow: auto; padding: 16px 20px 20px; }
+/* 矮屏幕：视频别把分步挤出去（高度不够时上下留黑边） */
+.hv-pop .hv-screen { max-height: calc(100vh - 280px); }
+.hv-pop .hv-poster { height: 100%; }

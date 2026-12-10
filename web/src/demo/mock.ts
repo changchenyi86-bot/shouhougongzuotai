@@ -38,6 +38,7 @@ import { handleOps } from "./opsMock";
 import { handleRepurchase } from "./repurchaseMock";
 import { MockHttpError } from "./httpError";
 import { handleTickets } from "./ticketMock";
+import { handleHelpVideos } from "./helpMock";
 import { handleMonitor } from "./monitorMock";
 import { briefOf } from "../quoteText";
 
@@ -1785,6 +1786,8 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       },
     });
   }
+
+  if (path === "help-videos" || path.startsWith("help-videos/")) return handleHelpVideos(path, method, data, ME.role === "admin");
 
   if (path === "tickets" || path.startsWith("tickets/")) {
     const out = handleTickets(path, query, method, data, (id) => uploaded.get(id));

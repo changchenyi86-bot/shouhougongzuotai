@@ -12,6 +12,7 @@ export default function Modal({
   className = "",
   onClose,
   footer,
+  aside,
   children,
 }: {
   title: ReactNode;
@@ -21,6 +22,8 @@ export default function Modal({
   className?: string;
   onClose: () => void;
   footer?: ReactNode;
+  /** 标题栏右边、关闭按钮前面放的东西（比如「看演示」） */
+  aside?: ReactNode;
   children: ReactNode;
 }) {
   useEffect(() => {
@@ -36,6 +39,7 @@ export default function Modal({
             <h3>{title}</h3>
             {description && <p>{description}</p>}
           </div>
+          {aside}
           <button type="button" className="dt-modal-x" aria-label="关闭" disabled={busy} onClick={onClose}>
             <X size={16} />
           </button>
