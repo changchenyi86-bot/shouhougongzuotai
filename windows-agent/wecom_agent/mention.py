@@ -71,9 +71,20 @@ def has_at(text: str) -> bool:
     return "@" in text or "＠" in text
 
 
+def _symbol(ch: str) -> bool:
+    """表情和符号（🌻、🎈、★、肤色、连接表情用的不可见字符）：识字认不出，比较名字时两边都去掉。"""
+    return unicodedata.category(ch) in ("So", "Sk", "Me", "Cf", "Co") or "\ufe00" <= ch <= "\ufe0f"
+
+
 def _norm(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).translate(_DASHES)
+    text = "".join(ch for ch in text if not _symbol(ch))
     return re.sub(r"\s+", "", text).lower()
+
+
+def symbols_only(name: str) -> bool:
+    """名字全是表情、符号（12-10 中泰证券群的客户就叫「🎈」）：识字认不出名字里的任何一个字。"""
+    return bool(name.strip()) and not _norm(name)
 
 
 @dataclass
@@ -163,6 +174,33 @@ def loose(text: str, name: str) -> str | None:
     return None
 
 
+def _tag_only(text: str) -> str | None:
+    """成员列表一行只认出了来源标签（「@微信」「@某某公司」），名字一个字都没认出来：返回标签，否则 None。"""
+    raw = _norm(text)
+    if not raw.startswith("@") or "@" in raw[1:]:
+        return None
+    return raw[1:] or None
+
+
+def _pick_symbols_only(texts: list[str], m: Mention) -> tuple[int | None, str]:
+    """名字全是表情时，在打表情筛过的成员列表里找只认出来源标签的那一行。
+
+    真机 12-10 中泰证券群 @「🎈」：企业微信按表情筛得出他（列表只剩「🎈 @微信」一行），识字只认出「@微信」。
+    只在知道他是微信用户或其他企业的人时这样认（员工没有来源标签，一行什么字都认不出）；
+    输入框里回显的「@🎈」可能被认成「@」加一个乱字，所以其他企业的标签至少要两个字。
+    这样的行正好一行才选；点错了人，插进输入框的名字和回复对不上，发送前整段核对会退回普通文字。
+    """
+    if m.kind not in ("wechat", "wecom"):
+        return None, f"「{m.name}」名字全是表情，识字认不出，成员列表里找不到他"
+    rows = [i for i, t in enumerate(texts)
+            if (tag := _tag_only(t)) and _tag_fits(tag, m.kind) and (m.kind == "wechat" or len(tag) >= 2)]
+    if len(rows) == 1:
+        return rows[0], f"名字全是表情、识字认不出，按筛选后成员列表里唯一一个来源对得上的「{texts[rows[0]].strip()}」认的"
+    if rows:
+        return None, f"「{m.name}」名字全是表情，筛选后成员列表里有 {len(rows)} 个来源对得上的人，分不清是哪一个"
+    return None, f"「{m.name}」名字全是表情，识字认不出，成员列表里找不到他"
+
+
 def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
     """在成员列表识别出的各行里找要 @ 的人。返回 (第几行, 说明)。
 
@@ -175,6 +213,7 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
     4. 一个逐字对得上的都没有时，再找「像他」的行（识字认错个别字、备注名里带着他的名字，见 loose），
        来源也要对得上，并且只有一行像才选。列表已经被企业微信按打进去的名字筛过；万一点错了人，
        企业微信插进输入框的名字和回复对不上，发送前整段核对会退回普通文字，不会 @ 错人。
+    名字里的表情、符号识字认不出，比较时两边都去掉（「Ivy🌻」认作「Ivy」）；名字全是表情的见 _pick_symbols_only。
     """
     names = m.names
     found = []
@@ -191,6 +230,8 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
             return i, f"按相近的字认的「{texts[i].strip()}」：{how}"
         if len(close) > 1:
             return None, f"成员列表里有 {len(close)} 个和「{m.name}」相近的名字，分不清是哪一个"
+        if symbols_only(m.name):
+            return _pick_symbols_only(texts, m)
         return None, f"成员列表里没有找到「{m.name}」"
     exact = [(i, c) for i, c in found if c.exact]
     found = exact or found

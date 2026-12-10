@@ -239,6 +239,33 @@ def _said(lines: list["OcrLine"]) -> str:
     return "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines) or "没有识别到文字"
 
 
+def _member_rows(lines: list["OcrLine"]) -> list["OcrLine"]:
+    """@ 成员列表里被识字拆成几段的同一行拼回一行（同一行、中间隔得近的才拼，隔得远的照旧分开）。
+
+    真机 12-10 东北证券群 @「Ivy🌻」：表情认不出，他那一行被认成「Ivy 」和「@微信」两段，
+    单看哪一段都不是「带微信标签的他」。同一高度但隔得远的（输入框上面工具栏的「快速会议」）不拼。
+    """
+    out: list[OcrLine] = []
+    for row in _visual_rows(lines):
+        group = [row[0]]
+        for ln in row[1:]:
+            height = max(max(x.y1 for x in group) - min(x.y0 for x in group), ln.y1 - ln.y0, 1)
+            if ln.x0 - max(x.x1 for x in group) <= 3 * height:
+                group.append(ln)
+                continue
+            out.append(_joined(group))
+            group = [ln]
+        out.append(_joined(group))
+    return out
+
+
+def _joined(group: list["OcrLine"]) -> "OcrLine":
+    if len(group) == 1:
+        return group[0]
+    return OcrLine(" ".join(ln.text for ln in group), min(ln.x0 for ln in group), min(ln.y0 for ln in group),
+                   max(ln.x1 for ln in group), max(ln.y1 for ln in group))
+
+
 def _char_width(ch: str) -> int:
     return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
 
@@ -2883,15 +2910,14 @@ class WeComDriver:
         else:
             seen.append("按画面变化：打 @ 前后画面看不出变化")
         texts = [line.text for line in lines]
-        index, why = mentions.pick(texts, m)
+        spots, index, why = self._pick_member(lines, m)
         if index is None and not any(mentions.candidate(t, n) for t in texts for n in m.names):
             if found:
                 seen.append(f"按画面变化（识字范围 {area}）：{_said(lines)}")
                 self._fail_shot(area)
             area = popup_box(hwnds)
             lines = self.ocr.read(area, like=like) if area else []
-            texts = [line.text for line in lines]
-            index, why = mentions.pick(texts, m)
+            spots, index, why = self._pick_member(lines, m)
             if "按窗口范围找的成员列表" not in self._notes:
                 self._notes.append("按窗口范围找的成员列表")
             if area is None:
@@ -2909,7 +2935,7 @@ class WeComDriver:
             self._type_name(m.name[len(query):])
             return why
         self._check_focus()
-        self.gui.click(*lines[index].center)
+        self.gui.click(*spots[index].center)
         deadline = time.monotonic() + AT_CLOSE_WAIT
         while popup_box(hwnds) is not None and time.monotonic() < deadline:
             time.sleep(0.04)
@@ -2918,6 +2944,20 @@ class WeComDriver:
             self._type_name(m.name[len(query):])
             return "点了成员列表里的名字，但列表没有收起"
         return None
+
+    def _pick_member(self, lines: list[OcrLine], m: Mention) -> tuple[list[OcrLine], int | None, str]:
+        """在成员列表识字结果里找要 @ 的人：先一段一段认；认不出时把识字拆开的同一行拼回去再认一次。
+        返回 (认的是哪些行, 第几行, 说明)。"""
+        index, why = mentions.pick([ln.text for ln in lines], m)
+        if index is not None:
+            return lines, index, why
+        rows = _member_rows(lines)
+        if len(rows) == len(lines):
+            return lines, index, why
+        row_index, row_why = mentions.pick([ln.text for ln in rows], m)
+        if row_index is None:
+            return lines, index, why
+        return rows, row_index, row_why or f"识字把他那一行拆成了几段，拼成「{rows[row_index].text}」认出的"
 
     def _close_member_list(self, idle: dict, content: str, ix: int, iy: int) -> None:
         """回复末尾是「@」或没 @ 上的「@名字」时，光标停在它后面，企业微信会弹出（或留着）@ 成员列表，

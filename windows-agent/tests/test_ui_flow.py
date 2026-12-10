@@ -155,7 +155,7 @@ class FakeChat:
                     return
         if self.at_query is not None:
             for line in self.at_lines():
-                if line.center == (x, y):
+                if line.x0 <= x <= line.x1 and line.y0 <= y <= line.y1:  # 点在这一行上（不一定是正中）
                     # 成员列表一行：名字后面可能带来源（「张三@微信」「@ @微信」——群昵称就叫「@」的人）
                     name = re.sub(r"\s*@[^@]*$", "", line.text) or line.text
                     text = self.inputs.get(self.current, "")
@@ -1886,6 +1886,80 @@ def test_mention_shown_by_remark_found_without_alias(chat):
     r = chat.driver.send(G, "@PUMPKIN 你们VPN怎么上不去了", mentions=[at("PUMPKIN", "wechat")])
     assert r.ok and r.warning is None, r.warning
     assert chat.picked == ["比心PUMPKIN"]
+
+
+def _split_rows(chat, monkeypatch, split):
+    """成员列表识字时把某一行拆成几段（split：整行 → 各段的字），各段按字数在这一行里从左往右排。"""
+    original_ocr = chat.ocr
+
+    def ocr(box, image=None, like=None):
+        lines = original_ocr(box, image, like)
+        if box != chat.at_box:
+            return lines
+        out = []
+        for ln in lines:
+            parts = split.get(ln.text)
+            if parts is None:
+                out.append(ln)
+                continue
+            x = ln.x0
+            for part in parts:
+                width = 12 * len(part)
+                out.append(OcrLine(part, x, ln.y0, x + width, ln.y1))
+                x += width + 14  # 中间隔着认不出的表情
+        # 输入框里回显的「@名字」（表情认不出）
+        out.append(OcrLine("@" + re.sub(r"[^\w@]", "", chat.at_query or ""), 300, 720, 360, 740))
+        return out
+
+    monkeypatch.setattr(chat.driver.ocr, "read", ocr)
+
+
+def test_mention_name_with_emoji_split_by_ocr(chat, monkeypatch):
+    # 真机 12-10 东北证券群：@「Ivy🌻」，表情认不出，他那一行被认成「Ivy 」和「@微信」两段，原来判没找到
+    chat.members = ["Ivy🌻@微信", "李四"]
+    _split_rows(chat, monkeypatch, {"Ivy🌻@微信": ["Ivy ", "@微信"]})
+    r = chat.driver.send(G, "@Ivy🌻 麻烦看下", mentions=[at("Ivy🌻", "wechat")])
+    assert r.ok and r.warning is None, (r.error, r.warning)
+    assert chat.picked == ["Ivy🌻"]
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@Ivy🌻 麻烦看下")]
+
+
+def test_mention_split_row_joined_when_emoji_read_as_junk(chat, monkeypatch):
+    # 表情被认成一个乱字、和来源标签分成两段：单看哪段都不是「带微信标签的他」，拼回一行按相近的字认
+    chat.members = ["Ivy🌻@微信", "李四"]
+    _split_rows(chat, monkeypatch, {"Ivy🌻@微信": ["Ivy※", "@微信"]})
+    r = chat.driver.send(G, "@Ivy🌻 麻烦看下", mentions=[at("Ivy🌻", "wechat")])
+    assert r.ok and r.warning is None, (r.error, r.warning)
+    assert chat.picked == ["Ivy🌻"]
+
+
+def test_mention_name_all_emoji(chat, monkeypatch):
+    # 真机 12-10 中泰证券群：客户就叫「🎈」，打表情筛完列表只剩他一行，识字只认出「@微信」
+    chat.members = ["🎈@微信", "李四"]
+    _split_rows(chat, monkeypatch, {"🎈@微信": ["@微信"]})
+    r = chat.driver.send(G, "@🎈 您好", mentions=[at("🎈", "wechat")])
+    assert r.ok and r.warning is None, (r.error, r.warning)
+    assert chat.picked == ["🎈"]
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@🎈 您好")]
+
+
+def test_mention_name_all_emoji_not_guessed_among_several(chat, monkeypatch):
+    # 筛完还有两个只认出「@微信」的人：分不清，不选，名字按普通文字发出
+    chat.members = ["🎈@微信", "🎈🎈@微信"]
+    _split_rows(chat, monkeypatch, {"🎈@微信": ["@微信"], "🎈🎈@微信": ["@微信"]})
+    r = chat.driver.send(G, "@🎈 您好", mentions=[at("🎈", "wechat")])
+    assert r.ok and "分不清" in r.warning
+    assert chat.picked == [] and chat.sent == [(G, "@🎈 您好")]
+
+
+def test_member_rows_join_split_row_but_not_far_toolbar():
+    # 12-10 东北证券那次识字的几段（坐标照日志）：工具栏的「快速会议」和他那一行一样高，但隔得远，不拼
+    lines = [OcrLine("快速会议", 2144, 1061, 2260, 1090), OcrLine("Ivy ", 1039, 1074, 1090, 1100),
+             OcrLine("@微信", 1115, 1075, 1180, 1100), OcrLine("@lvy", 926, 1122, 990, 1150),
+             OcrLine("发送(S)", 2239, 1251, 2330, 1280)]
+    rows = ui._member_rows(lines)
+    assert [r.text for r in rows] == ["Ivy  @微信", "快速会议", "@lvy", "发送(S)"]
+    assert (rows[0].x0, rows[0].y0, rows[0].x1, rows[0].y1) == (1039, 1074, 1180, 1100)
 
 
 def test_loose_pick_of_someone_else_is_undone_by_final_check(chat):
