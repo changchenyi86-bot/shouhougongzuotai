@@ -577,6 +577,29 @@ def test_pick_by_alias_from_workbench():
     assert pick(["比心PUMPKIN@微信", "PUMPKIN2号@微信"], Mention("PUMPKIN", "wechat"))[0] is None
 
 
+def test_pick_names_with_emoji():
+    from wecom_agent.mention import Mention, pick, symbols_only
+
+    # 12-10 东北证券：表情认不出，「Ivy🌻」认成「Ivy」，比较名字时两边都去掉表情
+    assert pick(["Ivy @微信"], Mention("Ivy🌻", "wechat")) == (0, "")
+    assert pick(["Ivy ", "@微信", "@lvy"], Mention("Ivy🌻", "wechat"))[0] == 0
+    assert symbols_only("🎈") and symbols_only("🌻 🌻") and symbols_only("👍🏻")
+    assert not symbols_only("Ivy🌻") and not symbols_only("") and not symbols_only("@")
+    # 12-10 中泰：名字全是表情，识字只认出「@微信」（那次识字范围里还有工具栏、输入框回显、发送键）
+    i, how = pick(["@微信", "干", "快速会议", '"', "@@", "发送（S）"], Mention("🎈", "wechat"))
+    assert i == 0 and "表情" in how
+    # 只认出标签的不止一行：分不清
+    i, why = pick(["@微信", "@微信"], Mention("🎈", "wechat"))
+    assert i is None and "分不清" in why
+    # 来源对不上、不知道是什么人、员工：都不选
+    assert pick(["@某某科技"], Mention("🎈", "wechat"))[0] is None
+    assert pick(["@微信"], Mention("🎈"))[0] is None
+    assert pick(["@微信"], Mention("🎈", "internal"))[0] is None
+    # 其他企业的人：标签至少两个字（输入框回显的「@🎈」可能被认成「@」加一个乱字）
+    assert pick(["@网易", "@干"], Mention("🎈", "wecom"))[0] == 0
+    assert pick(["@干"], Mention("🎈", "wecom"))[0] is None
+
+
 def test_comparable_ignores_wecom_space_after_mention():
     from wecom_agent.mention import same_text
 
