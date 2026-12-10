@@ -9,3 +9,4 @@ dist-demo/
 secrets/
 data/
 .env.bak*
+web/demo-media/

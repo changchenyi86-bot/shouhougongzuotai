@@ -1240,3 +1240,23 @@ class UpgradeEvent(Base):
     kind: Mapped[str] = mapped_column(String(32), comment="事件类型")
     text: Mapped[str] = mapped_column(Text, comment="事件内容")
     at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, comment="发生时间")
+
+
+class HelpVideo(Base):
+    """「操作演示」页的视频（12-10）：文件存成附件（source=help），登录工作台才能看；管理员上传、替换、删除。"""
+
+    __tablename__ = "help_videos"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(100), comment="标题")
+    description: Mapped[str] = mapped_column(Text, default="", comment="说明：什么时候看")
+    topic: Mapped[str | None] = mapped_column(String(32), comment="在哪个弹窗放「看演示」入口：upgrade 提交升级 / ticket 转工单、新建工单；一处只放一段")
+    attachment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attachments.id"), comment="视频文件")
+    poster_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("attachments.id", ondelete="SET NULL"), comment="封面（上传时取第 2 秒的画面）")
+    duration: Mapped[int | None] = mapped_column(Integer, comment="时长（秒）")
+    chapters: Mapped[list] = mapped_column(JSON, default=list, comment="分步：[{at: 秒, title: 标题}]")
+    sort: Mapped[int] = mapped_column(Integer, default=0, comment="排序，小的在前")
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)

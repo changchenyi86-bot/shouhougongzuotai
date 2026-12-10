@@ -420,7 +420,7 @@ export const reasonOf = (message: string) => {
   return reason ? `${reason}。` : "";
 };
 
-async function failure(res: Response): Promise<Error> {
+export async function failure(res: Response): Promise<Error> {
   let detail = `${res.status}`;
   try {
     const d = (await res.json()).detail;

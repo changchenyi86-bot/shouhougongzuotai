@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { FileChips, PASTE_HINT, useDropFiles, usePasteFiles, useTicketUpload } from "./files";
 import { EpDialog, missingSections, PriorityTag, SlaChip, StatusChip } from "./parts";
+import HelpVideoLink from "../help/HelpVideoLink";
 
 const TICKET_SECTIONS = ["场景", "环境与版本", "实际现象", "预期结果", "影响范围", "证据", "处理诉求"];
 const ADVICE_SECTIONS = ["场景", "痛点", "期望效果", "收益", "验收标准"];
@@ -271,6 +272,7 @@ export default function TicketDialog(props: Props) {
         <h3>
           {title}
           {phase === "form" && !aiError && (!manual || aiDone) && <small className="muted">AI 已预填，核对后保存</small>}
+          <HelpVideoLink topic="ticket" />
         </h3>
         {drop.over && <div className="tk-drop-tip">松开就加到工单里</div>}
 
