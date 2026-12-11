@@ -19,6 +19,7 @@ const LINK_SOURCE: Record<string, string> = {
   bind: "售后系统的群绑定",
   tasks: "任务表的群对照",
   manual: "手动选的",
+  name: "按群名认出的",  // 飞书、钉钉群
   // 单聊：怎么认出对方是哪家客户的
   corp: "按他企业微信里的公司名",
   groups: "按他所在的客户群",
@@ -272,7 +273,7 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                   )}
                   {!noCustomer && card.link.candidates.length > 0 && (
                     <div className="cc-cands">
-                      <span>{contact ? "可能是这几家：" : "售后系统里这个群绑了几家："}</span>
+                      <span>{contact ? "可能是这几家：" : card.link.source === "name" ? "按群名可能是这几家：" : "售后系统里这个群绑了几家："}</span>
                       {card.link.candidates.map((c) =>
                         card.can_link ? (
                           <button key={c} className="mini" disabled={busy} onClick={() => pick(c)}>

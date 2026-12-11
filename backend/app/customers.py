@@ -487,6 +487,91 @@ def apply(session: Session, src: dict, chat_ids: list[str]) -> None:
     _set_cursor(session, MAINT_KEY, _date(maint[0].get("at")) if maint and maint[0].get("at") else "")
 
 
+# ---------- 飞书、钉钉群按群名对客户 ----------
+
+# 售后系统的群绑定、任务表的群对照里只有企业微信群；飞书、钉钉群靠群名认是哪家（12-11 #22：16 个飞书群、6 个钉钉群
+# 一个都没对上客户，任务表定不了负责人，群里来的知识只有管理员能审）。对上以后负责人照旧只按任务表补。
+NAME_LINK_CHANNELS = (Channel.FEISHU, Channel.DINGTALK)
+_LEGAL_SUFFIX = re.compile(r"(?:股份有限公司|有限责任公司|有限公司|集团|股份)$")
+# 群名开头的客户名到哪儿为止：「长鑫有数运维&MA」→ 长鑫，「中控技术-网易-BI-支持」→ 中控技术
+_LEAD_END = re.compile(r"[-_—－–&＆\s()|｜/·]|网易|有数|知数|数帆|数据中台|BI|BD")
+_GENERIC = {"网易", "有数", "知数", "数帆", "测试", "中国", "技术", "支持", "沟通", "交流", "合作", "运维", "客户"}
+
+
+def _plain(value: str | None) -> str:
+    return re.sub(r"\s+", "", value or "").replace("（", "(").replace("）", ")")
+
+
+def _profile_keys(profile: CustomerProfile) -> set[str]:
+    """这家客户在群名里可能的写法：简称、签约公司全称，以及签约公司去掉「股份有限公司」「集团」这类后缀的
+    （去掉后至少三个字，免得「甲方股份」剩个「甲方」到处都对得上）。"""
+    name = _plain(profile.name)
+    keys = {name} if len(name) >= 2 and name not in _GENERIC else set()
+    for raw in profile.companies or []:
+        key = _plain(raw)
+        if len(key) >= 2:
+            keys.add(key)
+        while (shorter := _LEGAL_SUFFIX.sub("", key)) != key:
+            key = shorter
+            if len(key) >= 3 and key not in _GENERIC:
+                keys.add(key)
+    return keys
+
+
+def name_candidates(group_name: str | None, profiles: list[CustomerProfile]) -> list[str]:
+    """按群名认是哪家客户，返回候选客户简称（认准了只有一个）。
+
+    - 简称、签约公司（可去掉「股份有限公司」等后缀）整个出现在群名里；
+    - 或者群名开头那段客户名（到「-」「&」「网易」「有数」之类为止，至少两个字）是简称、签约公司的开头
+      （「长鑫有数运维&MA」→ 长鑫存储，「极兔-知数-bi技术支持」→ 极兔快递）。
+    几家都对上时，有一家对上的字把别家的都包含在里面（「长银58消金」包含「58消金」）就取它，否则都列出来等人选。
+    """
+    name = _plain(group_name)
+    if not name:
+        return []
+    lead = _LEAD_END.split(name, maxsplit=1)[0]
+    lead = lead if len(lead) >= 2 and lead not in _GENERIC else ""
+    hits: dict[str, str] = {}
+    for p in profiles:
+        matched = [k for k in _profile_keys(p) if k in name] or ([lead] if lead and any(
+            k.startswith(lead) for k in _profile_keys(p)) else [])
+        if matched:
+            hits[p.name] = max(matched, key=len)
+    if len(hits) > 1:
+        wide = [c for c, k in hits.items() if all(o == c or (ok in k and len(ok) < len(k)) for o, ok in hits.items())]
+        if len(wide) == 1:
+            return wide
+    return sorted(hits)
+
+
+def link_by_group_name(session: Session) -> int:
+    """给飞书、钉钉外部群按群名对上客户（人工选过的不动）。返回这一轮新对上客户的群数。调用方 commit。"""
+    profiles = list(session.scalars(select(CustomerProfile)))
+    if not profiles:
+        return 0
+    keys = session.execute(select(Message.channel, Message.group_id).where(
+        Message.channel.in_(NAME_LINK_CHANNELS), Message.is_external_group).group_by(Message.channel, Message.group_id)).all()
+    added = 0
+    for channel, group_id in keys:
+        row = session.get(CustomerGroupLink, (channel, group_id))
+        if row is not None and row.source != "name":
+            continue  # 人工选的（或别的办法对上的）不动
+        found = name_candidates(group_name(session, channel, group_id), profiles)
+        if not found:
+            if row is not None:
+                session.delete(row)
+            continue
+        if row is None:
+            row = CustomerGroupLink(channel=channel, group_id=group_id)
+            session.add(row)
+        customer = found[0] if len(found) == 1 else None
+        added += bool(customer and row.customer != customer)
+        row.customer, row.source = customer, "name"
+        row.candidates = found[:5] if customer is None else None
+        row.updated_by = None
+    return added
+
+
 def _set_cursor(session: Session, key: str, value: str) -> None:
     row = session.get(SyncCursor, key) or SyncCursor(key=key, value="")
     row.value = (value or "")[:128]
@@ -536,6 +621,9 @@ def sync_once() -> str:
                     link = single.resolve_customer(session, group_id)
                     if link and link.customer and link.source != 'manual':
                         single.fill_owner(session, group_id)
+            session.commit()
+            if named := link_by_group_name(session):
+                log.info("飞书、钉钉群按群名新对上 %d 家客户", named)
             session.commit()
         msg = f"同步了 {len(src['repurchase'])} 家客户资料、{len(src['records'])} 条服务记录"
         log.info("客户档案%s", msg)

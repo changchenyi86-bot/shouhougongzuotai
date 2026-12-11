@@ -390,3 +390,60 @@ def test_task_sheet_is_the_source_for_people_and_maintenance(client, synced):
     # 任务表里没有进行中的服务任务、最后一个已经到期 → 只给内部看的提醒
     assert _card(client, "wrYi")["alerts"] == ["数据中台维保过期：任务表里没有进行中的服务任务，最后一个任务 2025-12-31 到期"]
     assert _card(client, "wrJia")["profile"]["maintenance"][0]["source"] == "任务表"
+
+
+def _profile(name, *companies):
+    return CustomerProfile(name=name, companies=list(companies))
+
+
+@pytest.mark.parametrize("group, want", [
+    # 12-11 #22 线上那些飞书、钉钉群
+    ("长鑫有数运维&MA", ["长鑫存储"]),  # 群名只写了「长鑫」：按开头那段认
+    ("中控技术-网易-BI-支持（技术）", ["浙大中控"]),  # 档案简称不一样，签约公司去掉后缀对上
+    ("极兔-知数-bi技术支持", ["极兔快递"]),
+    ("长银58消金-网易有数", ["长银58消金"]),  # 「58消金」也对上，但被「长银58消金」包含
+    ("赛力斯集团-Easydata", ["赛力斯"]),
+    ("赛力斯问界", ["赛力斯"]),
+    ("网易&新核云合作沟通群", []),
+    ("网易BI沟通交流", []),
+    ("测试飞书消息", []),
+    ("", []),
+    ("某银行-网易-BI-支持", []),
+])
+def test_name_candidates_for_feishu_and_dingtalk_groups(group, want):
+    profiles = [_profile("长鑫存储", "长鑫存储技术有限公司", "长鑫科技集团股份有限公司", "睿力集成电路有限公司"),
+                _profile("浙大中控", "中控技术股份有限公司"), _profile("极兔快递"), _profile("58消金"),
+                _profile("长银58消金"), _profile("赛力斯", "赛力斯集团股份有限公司"), _profile("记忆科技"),
+                _profile("网易严选")]
+    assert customers.name_candidates(group, profiles) == want
+
+
+def test_name_candidates_lists_several_when_unsure():
+    profiles = [_profile("长鑫存储"), _profile("长鑫电子")]
+    assert customers.name_candidates("长鑫有数运维", profiles) == ["长鑫存储", "长鑫电子"]
+
+
+def test_feishu_groups_linked_by_name_on_sync(client, synced, monkeypatch):
+    # 飞书、钉钉群不在售后系统群绑定、任务表群对照里：同步时按群名对客户；人工选的不动；群改名后重新认
+    calls, state = synced
+    for gid, name in (("oc_jia", "甲方股份-网易有数运维群"), ("oc_two", "甲方股份乙方汽车联合群"), ("oc_none", "测试飞书消息"),
+                      ("oc_manual", "乙方汽车-网易-BI")):
+        r = client.post("/api/messages", json={
+            "channel": "feishu", "external_id": f"{gid}-1", "group_id": gid, "group_name": name,
+            "is_external_group": True, "sender_id": "ou_x", "content": "你好", "sent_at": T0.isoformat()})
+        assert r.status_code == 201, r.text
+    r = client.put("/api/customers/link", json={"channel": "feishu", "group_id": "oc_manual", "customer": "甲方股份"})
+    assert r.status_code == 200, r.text
+    assert "同步了" in customers.sync_once()
+    with db.SessionLocal() as session:
+        jia = session.get(CustomerGroupLink, (Channel.FEISHU, "oc_jia"))
+        assert (jia.customer, jia.source, jia.candidates) == ("甲方股份", "name", None)
+        two = session.get(CustomerGroupLink, (Channel.FEISHU, "oc_two"))
+        assert two.customer is None and two.candidates == ["乙方汽车", "甲方股份"] and two.source == "name"
+        assert session.get(CustomerGroupLink, (Channel.FEISHU, "oc_none")) is None
+        manual = session.get(CustomerGroupLink, (Channel.FEISHU, "oc_manual"))
+        assert (manual.customer, manual.source) == ("甲方股份", "manual")
+    # 档案卡显示对上的客户和怎么对上的
+    r = client.get("/api/customers/card", params={"channel": "feishu", "group_id": "oc_jia"})
+    assert r.status_code == 200, r.text
+    assert r.json()["link"]["customer"] == "甲方股份" and r.json()["link"]["source"] == "name"
