@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app import auth, sso
+from app import auth, popo, sso
 from app.config import settings
 from app.db import get_session
 from app.models import LoginToken, Role, SsoAccount, SsoState, Staff
@@ -102,6 +102,26 @@ def _auto_match(session: Session, identity: sso.Identity) -> Staff | None:
     return next(iter(found.values())) if len(found) == 1 else None
 
 
+def fill_email(staff: Staff | None, account: SsoAccount | None) -> bool:
+    """成员邮箱没填时，用绑定的网易账号带的邮箱补上（外包同事是 mesg 域邮箱）。填过的不动。"""
+    email = (account.email or "").strip() if account is not None else ""
+    if staff is None or (staff.email or "").strip() or not popo.EMAIL.fullmatch(email):
+        return False
+    staff.email = email
+    return True
+
+
+def backfill_emails(session: Session) -> int:
+    """启动时：所有绑了网易账号、团队设置里邮箱还空着的成员，补上网易账号的邮箱。"""
+    rows = session.execute(select(Staff, SsoAccount).join(SsoAccount, SsoAccount.staff_id == Staff.id)
+                           .where((Staff.email.is_(None)) | (Staff.email == ""))).all()
+    filled = [staff.name for staff, account in rows if fill_email(staff, account)]
+    if filled:
+        session.commit()
+        log.info("用网易账号的邮箱补了 %d 位成员的邮箱：%s", len(filled), "、".join(filled))
+    return len(filled)
+
+
 @router.get("/auth/sso/callback")
 def sso_callback(code: str = "", state: str = "", error: str = "",
                  wb_sso_state: str | None = Cookie(default=None),
@@ -135,6 +155,7 @@ def sso_callback(code: str = "", state: str = "", error: str = "",
     if not staff.active:
         session.commit()
         return _back_to_login("disabled")
+    fill_email(staff, account)
 
     resp = RedirectResponse("/", status.HTTP_302_FOUND)
     resp.delete_cookie(STATE_COOKIE, path=STATE_COOKIE_PATH)
@@ -221,6 +242,7 @@ def bind_account(subject: str, body: SsoBindIn, _: Staff = Depends(auth.require_
         session.flush()  # 先放开旧账号，唯一约束才不冲突
         _revoke(session, staff.id, wb_session)
     account.staff_id = staff.id
+    fill_email(staff, account)
     session.commit()
     return _out(session, account, _free_names(session))
 
@@ -246,6 +268,7 @@ def create_staff_for_account(subject: str, _: Staff = Depends(auth.require_admin
     session.add(staff)
     session.flush()
     account.staff_id = staff.id
+    fill_email(staff, account)
     session.commit()
     log.info("用公司账号 %s 新建成员 %s", account.subject, name)
     return _out(session, account, _free_names(session))

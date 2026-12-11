@@ -360,10 +360,51 @@ def test_outsourced_mesg_email_can_submit():
     from app.models import SsoAccount
     staff = SimpleNamespace(email=None, sso_account=SsoAccount(subject='wb', email='WB.TangYijie@mesg.corp.netease.com'))
     assert ep_submit.company_email(staff) == 'wb.tangyijie@mesg.corp.netease.com'
-    for good in ('a@netease.com', 'a@corp.netease.com', 'a@mesg.corp.netease.com'):
+    for good in ('a@netease.com', 'a@corp.netease.com', 'a@mesg.corp.netease.com', 'wang.wu@vendor-example.com'):
         assert ep_submit.EMAIL_RE.fullmatch(good)
-    for bad in ('a@mesg.netease.com', 'a@corp.netease.com.cn', 'a@gmail.com', 'a@x.corp.netease.com'):
+    for bad in ('a@', 'a@corp', '张三@corp.netease.com', 'a b@corp.netease.com'):
         assert not ep_submit.EMAIL_RE.fullmatch(bad)
+
+
+def test_outsourced_email_can_submit(client, fake_ep):
+    """外包同事：网易账号带的 mesg 域邮箱、团队设置里填的外包公司邮箱都能一键提。"""
+    from app.models import SsoAccount
+    me = UUID(client.get('/api/auth/me').json()['id'])
+    t = new_ticket(client, module='后台管理', kind='follow_up')
+    with db.SessionLocal() as session:
+        session.get(Staff, me).email = None
+        session.add(SsoAccount(subject='wb.wangwu', staff_id=me, email='wb.wangwu@mesg.corp.netease.com'))
+        session.commit()
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['supported'] and f['submitter_email'] == 'wb.wangwu@mesg.corp.netease.com'
+    r = client.patch(f'/api/staff/{me}', json={'email': 'Wang.Wu@vendor-example.com'})
+    assert r.status_code == 200, r.text
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['supported'] and f['submitter_email'] == 'wang.wu@vendor-example.com'
+    r = submit(client, t)
+    assert r.status_code == 200, r.text
+    assert fake_ep['created']['submitEmail'] == 'wang.wu@vendor-example.com'
+
+
+def test_ep_unknown_email_reason(client, fake_ep, monkeypatch):
+    """邮箱填错（EP 里没这个人）：弹窗说清是哪个邮箱、去哪改。"""
+    me = client.get('/api/auth/me').json()['id']
+    client.patch(f'/api/staff/{me}', json={'email': 'typo@vendor-example.com'})
+    t = new_ticket(client, module='后台管理', kind='follow_up')
+    monkeypatch.setattr(ep_client, 'request', lambda method, path, **kw: SimpleNamespace(
+        json=lambda: {'code': 402, 'msg': '对应用户不存在'}))
+    catalog._cache.clear()
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert not f['supported'] and 'typo@vendor-example.com' in f['reason'] and '团队设置' in f['reason']
+
+
+def test_staff_email_format_checked(client):
+    me = client.get('/api/auth/me').json()['id']
+    for bad in ('zhangsan@', '张三@corp', 'zhangsan'):
+        r = client.patch(f'/api/staff/{me}', json={'email': bad})
+        assert r.status_code == 422, bad
+    assert client.patch(f'/api/staff/{me}', json={'email': ' wb.li@mesg.corp.netease.com '}).json()['email'] == 'wb.li@mesg.corp.netease.com'
+    assert client.patch(f'/api/staff/{me}', json={'email': ''}).json()['email'] is None
 
 
 def ticket_like(body):

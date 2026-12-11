@@ -293,6 +293,7 @@ async def lifespan(_: FastAPI):
         if ended:
             log.info("结束了 %d 个开在没接入企业微信号的群里的会话", ended)
         routing.backfill(session)
+        sso.backfill_emails(session)  # 团队设置里邮箱空着、绑了网易账号的成员补上网易账号的邮箱
     # 重启前没生成完的建议重新生成；接入 embedding 之前、或隧道断开期间发出的回复，补存相似问答向量
     worker.resume_pending()
     worker.submit(similar.backfill)

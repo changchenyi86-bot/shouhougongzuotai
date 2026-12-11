@@ -207,7 +207,7 @@ function Members({ me, notify }: Props) {
         ))}
       </select>
     ),
-    email: <input value={d.email} maxLength={128} placeholder="公司邮箱" onChange={(e) => set({ ...d, email: e.target.value })} />,
+    email: <input value={d.email} maxLength={128} placeholder="公司或外包邮箱" onChange={(e) => set({ ...d, email: e.target.value })} />,
     sso: (
       <input value={d.sso} maxLength={64} placeholder="邮箱前缀，可不填" onChange={(e) => set({ ...d, sso: e.target.value })} />
     ),
@@ -261,7 +261,7 @@ function Members({ me, notify }: Props) {
                 {showSso && <th>公司账号</th>}
                 <th>角色</th>
                 <th>分组</th>
-                <th title="提到 EP、泡泡通知要用；没填时用绑定的公司账号的邮箱">公司邮箱</th>
+                <th title="一键提 EP、泡泡通知要用；公司邮箱、外包邮箱都行。没填时用绑定的网易账号带的邮箱">邮箱</th>
                 <th>{pwOn && (adding || editing) ? "状态 / 密码" : "状态"}</th>
                 <th />
               </tr>
@@ -337,6 +337,8 @@ function Members({ me, notify }: Props) {
                       {s.email ||
                         (accounts.find((a) => a.staff_id === s.id)?.email ? (
                           <span className="muted" title="来自绑定的公司账号">{accounts.find((a) => a.staff_id === s.id)!.email}</span>
+                        ) : s.active && s.role !== "developer" ? (
+                          <span className="warn-text" title="没有邮箱提不了 EP，只能复制后手工提">未填，提不了 EP</span>
                         ) : (
                           <span className="muted">未填</span>
                         ))}
