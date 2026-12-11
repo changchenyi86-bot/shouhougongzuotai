@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -42,6 +43,7 @@ class FakeProvider:
         self.secret = SECRET
         self.userinfo_status = 200
         self.userinfo_sub: str | None = None
+        self.email: str | None = None  # userinfo 里的邮箱，默认 账号@corp.netease.com
         self.token_requests: list[httpx.Request] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -56,7 +58,7 @@ class FakeProvider:
             assert request.headers["authorization"] == "Bearer at-123"
             return httpx.Response(self.userinfo_status, json={
                 "sub": self.userinfo_sub or self.sub, "fullname": self.fullname,
-                "email": f"{self.sub}@corp.netease.com"})
+                "email": self.email or f"{self.sub}@corp.netease.com"})
         return httpx.Response(404)
 
 
@@ -386,3 +388,38 @@ def test_set_password_command_for_emergencies(client, op, monkeypatch, capsys):
     assert TestClient(app).post("/api/auth/login", json=login).status_code == 401  # 换了新密码，旧的作废
     assert set_password.main(["没有这个人"]) == 1
     assert set_password.main([]) == 2
+
+
+def test_login_fills_blank_email_from_company_account(client, op):
+    """团队设置里邮箱空着：用网易账号登录后补上账号带的邮箱（外包是 mesg 域）；填过的不动。"""
+    sid = _add(client, "唐已杰", "wb.tangyijie")
+    op.sub, op.fullname, op.email = "wb.tangyijie", "唐已杰", "wb.tangyijie@mesg.corp.netease.com"
+    _sso_login(op)
+    emails = {s["name"]: s["email"] for s in client.get("/api/staff").json()}
+    assert emails["唐已杰"] == "wb.tangyijie@mesg.corp.netease.com"
+    # 管理员改过的邮箱，再登录也不覆盖
+    client.patch(f"/api/staff/{sid}", json={"email": "tang@vendor-example.com"})
+    _sso_login(op)
+    assert {s["name"]: s["email"] for s in client.get("/api/staff").json()}["唐已杰"] == "tang@vendor-example.com"
+
+
+def test_bind_and_startup_backfill_fill_blank_email(client, op):
+    from app import db
+    from app.api import sso as sso_api
+    from app.models import SsoAccount, Staff
+    a = _add(client, "姜瑜", "jiangyu")
+    b = _add(client, "宋奔", "songben")
+    with db.SessionLocal() as session:
+        session.add(SsoAccount(subject="wb.jiangyu", email="wb.jiangyu@mesg.corp.netease.com"))
+        session.add(SsoAccount(subject="songben01", email="songben01@corp.netease.com"))
+        session.commit()
+    # 管理员绑定时补上
+    client.put("/api/sso/accounts/wb.jiangyu", json={"staff_id": a})
+    assert {s["name"]: s["email"] for s in client.get("/api/staff").json()}["姜瑜"] == "wb.jiangyu@mesg.corp.netease.com"
+    # 早先绑好、邮箱还空着的：启动时补
+    with db.SessionLocal() as session:
+        session.get(SsoAccount, "songben01").staff_id = uuid.UUID(b)
+        session.commit()
+        assert sso_api.backfill_emails(session) == 1
+        assert session.get(Staff, uuid.UUID(b)).email == "songben01@corp.netease.com"
+        assert sso_api.backfill_emails(session) == 0
