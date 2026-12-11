@@ -73,7 +73,7 @@ const STAFF: Staff[] = [
   member("李四", "lisi", "admin", null, true, { email: "lisi@example.com" }),
   member("姜瑜", "jiangyu", "support", TEAMS[0], true, { sso_subject: "jiangyu", email: "jiangyu@example.com" }),
   member("宋奔", "songben", "support", TEAMS[0], false, { status: "away" }),
-  member("唐已杰", "tangyijie", "support", TEAMS[1], true),
+  member("唐已杰", "tangyijie", "support", TEAMS[1], true, { sso_subject: "wb.tangyijie", email: "wb.tangyijie@mesg.corp.netease.com" }),
   member("陆宣任", "luxuanren", "support", TEAMS[1], false),
   member("胡耀民", "huyaomin", "support", TEAMS[3], true),
   member("林涛", "lintao", "support", TEAMS[3], false),
@@ -84,6 +84,7 @@ const ME = STAFF.find((x) => x.username === new URLSearchParams(location.search)
 // 用网易账号登录过的公司账号：宋奔的公司账号和工作台账号不一样，等管理员绑定
 const SSO_ACCOUNTS: SsoAccount[] = [
   { subject: "jiangyu", fullname: "姜瑜", email: "jiangyu@corp.netease.com", staff_id: "u-jiangyu", staff_name: "姜瑜", suggested_staff_id: null, last_login_at: seen(30) },
+  { subject: "wb.tangyijie", fullname: "唐已杰", email: "wb.tangyijie@mesg.corp.netease.com", staff_id: "u-tangyijie", staff_name: "唐已杰", suggested_staff_id: null, last_login_at: seen(15) },
   { subject: "songben01", fullname: "宋奔", email: "songben01@corp.netease.com", staff_id: null, staff_name: null, suggested_staff_id: "u-songben", last_login_at: seen(8) },
 ];
 const brief = (name: string) => {
