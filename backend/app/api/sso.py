@@ -104,7 +104,7 @@ def _auto_match(session: Session, identity: sso.Identity) -> Staff | None:
 
 def fill_email(staff: Staff | None, account: SsoAccount | None) -> bool:
     """成员邮箱没填时，用绑定的网易账号带的邮箱补上（外包同事是 mesg 域邮箱）。填过的不动。"""
-    email = (account.email or "").strip().lower() if account is not None else ""
+    email = (account.email or "").strip() if account is not None else ""
     if staff is None or (staff.email or "").strip() or not popo.EMAIL.fullmatch(email):
         return False
     staff.email = email
