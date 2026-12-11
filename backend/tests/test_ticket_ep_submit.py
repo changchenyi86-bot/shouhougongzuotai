@@ -355,6 +355,17 @@ def test_sso_email_fallback_and_follow_up(client, fake_ep):
     assert all(kw.get('email') in (None, 'lisi@corp.netease.com') for _, _, kw in fake_ep['calls'])
 
 
+def test_outsourced_mesg_email_can_submit():
+    # 12-11 唐已杰：外包同事登录账号带的是 @mesg.corp.netease.com 邮箱，原来被当成没有公司邮箱
+    from app.models import SsoAccount
+    staff = SimpleNamespace(email=None, sso_account=SsoAccount(subject='wb', email='WB.TangYijie@mesg.corp.netease.com'))
+    assert ep_submit.company_email(staff) == 'wb.tangyijie@mesg.corp.netease.com'
+    for good in ('a@netease.com', 'a@corp.netease.com', 'a@mesg.corp.netease.com'):
+        assert ep_submit.EMAIL_RE.fullmatch(good)
+    for bad in ('a@mesg.netease.com', 'a@corp.netease.com.cn', 'a@gmail.com', 'a@x.corp.netease.com'):
+        assert not ep_submit.EMAIL_RE.fullmatch(bad)
+
+
 def ticket_like(body):
     return SimpleNamespace(customer='平安产险', customer_version='lts10.3', product='知数', module='智能问答',
                            category='功能异常', body=body)
