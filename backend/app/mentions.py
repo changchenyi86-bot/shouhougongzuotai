@@ -59,7 +59,7 @@ def _directory_members(channel: Channel, group_id: str) -> dict[str, str]:
 def agent_accounts(session: Session, channel: Channel) -> set[str]:
     """发送电脑上登录的客服账号：工作台自动发出的回复，在会话存档里是谁说的。
 
-    它在企业微信里 @ 不了自己，不列进成员名单。按「发出后 10 分钟内、同一个群里、内容一字不差」对上。
+    它在企业微信里 @ 不了自己，不列进成员名单。按「发出后 10 分钟内、同一个群里、内容一字不差」对上；企业微信只认本企业员工。
     """
     rows = session.execute(
         select(Message.sender_id, Message.sent_at, SendTask.created_at).join(SendTask, and_(
@@ -69,6 +69,11 @@ def agent_accounts(session: Session, channel: Channel) -> set[str]:
         .order_by(SendTask.created_at.desc()).limit(200)
     )
     matched = {sender for sender, sent, created in rows if sent - created <= timedelta(minutes=10)}
+    if channel == Channel.WECOM:
+        # 客户（微信、其他企业的企业微信）不可能是发送电脑登录的账号：客户正好回了同一句「好的」也不算
+        # （12-11 #27 绿城管理群：胡耀民发「好的」，1 秒后客户汪科蓉也回「好的」，她被当成发送账号，@ 名单里没了她）
+        from app.channels.wecom.archive import sender_kind
+        matched = {sender for sender in matched if sender_kind(sender) == "internal"}
     if channel == Channel.DINGTALK:
         from app.channels.dingtalk import self_info
         own = self_info(session).get("open_dingtalk_id")

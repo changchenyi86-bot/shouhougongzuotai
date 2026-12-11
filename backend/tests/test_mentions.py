@@ -198,3 +198,17 @@ def test_members_leave_out_the_sending_account(sending, monkeypatch):
     assert names() == ["张三", "客服小易"]
     _msg(sending, 2, sender="kefu", name="客服小易", content="好的，我看一下")  # 存档拉回来了：是客服账号发的
     assert names() == ["张三"]
+
+
+def test_customer_saying_the_same_words_is_not_the_sending_account(sending, monkeypatch):
+    """12-11 #27：工作台发出「好的」，1 秒后客户也回「好的」，客户被当成发送账号，@ 名单里没了她"""
+    _msg(sending, 1)
+    monkeypatch.setattr(mentions, "_directory_members", lambda channel, group_id: {CUST: "张三", CUST2: "汪科蓉", "kefu": "客服小易"})
+    assert _send(sending, "好的", []).status_code == 201
+    task = _claim(sending)
+    sending.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True})
+    _msg(sending, 2, sender="kefu", name="客服小易", content="好的")
+    _msg(sending, 3, sender=CUST2, name="汪科蓉", content="好的")
+    _msg(sending, 4, sender=CUST, name="张三", content="好的")
+    names = [m["name"] for m in sending.get("/api/conversation/members", params={"channel": "wecom", "group_id": "wrABC"}).json()]
+    assert sorted(names) == ["张三", "汪科蓉"]
