@@ -148,6 +148,43 @@ def test_suggestion_prefill_create_solve_and_gaps(client, fake_llm):
     assert client.get('/api/gaps').status_code == 200
 
 
+def test_prefill_long_environment_and_version_still_saves(client, fake_llm):
+    """12-11 #23：AI 把环境写成一句话、档案里版本很长，预填照搬，保存被后台以超长拒掉、界面没反应"""
+    from app import db
+    from app.models import Channel, CustomerGroupLink, CustomerProfile
+    from app.tickets import views
+    from app.tickets.schemas import TicketPrefill
+    assert [views.environment(v) for v in ("测试", "生产环境（私有化部署）", "【待补充：环境，生产还是测试】",
+                                           "客户测试环境（内网）", "", None, "UAT 验收环境")] == ["测试", "生产", "生产", "测试", "生产", "生产", "验收"]
+    msg_id, sug_id, _ = seed_conversation()
+    long_version = "V9.24.0（2025-03 升级，含报表导出、权限、数据源连接池三个补丁，客户说下月还要升级）" * 2
+    with db.SessionLocal() as session:
+        session.add(CustomerGroupLink(channel=Channel.WECOM, group_id='wr-test', customer='测试客户', source='manual'))
+        session.add(CustomerProfile(name='测试客户', environments=[{'product': '知数', 'instances': [{'env': '生产', 'version': long_version}]}]))
+        session.commit()
+    fake_llm.results[TicketPrefill] = fake_llm.results[TicketPrefill].model_copy(update={"environment": "生产环境（广州地铁私有化部署，版本待客户确认）"})
+    draft = client.post('/api/tickets/prefill', json={'suggestion_id': sug_id, 'channel': 'wecom', 'group_id': 'wr-test'}).json()
+    assert draft['environment'] == '生产' and draft['customer_version'] == long_version[:64]
+    create = client.post('/api/tickets', json={k: draft[k] for k in ('title', 'kind', 'priority', 'product', 'module', 'category',
+                                                                     'customer', 'customer_version', 'environment', 'body')}
+                         | {'source': 'suggestion', 'channel': 'wecom', 'group_id': 'wr-test', 'source_suggestion_id': sug_id,
+                            'source_message_ids': draft['source_message_ids']})
+    assert create.status_code == 200, create.text
+    # 还超长的话，日志里记下是哪一项（不记填的内容）
+    import logging
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    logging.getLogger('app.main').addHandler(handler)
+    try:
+        bad = client.post('/api/tickets', json={'title': '超长', 'environment': '生产环境（私有化部署，广州地铁线网中心）'})
+    finally:
+        logging.getLogger('app.main').removeHandler(handler)
+    assert bad.status_code == 422
+    line = "\n".join(r.getMessage() for r in records)
+    assert 'POST /api/tickets：environment string_too_long' in line and '广州地铁' not in line
+
+
 def make_user(client, name, username, team_id):
     from fastapi.testclient import TestClient
     from app.main import app
@@ -428,13 +465,55 @@ def test_prefill_attachment_context_and_server_missing(client, fake_llm):
         session.commit()
         aid = str(attachment.id)
     fake_llm.results[TicketPrefill] = TicketPrefill(title='报错', kind='rd_support', product='知数',
-        module='智能问答', category='功能异常', body='场景：问答\n实际现象：报错\n影响范围：【待补充：影响范围】')
+        module='智能问答', category='功能异常', body='场景：问答\n实际现象：报错\n影响范围：【待补充：影响范围】',
+        related_attachments=[1])
     response = client.post('/api/tickets/prefill', json={'suggestion_id': sid})
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result['attachments'][0]['id'] == aid and result['attachment_ids'] == [aid]
+    assert result['attachments'][0]['id'] == aid and result['attachment_ids'] == [aid] and result['hidden_attachment_ids'] == []
     assert {'影响范围', '客户', '客户实际版本'} <= set(result['missing'])
-    assert '识别到关系模式不可信' in fake_llm.generated[-1][1]
+    assert '附件1 报错.png：识别到关系模式不可信' in fake_llm.generated[-1][1]
+
+
+def test_prefill_brings_only_related_chat_images(client, fake_llm):
+    # 12-11 宋奔：转工单把这次会话里所有的图都带上，一张单十几张。改成只带 AI 判断和这个问题有关的
+    from app import db
+    from app.models import Attachment, Channel, Message
+    from app.tickets.schemas import TicketPrefill
+    from datetime import timedelta
+    mid, sid, me = seed_conversation('wr-many-images')
+    texts = ['报表导出报错 500', '', '表情包：好的', '另一个问题：权限配置页', '']
+    base = datetime.now(timezone.utc) - timedelta(seconds=50)  # 会话 1 分钟前开的
+    ids, mids = [], []
+    with db.SessionLocal() as session:
+        for i, text in enumerate(texts):
+            att = Attachment(filename=f'图{i}.png', mime='image/png', size=10, sha256=f'{i}' * 64, source='channel',
+                             extracted_text=text or None)
+            session.add(att)
+            session.flush()
+            msg = Message(channel=Channel.WECOM, external_id=f'm-many-{i}', group_id='wr-many-images', group_name='客户-知数群',
+                          sender_id='wm' + 'b' * 24, sender_name='客户', content='[图片]', sent_at=base + timedelta(seconds=i),
+                          attachment_id=att.id)
+            session.add(msg)
+            session.flush()
+            ids.append(str(att.id))
+            mids.append(str(msg.id))
+        session.commit()
+    fake_llm.results[TicketPrefill] = fake_llm.results[TicketPrefill].model_copy(update={'related_attachments': [1, 99]})
+    # 整次会话转工单（没选哪一轮）：只带 AI 挑的第 1 张；没识别出文字的不在选中的消息里，也不带
+    whole = client.post('/api/tickets/prefill', json={'channel': 'wecom', 'group_id': 'wr-many-images', 'source': 'end'}).json()
+    assert '附件1 图0.png：报表导出报错 500' in fake_llm.generated[-1][1]
+    assert whole['attachment_ids'] == [ids[0]] and set(whole['hidden_attachment_ids']) == set(ids[1:])
+    # 选了消息：选中消息里还没识别出文字的图判断不了，带上
+    picked = client.post('/api/tickets/prefill', json={'channel': 'wecom', 'group_id': 'wr-many-images',
+                                                       'message_ids': [mids[0], mids[1], mids[2]]}).json()
+    assert picked['attachment_ids'] == [ids[0], ids[1]] and set(picked['hidden_attachment_ids']) == set(ids[2:])
+    # 按预填建单：去掉的不列进截图和文件，聊天记录里照样有
+    t = client.post('/api/tickets', json={'title': '导出报错', 'channel': 'wecom', 'group_id': 'wr-many-images',
+                                          'source_message_ids': whole['source_message_ids'], 'attachment_ids': whole['attachment_ids'],
+                                          'hidden_attachment_ids': whole['hidden_attachment_ids'], 'assignee_id': me}).json()
+    assert [a['id'] for a in t['attachments']] == [ids[0]]
+    assert {m['attachment_id'] for m in t['messages'] if m['attachment_id']} == set(ids)
 
 
 def test_team_lead_visibility_and_overdue_summary(client):
@@ -557,3 +636,45 @@ def test_events_in_one_action_keep_their_order(client):
     detail = client.post(f"/api/tickets/{created['id']}/accept").json()
     kinds = [e['kind'] for e in detail['events']]
     assert kinds == ['created', 'assigned', 'status', 'accepted']
+
+
+def test_chat_images_can_be_left_out_and_removed_later(client):
+    # 12-11 宋奔：转工单时聊天里自动带进来的图去不掉。建单时可以去掉，建好后也能去掉；去掉的不列进截图和文件
+    from app import db
+    from app.models import Attachment, Channel, Message
+    from uuid import UUID
+    mid, sid, me = seed_conversation('wr-hide-images')
+    with db.SessionLocal() as session:
+        chat = []
+        for i in range(3):
+            att = Attachment(filename=f'图片_{i}.png', mime='image/png', size=10, sha256=f'{i}' * 64, source='channel')
+            session.add(att)
+            session.flush()
+            msg = Message(channel=Channel.WECOM, external_id=f'm-hide-{i}', group_id='wr-hide-images', group_name='客户-知数群',
+                          sender_id='wm' + 'a' * 24, sender_name='客户', content='[图片]', sent_at=datetime.now(timezone.utc),
+                          attachment_id=att.id)
+            session.add(msg)
+            session.flush()
+            chat.append((str(msg.id), str(att.id)))
+        session.commit()
+    mids, aids = [m for m, _ in chat], [a for _, a in chat]
+    r = client.post('/api/tickets', json={'title': '去掉不要的图', 'channel': 'wecom', 'group_id': 'wr-hide-images',
+                                          'source_message_ids': [mid, *mids], 'attachment_ids': aids,
+                                          'hidden_attachment_ids': [aids[0]], 'assignee_id': me})
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert [a['id'] for a in t['attachments']] == aids[1:]
+    assert any(m['attachment_id'] == aids[0] for m in t['messages'])  # 聊天记录里照样看得到
+    # 建好后再去掉一张聊天里带进来的
+    r = client.delete(f"/api/tickets/{t['id']}/attachments/{aids[1]}")
+    assert r.status_code == 200, r.text
+    assert [a['id'] for a in r.json()['attachments']] == aids[2:]
+    assert r.json()['events'][-1]['kind'] == 'attachments_removed' and '图片_1.png' in r.json()['events'][-1]['text']
+    assert client.delete(f"/api/tickets/{t['id']}/attachments/{aids[1]}").status_code == 404
+    # 自己补的也能去掉；去掉过的再补回来又列出来
+    extra = client.post('/api/attachments', files={'file': ('补充.png', b'\x89PNG\r\n\x1a\n', 'image/png')}).json()['id']
+    assert client.post(f"/api/tickets/{t['id']}/attachments", json={'attachment_ids': [extra]}).status_code == 200
+    r = client.delete(f"/api/tickets/{t['id']}/attachments/{extra}")
+    assert [a['id'] for a in r.json()['attachments']] == aids[2:]
+    r = client.post(f"/api/tickets/{t['id']}/attachments", json={'attachment_ids': [aids[0]]})
+    assert {a['id'] for a in r.json()['attachments']} == {aids[0], aids[2]}

@@ -43,6 +43,7 @@ const EMPTY: TicketDraft = {
   source_message_ids: [],
   attachment_ids: [],
   attachments: [],
+  hidden_attachments: [],
   duplicates: [],
 };
 
@@ -92,7 +93,7 @@ export default function TicketDialog(props: Props) {
   const [groupKey, setGroupKey] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiDone, setAiDone] = useState(false);
-  // 这个弹窗里自己加的附件可以去掉；从聊天带来的不能去掉（详情页照样能看到聊天里的图）
+  // 这个弹窗里自己加的附件：去掉就是不要了；从聊天带来的去掉后记成「没带上」，可以再带上（工单的聊天记录里照样看得到）
   const [mine, setMine] = useState<string[]>([]);
   const { uploading, upload } = useTicketUpload(notify, true);
 
@@ -131,7 +132,11 @@ export default function TicketDialog(props: Props) {
   const addFiles = (list: File[]) =>
     upload(list, (a) => {
       setMine((m) => [...m, a.id]);
-      setDraft((d) => (d.attachments.some((x) => x.id === a.id) ? d : { ...d, attachments: [...d.attachments, a] }));
+      setDraft((d) =>
+        d.attachments.some((x) => x.id === a.id)
+          ? d
+          : { ...d, attachments: [...d.attachments, a], hidden_attachments: (d.hidden_attachments ?? []).filter((x) => x.id !== a.id) },
+      );
     });
   usePasteFiles(phase === "form", addFiles);
   const drop = useDropFiles(addFiles);
@@ -159,12 +164,19 @@ export default function TicketDialog(props: Props) {
         channel: draft.channel,
         group_id: draft.group_id,
         text,
-        attachment_ids: draft.attachments.map((a) => a.id),
+        attachment_ids: draft.attachments.filter((a) => mine.includes(a.id)).map((a) => a.id),
         source,
       });
-      // 自己加的附件一个不丢，接口另外带回的（聊天里的图）补在后面
-      const attachments = [...draft.attachments, ...d.attachments.filter((a) => !draft.attachments.some((x) => x.id === a.id))];
-      setDraft({ ...EMPTY, ...d, group_name: d.group_name ?? draft.group_name, attachments });
+      // 自己加的附件一个不丢；接口另外带回的（聊天里和这个问题有关的图）补在后面，之前去掉的还是不带
+      const left = draft.hidden_attachments ?? [];
+      const attachments = [
+        ...draft.attachments,
+        ...d.attachments.filter((a) => !draft.attachments.some((x) => x.id === a.id) && !left.some((x) => x.id === a.id)),
+      ];
+      const hidden = [...left, ...(d.hidden_attachments ?? []).filter((a) => !left.some((x) => x.id === a.id))].filter(
+        (a) => !attachments.some((x) => x.id === a.id),
+      );
+      setDraft({ ...EMPTY, ...d, group_name: d.group_name ?? draft.group_name, attachments, hidden_attachments: hidden });
       setAiDone(true);
     } catch (e) {
       setAiError((e as Error).message);
@@ -195,7 +207,8 @@ export default function TicketDialog(props: Props) {
       category: draft.category,
       customer: draft.customer.trim(),
       customer_version: draft.customer_version.trim(),
-      environment: draft.environment,
+      // 下拉框里没有的值，界面上显示的是第一项「生产」：按看到的存（12-11 AI 把环境写成一长句，保存被拒）
+      environment: (options?.environments ?? ["生产", "测试", "仿真", "验收"]).includes(draft.environment) ? draft.environment : "生产",
       body: raw && !draft.body.includes(raw) ? `${draft.body}\n\n原始描述：${raw}` : draft.body,
       source,
       channel: draft.channel ?? props.channel ?? null,
@@ -203,6 +216,7 @@ export default function TicketDialog(props: Props) {
       source_suggestion_id: props.suggestionId ?? null,
       source_message_ids: draft.source_message_ids,
       attachment_ids: draft.attachments.map((a) => a.id),
+      hidden_attachment_ids: (draft.hidden_attachments ?? []).map((a) => a.id),
       // 弹窗里看到谁就是谁：没改过就用 AI 预填时按规则算出的负责人；都没有就不传，按规则分
       ...(assignee !== undefined ? { assignee_id: assignee } : draft.assignee ? { assignee_id: draft.assignee.id } : {}),
       link_to: linkTo,
@@ -259,10 +273,31 @@ export default function TicketDialog(props: Props) {
         files={draft.attachments}
         uploading={uploading}
         onPick={addFiles}
-        canRemove={(id) => mine.includes(id)}
-        onRemove={(id) => setDraft((d) => ({ ...d, attachments: d.attachments.filter((a) => a.id !== id) }))}
+        onRemove={(id) =>
+          setDraft((d) => {
+            const gone = d.attachments.find((a) => a.id === id);
+            const left = d.hidden_attachments ?? [];
+            return {
+              ...d,
+              attachments: d.attachments.filter((a) => a.id !== id),
+              hidden_attachments: gone && !mine.includes(id) && !left.some((a) => a.id === id) ? [...left, gone] : left,
+            };
+          })
+        }
         hint={PASTE_HINT}
       />
+      {(draft.hidden_attachments?.length ?? 0) > 0 && (
+        <div className="tk-attach-left muted">
+          聊天里还有 {draft.hidden_attachments!.length} 个图或文件没带进工单（和这个问题关系不大或你去掉的，工单的聊天记录里照样看得到）
+          <button
+            type="button"
+            className="link"
+            onClick={() => setDraft((d) => ({ ...d, attachments: [...d.attachments, ...(d.hidden_attachments ?? [])], hidden_attachments: [] }))}
+          >
+            都带上
+          </button>
+        </div>
+      )}
     </div>
   );
 

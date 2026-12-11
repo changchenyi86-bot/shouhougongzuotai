@@ -94,6 +94,18 @@ def test_form_and_submit_images_and_notify(client, fake_ep):
     assert [x[1] for x in fake_ep['calls']].count('/api/upload') == 2
     assert submit(client, t).status_code == 422
 
+def test_removed_image_not_sent_to_ep(client, fake_ep):
+    # 12-11 宋奔：去掉的图不随 EP 上传、不放进正文
+    a, b = upload(client), upload(client, '不要的.png')
+    t = new_ticket(client, module='后台管理', attachment_ids=[a, b])
+    assert client.delete(f"/api/tickets/{t['id']}/attachments/{b}").status_code == 200
+    r = submit(client, t)
+    assert r.status_code == 200, r.text
+    desc = json.loads(fake_ep['created']['customFieldValues'])[0]['value'][0]['customvalue']
+    assert desc.count('<img ') == 1
+    assert [x[1] for x in fake_ep['calls']].count('/api/upload') == 1
+
+
 def test_duplicates_and_ignore(client, fake_ep):
     t = new_ticket(client, module='后台管理')
     fake_ep['list'] = [{'id': 8, 'name': t['title'], 'state': 1, 'stateName': '新建'}]

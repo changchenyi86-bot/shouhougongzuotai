@@ -14,6 +14,7 @@ import {
   isOpen,
   KIND_LABEL,
   removeCollaborator,
+  removeTicketAttachment,
   notifyRd,
   replyDraft,
   setTicketStatus,
@@ -109,6 +110,9 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
     const done = await upload(list);
     if (done.length) await run(() => addTicketAttachments(t.id, done.map((a) => a.id)), `已补上 ${done.length} 个截图或文件`);
   };
+  // 去掉不要的（聊天里自动带进来的也行）：不再列在这里、不随 EP 上传，来源聊天里照样看得到
+  const removeFile = (id: string, name: string) =>
+    run(() => removeTicketAttachment(t.id, id), `已去掉「${name}」，来源聊天里照样看得到`);
   usePasteFiles(can.can_edit, addFiles, true);
   const drop = useDropFiles((list) => can.can_edit && addFiles(list));
 
@@ -451,10 +455,18 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
             {t.attachments.some((a) => a.mime.startsWith("image/")) && (
               <div className="tk-atts">
                 {ticketImages.map((a) => (
-                  <button key={a.id} type="button" className="tk-att-view" title={`${a.filename}（点击查看大图）`}
-                    onClick={() => viewImage(a, ticketImages)}>
-                    <img src={attachmentUrl(a.id)} alt={a.filename} />
-                  </button>
+                  <span key={a.id} className="tk-att">
+                    <button type="button" className="tk-att-view" title={`${a.filename}（点击查看大图）`}
+                      onClick={() => viewImage(a, ticketImages)}>
+                      <img src={attachmentUrl(a.id)} alt={a.filename} />
+                    </button>
+                    {can.can_edit && (
+                      <button type="button" className="tk-att-remove" title="去掉这张（来源聊天里照样看得到）" aria-label={`去掉 ${a.filename}`}
+                        disabled={busy} onClick={() => removeFile(a.id, a.filename)}>
+                        ×
+                      </button>
+                    )}
+                  </span>
                 ))}
               </div>
             )}
@@ -462,6 +474,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
               files={t.attachments.filter((a) => !a.mime.startsWith("image/"))}
               uploading={uploading}
               onPick={can.can_edit ? addFiles : undefined}
+              onRemove={can.can_edit && !busy ? (id) => removeFile(id, t.attachments.find((a) => a.id === id)?.file_name ?? "文件") : undefined}
               addLabel="补充截图或文件"
               hint={can.can_edit ? PASTE_HINT : undefined}
             />

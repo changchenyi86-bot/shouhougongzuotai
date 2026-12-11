@@ -210,6 +210,11 @@
 .tk-atts img { display: block; width: 120px; height: 84px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border); }
 /* 工单截图：点开在浮窗里看大图 */
 .tk-att-view { padding: 0; border: 0; background: none; cursor: zoom-in; }
+.tk-att { position: relative; display: inline-block; }
+.tk-att-remove { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: rgba(16, 16, 24, .62); color: #fff; font-size: 14px; line-height: 22px; cursor: pointer; opacity: 0; transition: opacity .15s; }
+.tk-att:hover .tk-att-remove, .tk-att-remove:focus-visible { opacity: 1; }
+.tk-att-remove:hover { background: var(--danger, #d4380d); }
+@media (hover: none) { .tk-att-remove { opacity: 1; } }
 .tk-att-view:hover img { border-color: var(--accent); }
 .tk-links { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; font-size: 13px; }
 .tk-link { display: inline-flex; gap: 6px; align-items: center; }
@@ -398,6 +403,7 @@ button.chip-status.tk:hover { border-color: currentColor; }
 .dialog.tk-dialog .tk-ai-btn { height: 34px; padding: 0 18px; flex: none; }
 .tk-attach { display: flex; flex-direction: column; gap: 6px; }
 .tk-attach-label { font-size: 12.5px; color: var(--text-2); }
+.tk-attach-left { font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
 .tk-file { max-width: 260px; gap: 6px; padding-left: 4px; }
 .tk-file .tk-file-thumb { display: inline-flex; flex: none; padding: 0; border: 0; background: none; cursor: zoom-in; }
 button.tk-file-name { margin: 0; color: inherit; font-size: inherit; text-align: left; }

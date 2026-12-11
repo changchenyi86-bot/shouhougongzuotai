@@ -371,7 +371,18 @@ export function handleTickets(
   }
   if (path === "tickets/prefill") {
     const atts = ((data.attachment_ids as string[]) ?? []).map(file).filter((a) => !!a).map((a) => ({ id: a!.id, file_name: a!.filename, mime: a!.mime }));
-    return { ...DRAFT, group_id: data.group_id ?? DRAFT.group_id, attachment_ids: atts.map((a) => a.id), attachments: atts };
+    // 从会话转：聊天里的截图带一张和问题有关的，另一张 AI 判断无关、没带上
+    const chat = data.group_id ? [{ id: "demo-img", file_name: "截图.png", mime: "image/png" }] : [];
+    const left = data.group_id ? [{ id: "demo-img2", file_name: "手机看板截图.png", mime: "image/png" }] : [];
+    const all = [...atts, ...chat];
+    return {
+      ...DRAFT,
+      group_id: data.group_id ?? DRAFT.group_id,
+      attachment_ids: all.map((a) => a.id),
+      attachments: all,
+      hidden_attachment_ids: left.map((a) => a.id),
+      hidden_attachments: left,
+    };
   }
   if (path === "tickets" && method === "POST") {
     if (data.link_to) {
@@ -506,6 +517,14 @@ export function handleTickets(
     t.rd_contact = to;
     t.events.push(ev(0, "李四", "rd_notified", `泡泡机器人已给研发 ${to} 发了工单卡片`));
     return { ...t, notify: { ok: true, to } };
+  }
+  const removing = action?.match(/^attachments\/(.+)$/);
+  if (removing && method === "DELETE") {
+    const gone = t.attachments.find((a) => a.id === removing[1]);
+    if (!gone) throw new Error("这张工单里没有这个截图或文件，请刷新");
+    t.attachments = t.attachments.filter((a) => a.id !== gone.id);
+    t.events.push(ev(0, "李四", "attachments_removed", `李四去掉了「${gone.file_name}」`));
+    return t;
   }
   if (action === "attachments") {
     const add = ((data.attachment_ids as string[]) ?? []).map(file).filter((a) => !!a && !t.attachments.some((x) => x.id === a.id));

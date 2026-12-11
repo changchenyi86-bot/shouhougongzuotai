@@ -1006,6 +1006,8 @@ class Ticket(Base):
     source_suggestion_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("suggestions.id", ondelete="SET NULL"))
     source_message_ids: Mapped[list] = mapped_column(JSON, default=list)
     attachment_ids: Mapped[list] = mapped_column(JSON, default=list)
+    # 去掉的截图和文件（12-11 宋奔：聊天里自动带进来的图去不掉）：不再列进「截图和文件」、不随 EP 上传；聊天记录里照样看得到
+    hidden_attachment_ids: Mapped[list | None] = mapped_column(JSON)
     assignee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
     team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
     creator_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))

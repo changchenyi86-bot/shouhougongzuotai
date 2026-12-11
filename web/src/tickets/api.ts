@@ -105,6 +105,7 @@ export type EventKind =
   | "ep_stale"
   | "customer_replied"
   | "attachments_added"
+  | "attachments_removed"
   | "rd_notified"
   | "rd_notify_failed"
   | "ep_submitted"
@@ -205,6 +206,9 @@ export interface TicketDraft {
   source_message_ids: string[];
   attachment_ids: string[];
   attachments: TicketAttachment[];
+  /** 聊天里有、但 AI 判断和这个问题无关的图和文件：不带进工单（弹窗里可以「都带上」） */
+  hidden_attachment_ids?: string[];
+  hidden_attachments?: TicketAttachment[];
   duplicates: (TicketBrief & { reason?: string })[];
 }
 
@@ -371,6 +375,8 @@ export interface CreateTicket {
   source_suggestion_id: string | null;
   source_message_ids: string[];
   attachment_ids: string[];
+  /** 聊天里带进来、在弹窗里去掉的：建单后不列进截图和文件、不随 EP 上传 */
+  hidden_attachment_ids: string[];
   /** 不传按规则分；null 是待分配 */
   assignee_id?: string | null;
   /** 不新建，挂到这张已有工单下 */
@@ -401,6 +407,9 @@ export const fileEp = (id: string, ep_number: string, rd_contact = "") =>
 export const notifyRd = (id: string, rd_contact: string) => post<TicketDetail>(`/api/tickets/${id}/notify-rd`, { rd_contact });
 export const addTicketAttachments = (id: string, attachment_ids: string[]) =>
   post<TicketDetail>(`/api/tickets/${id}/attachments`, { attachment_ids });
+/** 去掉一个不要的截图或文件（聊天记录里照样看得到） */
+export const removeTicketAttachment = (id: string, attachmentId: string) =>
+  call<TicketDetail>(`/api/tickets/${id}/attachments/${attachmentId}`, { method: "DELETE" });
 export const fetchEpDraft = (id: string) => call<EpDraft>(`/api/tickets/${id}/ep-draft`);
 export const fetchEpForm = (id: string) => call<EpForm>(`/api/tickets/${id}/ep-form`);
 export const searchEpCustomers = (id: string, q: string) =>

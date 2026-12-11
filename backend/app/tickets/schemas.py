@@ -34,6 +34,10 @@ class TicketPrefill(BaseModel):
     environment: str = "生产"
     body: str = ""
     receipt: str = ""
+    related_attachments: list[int] = Field(
+        default_factory=list,
+        description="「附件识别」里和这张工单的问题直接相关的附件序号（报错截图、配置页、数据对比、日志等），最多 6 个；"
+                    "表情、闲聊、别的问题的、重复的都不要")
 
 
 class TicketCreate(BaseModel):
@@ -53,6 +57,8 @@ class TicketCreate(BaseModel):
     source_suggestion_id: uuid.UUID | None = None
     source_message_ids: list[uuid.UUID] = Field(default_factory=list)
     attachment_ids: list[uuid.UUID] = Field(default_factory=list)
+    # 弹窗里去掉的聊天里自动带进来的图：建单后不列进截图和文件、不随 EP 上传
+    hidden_attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
     assignee_id: uuid.UUID | None = None
     link_to: uuid.UUID | None = None
 
