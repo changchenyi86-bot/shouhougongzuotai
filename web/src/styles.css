@@ -499,7 +499,8 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
   border-radius: 10px;
   font-size: 13.5px;
   box-shadow: var(--shadow-pop);
-  z-index: 10;
+  /* 要盖过弹窗的遮罩（30）和看大图浮窗（100）：弹窗里保存失败的提示原来被挡住，同事以为「点保存没反应」 */
+  z-index: 120;
 }
 
 /* 上线了新版网页：顶部居中提示，点了刷新 */

@@ -245,8 +245,11 @@ def create_ticket(body: TicketCreate, staff: Staff = Depends(auth.current_staff)
         session.add(TicketLink(ticket_id=ticket.id, channel=body.channel, group_id=body.group_id,
                                group_name=name, source_message_ids=[str(v) for v in body.source_message_ids],
                                suggestion_id=body.source_suggestion_id, linked_by=staff.name, linked_at=stamp))
+        hidden = [str(v) for v in dict.fromkeys(body.hidden_attachment_ids)]
+        if hidden:
+            ticket.hidden_attachment_ids = list(dict.fromkeys([str(v) for v in views.ids(ticket.hidden_attachment_ids)] + hidden))
         service.add_event(session, ticket, staff, "linked", f"{staff.name}将会话挂到此工单",
-                          {"attachment_ids": [str(v) for v in body.attachment_ids]}, at=stamp)
+                          {"attachment_ids": [str(v) for v in body.attachment_ids if str(v) not in hidden]}, at=stamp)
         _link_suggestion(session, body.source_suggestion_id, ticket, staff)
         session.commit()
         return result(session, ticket, staff)
@@ -255,7 +258,8 @@ def create_ticket(body: TicketCreate, staff: Staff = Depends(auth.current_staff)
     owner_row = session.get(GroupOwner, (body.channel, body.group_id)) if body.channel and body.group_id else None
     owner = owner_row.owner if owner_row else None
     team_id = assignee.team_id if assignee else (owner.team_id if owner else None)
-    fields = body.model_dump(exclude={"assignee_id", "link_to", "source_message_ids", "attachment_ids"})
+    fields = body.model_dump(exclude={"assignee_id", "link_to", "source_message_ids", "attachment_ids", "hidden_attachment_ids"})
+    hidden = [str(v) for v in dict.fromkeys(body.hidden_attachment_ids)]
     if session.bind.dialect.name == "sqlite":
         # SQLite 没有行锁，先获得写锁再取流水号；正式 PostgreSQL 使用唯一约束重试。
         session.execute(update(Staff).where(Staff.id == staff.id).values(id=Staff.id))
@@ -264,7 +268,8 @@ def create_ticket(body: TicketCreate, staff: Staff = Depends(auth.current_staff)
             with session.begin_nested():
                 ticket = Ticket(**fields, id=uuid.uuid4(), number=_allocate_number(session, stamp), group_name=name,
                                 source_message_ids=[str(v) for v in body.source_message_ids],
-                                attachment_ids=[str(v) for v in body.attachment_ids], assignee_id=assignee.id if assignee else None,
+                                attachment_ids=[str(v) for v in body.attachment_ids if str(v) not in hidden],
+                                hidden_attachment_ids=hidden or None, assignee_id=assignee.id if assignee else None,
                                 team_id=team_id, creator_id=staff.id, created_by=staff.name,
                                 conversation_id=conv.id if conv else None, status="doing" if assignee and assignee.id == staff.id else "new",
                                 accepted_at=stamp if assignee and assignee.id == staff.id else None,
@@ -276,7 +281,8 @@ def create_ticket(body: TicketCreate, staff: Staff = Depends(auth.current_staff)
         except IntegrityError:
             if attempt == 9:
                 raise HTTPException(409, "工单编号冲突，请重试")
-    service.add_event(session, ticket, staff, "created", f"{staff.name}建单，带 {len(body.source_message_ids)} 条消息和 {len(body.attachment_ids)} 个附件", at=stamp)
+    kept = len([v for v in body.attachment_ids if str(v) not in hidden])
+    service.add_event(session, ticket, staff, "created", f"{staff.name}建单，带 {len(body.source_message_ids)} 条消息和 {kept} 个附件", at=stamp)
     _link_suggestion(session, body.source_suggestion_id, ticket, staff)
     session.commit()
     return result(session, ticket, staff)
@@ -536,9 +542,32 @@ def add_attachments(ticket_id: uuid.UUID, body: AttachIn, staff: Staff = Depends
     added = [str(v) for v in wanted if str(v) not in have]
     if added:
         ticket.attachment_ids = have + added
+        # 去掉过又补回来的：重新列出来
+        if ticket.hidden_attachment_ids:
+            ticket.hidden_attachment_ids = [v for v in ticket.hidden_attachment_ids if str(v) not in added] or None
         ticket.updated_at = now()
         service.add_event(session, ticket, staff, "attachments_added", f"{staff.name}补充了 {len(added)} 个截图或文件",
                           {"attachment_ids": added})
+    session.commit()
+    return result(session, ticket, staff)
+
+
+@router.delete("/{ticket_id}/attachments/{attachment_id}")
+def remove_attachment(ticket_id: uuid.UUID, attachment_id: uuid.UUID, staff: Staff = Depends(auth.current_staff),
+                      session: Session = Depends(get_session)):
+    """去掉一个不要的截图或文件（自己补的、聊天里自动带进来的都行）：不再列进截图和文件、不随 EP 上传。
+    聊天里的图在聊天记录里照样看得到；文件本身不删。"""
+    ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
+    key = str(attachment_id)
+    shown = {str(a["id"]) for a in views.detail(session, ticket, staff)["attachments"]}
+    if key not in shown:
+        raise HTTPException(404, "这张工单里没有这个截图或文件，请刷新")
+    ticket.attachment_ids = [v for v in (ticket.attachment_ids or []) if str(v) != key]
+    ticket.hidden_attachment_ids = list(dict.fromkeys([str(v) for v in views.ids(ticket.hidden_attachment_ids)] + [key]))
+    ticket.updated_at = now()
+    attachment = session.get(Attachment, attachment_id)
+    name = f"「{attachment.filename}」" if attachment is not None else "1 个截图或文件"
+    service.add_event(session, ticket, staff, "attachments_removed", f"{staff.name}去掉了{name}", {"attachment_ids": [key]})
     session.commit()
     return result(session, ticket, staff)
 

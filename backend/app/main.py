@@ -5,7 +5,9 @@ import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
@@ -351,6 +353,17 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="售后技术支持工作台", version="0.1.0", lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_logged(request: Request, exc: RequestValidationError):
+    """填的内容被拒（422）时日志里记一行：哪个接口、哪一项、什么原因（不记填的内容）。
+    12-11 建工单一上午全被拒，日志里只有 422 看不出是哪一项。"""
+    fields = "；".join(f"{'.'.join(str(p) for p in e.get('loc', ())[1:]) or '-'} {e.get('type', '')}" for e in exc.errors()[:5])
+    log.warning("请求内容被拒 %s %s：%s", request.method, request.url.path, fields)
+    return await request_validation_exception_handler(request, exc)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

@@ -420,6 +420,34 @@ export const reasonOf = (message: string) => {
   return reason ? `${reason}。` : "";
 };
 
+// 校验错误里的字段名换成界面上的叫法
+const FIELD_LABEL: Record<string, string> = {
+  title: "标题",
+  environment: "环境",
+  customer_version: "客户实际版本",
+  customer: "客户",
+  product: "产品",
+  module: "业务模块",
+  category: "问题类别",
+  priority: "优先级",
+  kind: "类型",
+  body: "正文",
+  text: "内容",
+  name: "名字",
+};
+
+/** 一条 FastAPI 校验错误 → 中文（12-11 建工单「环境」超长，提示是英文的「String should have at most 16 characters」，同事看不懂） */
+export function invalidReason(x: { type?: string; msg?: string; loc?: (string | number)[]; ctx?: { max_length?: number; min_length?: number } }) {
+  const msg = x.msg ?? "";
+  if (msg.startsWith("Value error, ")) return msg.slice("Value error, ".length);
+  const key = [...(x.loc ?? [])].reverse().find((v) => typeof v === "string" && v !== "body") as string | undefined;
+  const field = key ? FIELD_LABEL[key] ?? `「${key}」` : "填写的内容";
+  if (x.type === "string_too_long") return `${field}太长了，最多 ${x.ctx?.max_length} 个字，请改短后再保存`;
+  if (x.type === "string_too_short" || x.type === "missing") return `${field}没填`;
+  if (x.type === "too_long") return `${field}太多了`;
+  return `${field}填得不对`;
+}
+
 export async function failure(res: Response): Promise<Error> {
   let detail = `${res.status}`;
   try {
@@ -427,10 +455,8 @@ export async function failure(res: Response): Promise<Error> {
     if (d && typeof d === "object" && !Array.isArray(d) && d.code === "confirm_agent") {
       return new ConfirmAgentError(String(d.message ?? ""), String(d.agent_id), String(d.label ?? d.agent_id));
     }
-    // FastAPI 校验错误的 detail 是数组，去掉开头的 "Value error, "
-    detail = Array.isArray(d)
-      ? d.map((x: { msg?: string }) => (x.msg ?? "").replace(/^Value error, /, "")).join("；")
-      : d ?? detail;
+    // FastAPI 校验错误的 detail 是数组：自己写的原因去掉开头的 "Value error, "，其余换成看得懂的中文
+    detail = Array.isArray(d) ? d.map(invalidReason).join("；") : d ?? detail;
   } catch {
     /* 非 JSON 错误：前面的网页服务器直接挡下的，换成看得懂的话 */
     if (res.status === 413) detail = "文件太大，超过了工作台的上传上限，请压缩或拆开后再发，或改发网盘链接";

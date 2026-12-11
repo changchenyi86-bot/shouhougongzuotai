@@ -24,8 +24,9 @@ def _context(session, ticket):
     messages = session.scalars(select(Message).where(Message.id.in_(source_ids)).order_by(Message.sent_at)).all()
     linked_attachment_ids = [item for event in events if event.kind == "linked"
                              for item in ids((event.data or {}).get("attachment_ids", []))]
-    attachment_ids = list(dict.fromkeys(ids(ticket.attachment_ids) + linked_attachment_ids +
-                                       [m.attachment_id for m in messages if m.attachment_id]))
+    hidden = set(ids(ticket.hidden_attachment_ids))  # 建单人去掉的图不算
+    attachment_ids = [a for a in dict.fromkeys(ids(ticket.attachment_ids) + linked_attachment_ids +
+                                               [m.attachment_id for m in messages if m.attachment_id]) if a not in hidden]
     attachments = session.scalars(select(Attachment).where(Attachment.id.in_(attachment_ids))).all() if attachment_ids else []
     groups = [(ticket.channel, ticket.group_id)] + [(link.channel, link.group_id) for link in links]
     suggestion_ids = [x for x in [ticket.source_suggestion_id, *(link.suggestion_id for link in links)] if x]

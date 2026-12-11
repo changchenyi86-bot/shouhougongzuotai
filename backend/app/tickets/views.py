@@ -21,6 +21,20 @@ TARGETS["数据中台"] = None
 SECTION_NAMES = ("场景", "环境与版本", "实际现象", "预期结果", "影响范围", "证据", "处理诉求",
                  "痛点", "期望效果", "收益", "验收标准")
 SECTION_PATTERN = r"(?m)^(" + "|".join(map(re.escape, SECTION_NAMES)) + r")[：:]"
+ENVIRONMENTS = ["生产", "测试", "仿真", "验收"]
+
+
+def environment(value):
+    """AI 填的环境只认下拉里的四个；写成一句话（「生产环境（私有化部署）」「【待补充：…】」）时按里面的词归一，认不出算生产。
+    12-11 陆宣任「点保存没反应」：环境超过 16 个字，保存被后台拒了。"""
+    value = (value or "").strip()
+    if value in ENVIRONMENTS:
+        return value
+    if "待补充" not in value and "生产" not in value:
+        for name in ENVIRONMENTS[1:]:
+            if name in value:
+                return name
+    return "生产"
 
 
 def options():
@@ -30,7 +44,7 @@ def options():
                            {"value": "P2", "label": "P2 普通", "desc": "咨询、体验、建议", "first_response": "1 个工作日", "resolve": "3 个工作日"}],
             "statuses": [{"value": k, "label": v} for k, v in LABELS.items()],
             "products": list(MODULES), "modules": MODULES, "categories": CATEGORIES,
-            "environments": ["生产", "测试", "仿真", "验收"], "ep_targets": TARGETS}
+            "environments": ENVIRONMENTS, "ep_targets": TARGETS}
 
 
 def validate_classification(product, module, category):
@@ -119,9 +133,12 @@ def detail(session, ticket, staff):
     messages = list(session.scalars(select(Message).where(Message.id.in_(msg_ids)).order_by(Message.sent_at))) if msg_ids else []
     linked_attachment_ids = [item for event in events if event.kind == "linked"
                              for item in ids((event.data or {}).get("attachment_ids", []))]
-    attachment_ids = list(dict.fromkeys(ids(ticket.attachment_ids) + linked_attachment_ids +
-                                       [m.attachment_id for m in messages if m.attachment_id]))
+    hidden = set(ids(ticket.hidden_attachment_ids))
+    attachment_ids = [a for a in dict.fromkeys(ids(ticket.attachment_ids) + linked_attachment_ids +
+                                               [m.attachment_id for m in messages if m.attachment_id]) if a not in hidden]
     attachments = list(session.scalars(select(Attachment).where(Attachment.id.in_(attachment_ids)))) if attachment_ids else []
+    order = {a: i for i, a in enumerate(attachment_ids)}
+    attachments.sort(key=lambda a: order.get(a.id, len(order)))  # 按带进来的先后列，不按数据库随手给的顺序
     collaborators = list(session.scalars(select(Staff).join(TicketCollaborator, TicketCollaborator.staff_id == Staff.id)
                                          .where(TicketCollaborator.ticket_id == ticket.id).order_by(Staff.name)))
     merged = session.get(Ticket, ticket.merged_into_id) if ticket.merged_into_id else None
