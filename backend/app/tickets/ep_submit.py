@@ -35,7 +35,9 @@ def url(number):
     return f'https://overmind-project.netease.com/v2/my_workbench/ticketdetail/{number}'
 
 
-EMAIL_RE = re.compile(r'[^\s@]+@(?:corp\.)?netease\.com', re.I)
+# 公司邮箱：正式员工 @netease.com / @corp.netease.com，外包同事 @mesg.corp.netease.com（12-11 唐已杰：
+# EP 认外包邮箱，查模块接口照常返回；不存在的邮箱 EP 报「对应用户不存在」）
+EMAIL_RE = re.compile(r'[^\s@]+@(?:(?:mesg\.)?corp\.)?netease\.com', re.I)
 
 
 def company_email(staff):
