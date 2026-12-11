@@ -52,6 +52,18 @@ def test_parse_types():
                              ('image', {'image_key': 'x'}, '[图片]'), ('file', {'file_name': 'a.pdf'}, '[文件] a.pdf'),
                              ('media', {'file_name': 'a.mp4'}, '[视频] a.mp4'),
                              ('interactive', {'header': {'title': {'content': '标题'}}}, '[卡片] 标题'),
+                             # 12-11 #28：视频会议、日程等原来都显示「[其他消息]」
+                             ('video_chat', {'topic': '长鑫周会', 'start_time': '1796970600000'}, '[视频会议] 长鑫周会，12-11 14:30'),
+                             ('video_chat', {'topic': '进行中', 'start_time': '1796970600000', 'end_time': None}, '[视频会议] 进行中，12-11 14:30'),
+                             ('video_chat', {}, '[视频会议]'),
+                             ('share_calendar_event', {'summary': '报表评审', 'start_time': '1796961600000', 'end_time': '1796965200000'},
+                              '[日程] 报表评审，12-11 12:00–13:00'),
+                             ('calendar', {'summary': '跨天', 'start_time': '1796961600', 'end_time': '1797048000'},
+                              '[日程] 跨天，12-11 12:00 – 12-12 12:00'),
+                             ('location', {'name': '长鑫存储'}, '[位置] 长鑫存储'),
+                             ('todo', {'summary': {'title': '', 'content': [[{'tag': 'text', 'text': '补日志'}]]}, 'due_time': 'x'}, '[任务] 补日志'),
+                             ('vote', {'topic': '升级时间', 'options': ['周六', '周日']}, '[投票] 升级时间（周六／周日）'),
+                             ('hongbao', {}, '[红包]'),
                              ('unknown', {}, '[其他消息]')]:
         assert events.to_message_in(event(kind=kind, body=body), d).content == text
     assert events.to_message_in(event(chat_type='p2p'), d) is None

@@ -1,7 +1,7 @@
 import copy
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.models import Channel, MessageType
 from app.schemas import MessageIn
@@ -56,6 +56,61 @@ def _post(body, mentioned=None):
     return '\n'.join(line for line in lines if line)
 
 
+_BEIJING = timezone(timedelta(hours=8))
+
+
+def _when(value):
+    """飞书给的毫秒（有时是秒）时间 → 北京时间「12-11 14:00」；认不出就空串。"""
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return ''
+    if number <= 0:
+        return ''
+    at = datetime.fromtimestamp(number / 1000 if number > 10 ** 11 else number, _BEIJING)
+    return at.strftime('%m-%d %H:%M')
+
+
+def _span(start, end):
+    begin, finish = _when(start), _when(end)
+    if begin and finish:
+        return f'{begin}–{finish[6:]}' if begin[:5] == finish[:5] else f'{begin} – {finish}'
+    return begin
+
+
+def _plain(value):
+    """任务摘要这类富文本（{title, content:[[{tag,text}]]}）取出文字。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return _post(value).strip()
+    return ''
+
+
+def _special(kind, body):
+    """视频会议、日程、位置、任务、投票、红包：带上主题和时间，不再只显示「[其他消息]」（12-11 #28 陆宣任）。"""
+    if kind == 'video_chat':
+        detail = '，'.join(x for x in (str(body.get('topic') or '').strip(), _when(body.get('start_time'))) if x)
+        return '[视频会议]' + (f' {detail}' if detail else '')
+    if kind in ('share_calendar_event', 'calendar', 'general_calendar'):
+        detail = '，'.join(x for x in (str(body.get('summary') or '').strip(), _span(body.get('start_time'), body.get('end_time'))) if x)
+        return '[日程]' + (f' {detail}' if detail else '')
+    if kind == 'location':
+        name = str(body.get('name') or '').strip()
+        return '[位置]' + (f' {name}' if name else '')
+    if kind == 'todo':
+        due = _when(body.get('due_time'))
+        detail = '，'.join(x for x in (_plain(body.get('summary')).replace('\n', ' '), due and f'截止 {due}') if x)
+        return '[任务]' + (f' {detail}' if detail else '')
+    if kind == 'vote':
+        topic = str(body.get('topic') or '').strip()
+        options = [str(o) for o in body.get('options') or [] if str(o).strip()]
+        return '[投票]' + (f' {topic}' if topic else '') + (f'（{"／".join(options)}）' if options else '')
+    if kind == 'hongbao':
+        return '[红包]'
+    return None
+
+
 def content_of(message, names=None):
     """(类型, 显示的文字)。names(open_id, 飞书给的名字) → 显示的名字，用来把打码名换成真名。"""
     kind = message.get('message_type') or message.get('msg_type') or ''
@@ -68,6 +123,9 @@ def content_of(message, names=None):
         return MessageType.TEXT, text
     if kind == 'post':
         return MessageType.TEXT, _post(body, mentioned)
+    special = _special(kind, body)
+    if special is not None:
+        return MessageType.OTHER, special
     types = {'image': (MessageType.IMAGE, '图片'), 'file': (MessageType.FILE, '文件'),
              'media': (MessageType.VIDEO, '视频'), 'audio': (MessageType.OTHER, '语音'),
              'sticker': (MessageType.OTHER, '表情'), 'interactive': (MessageType.OTHER, '卡片'),
