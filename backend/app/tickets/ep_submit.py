@@ -35,13 +35,15 @@ def url(number):
     return f'https://overmind-project.netease.com/v2/my_workbench/ticketdetail/{number}'
 
 
-# 公司邮箱：正式员工 @netease.com / @corp.netease.com，外包同事 @mesg.corp.netease.com（12-11 唐已杰：
-# EP 认外包邮箱，查模块接口照常返回；不存在的邮箱 EP 报「对应用户不存在」）
-EMAIL_RE = re.compile(r'[^\s@]+@(?:(?:mesg\.)?corp\.)?netease\.com', re.I)
+# 不限域名：正式员工 @corp.netease.com、外包 @mesg.corp.netease.com、外包公司自己的邮箱都认。
+# 12-11 实测 EP 会核对 email 头：外包邮箱照常返回，不存在的邮箱报 402「对应用户不存在」。
+EMAIL_RE = popo.EMAIL
+NO_EMAIL = '团队设置里还没有你的邮箱（公司邮箱、外包邮箱都行），请管理员在「团队设置 · 成员」里补上'
 
 
 def company_email(staff):
-    """同事的公司邮箱：团队设置里填的优先，没填用绑定的公司账号的邮箱。"""
+    """同事提 EP、收泡泡用的邮箱：团队设置里填的优先，没填用绑定的网易账号的邮箱。
+    不限域名：外包同事的邮箱（如 mesg 域、外包公司自己的域名）也认，EP 认不认由 EP 自己判断。"""
     if staff is None:
         return None
     sso = getattr(staff, 'sso_account', None)
@@ -62,7 +64,7 @@ def available(session, ticket, staff):
             SendAgent.ep_seen_at >= now() - timedelta(seconds=60)).limit(1)):
         return '发送电脑不在线'
     if not company_email(staff):
-        return '先在团队设置填你的公司邮箱'
+        return NO_EMAIL
     return None
 
 
@@ -166,7 +168,10 @@ def form(session, ticket, staff, refresh=False):
                 'images': images, 'files': files, 'missing': list(dict.fromkeys(missing)),
                 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
     except catalog.EpApiError as exc:
-        return {'supported': False, 'reason': exc.msg, 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
+        reason = exc.msg
+        if str(exc.code) == '402' or '用户不存在' in exc.msg:  # 这时只带了报告人的邮箱，EP 不认的就是它
+            reason = f'EP 里没有邮箱 {company_email(staff)} 对应的用户，请管理员在「团队设置 · 成员」改成你登录 EP 用的邮箱'
+        return {'supported': False, 'reason': reason, 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
     except (client.EpError, ValueError, KeyError):
         return {'supported': False, 'reason': 'EP 暂不可用，请手工回填', 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
 

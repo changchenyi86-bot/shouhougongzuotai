@@ -901,7 +901,7 @@ export interface Staff {
   open_count: number;
   /** 设过密码（只在没配单点登录、或应急打开账号密码登录时有用） */
   has_password: boolean;
-  /** 公司邮箱：提 EP、泡泡通知都靠它 */
+  /** 邮箱（公司或外包）：提 EP、泡泡通知都靠它 */
   email?: string | null;
   /** 绑定的公司账号（邮箱前缀），绑定后能用网易账号登录 */
   sso_subject: string | null;

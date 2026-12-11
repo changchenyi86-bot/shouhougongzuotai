@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
+from app import popo
 from app.models import CandidateStatus, Channel, MessageType, Role, SendStatus, StaffStatus, SuggestionStatus
 
 
@@ -772,6 +773,14 @@ class StaffOut(BaseModel):
     sso_subject: str | None = Field(default=None, description="绑定的公司账号（邮箱前缀），绑定后能用网易账号登录")
 
 
+def _staff_email(value):
+    """成员邮箱：公司邮箱、外包邮箱都行，只查格式（提 EP、泡泡通知都用它）。"""
+    value = (value or "").strip()
+    if value and not popo.EMAIL.fullmatch(value):
+        raise ValueError("邮箱格式不正确，要写完整邮箱，如 zhangsan@corp.netease.com；外包同事写外包邮箱")
+    return value or None
+
+
 class StaffIn(BaseModel):
     name: str = Field(max_length=32)
     username: str = Field(max_length=64)
@@ -780,13 +789,7 @@ class StaffIn(BaseModel):
     team_id: uuid.UUID | None = None
     email: str | None = Field(default=None, max_length=128)
 
-    @field_validator("email")
-    @classmethod
-    def _email(cls, value):
-        value = (value or "").strip()
-        if value and "@" not in value:
-            raise ValueError("邮箱格式不正确")
-        return value or None
+    _email = field_validator("email")(_staff_email)
 
     _name = field_validator("name", "username")(_strip_required)
 
@@ -807,13 +810,7 @@ class StaffPatch(BaseModel):
     password: str | None = Field(default=None, max_length=128, description="重设密码")
     email: str | None = Field(default=None, max_length=128)
 
-    @field_validator("email")
-    @classmethod
-    def _email(cls, value):
-        value = (value or "").strip()
-        if value and "@" not in value:
-            raise ValueError("邮箱格式不正确")
-        return value or None
+    _email = field_validator("email")(_staff_email)
 
     @field_validator("name")
     @classmethod
